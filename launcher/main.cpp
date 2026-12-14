@@ -70,11 +70,12 @@ struct CommonSettings {
     int interp = 0;
     int fov = 100;  // percent
     int lowlat = 1;
-    int render_thread = 0;
+    int render_thread = 1;  // OpenGL runs GPU commands on its own worker by default.
     int present_thread = 0;
     int frame_gen = 0;
     int rate = 2;  // index into kRates
     int audio = 1;
+    int ff_audio = 1;
     int volume = 80;
     int spuhq = 0;
     int slot = 1;
@@ -100,6 +101,16 @@ struct GameState {
     int boot = 1;                                  // 1-based disc inserted at start
     bool multi() const { return edit.size() > 1; }
 };
+
+struct ModFeature {
+    std::string package_id;
+    std::string feature_id;
+    std::string name;
+    std::string description;
+    bool enabled = false;
+    bool dirty = false;
+};
+static std::vector<ModFeature> g_mod_features;
 
 struct KeyDef {
     const char* key;
@@ -225,7 +236,8 @@ static void init_fields() {
         {"vsync", &c.vsync, 0, 2}, {"interp", &c.interp, 0, 1}, {"fov", &c.fov, 50, 200},
         {"lowlat", &c.lowlat, 0, 1}, {"render_thread", &c.render_thread, 0, 1},
         {"present_thread", &c.present_thread, 0, 1}, {"frame_gen", &c.frame_gen, 0, 1},
-        {"rate", &c.rate, 0, 3}, {"audio", &c.audio, 0, 1}, {"volume", &c.volume, 0, 100},
+        {"rate", &c.rate, 0, 3}, {"audio", &c.audio, 0, 1},
+        {"ff_audio", &c.ff_audio, 0, 1}, {"volume", &c.volume, 0, 100},
         {"spuhq", &c.spuhq, 0, 1}, {"slot", &c.slot, 1, 12}, {"fastboot", &c.fastboot, 0, 1},
         {"bioshle", &c.bioshle, 0, 1}, {"skipfmv", &c.skipfmv, 0, 1}, {"rewind", &c.rewind, 0, 1},
         {"rewind_depth", &c.rewind_depth, 0, 3}, {"rewind_interval", &c.rewind_interval, 0, 4},
@@ -313,6 +325,10 @@ static const char* tf(int b) { return b ? "true" : "false"; }
 static fs::path config_dir(int g) { return g_exe_dir / kGames[g].config_rel; }
 static fs::path settings_path(int g) { return config_dir(g) / "settings.toml"; }
 static fs::path hub_ini() { return g_exe_dir / "launcher.ini"; }
+static fs::path mod_state_path() {
+    const auto staged = g_exe_dir / "build-release" / "mods" / "state.toml";
+    return fs::exists(staged) ? staged : g_exe_dir / "mods" / "state.toml";
+}
 
 static fs::path find_root() {
     fs::path p = g_exe_dir;
@@ -485,6 +501,195 @@ static void write_hotkeys() {
     d.save(path);
 }
 
+static std::string toml_string(const std::string& text) {
+    const size_t a = text.find('"');
+    const size_t b = text.rfind('"');
+    return a != std::string::npos && b > a ? text.substr(a + 1, b - a - 1) : text;
+}
+
+static void load_mod_features() {
+    g_mod_features.clear();
+    fs::path root = g_root / "psxrecomp" / "mods" / "builtin" / "packages";
+    if (!fs::exists(root)) root = mod_state_path().parent_path() / "bundled";
+    std::error_code ec;
+    if (!fs::exists(root, ec)) return;
+    for (const auto& entry : fs::recursive_directory_iterator(root, ec)) {
+        if (ec || !entry.is_regular_file() || entry.path().filename() != "manifest.toml") continue;
+        std::ifstream in(entry.path());
+        std::string line, package, package_name;
+        struct Parsed { std::string id, name, description; bool enabled = false; };
+        std::vector<Parsed> parsed;
+        Parsed* current = nullptr;
+        bool in_feature = false;
+        while (std::getline(in, line)) {
+            const std::string t = trim(line);
+            if (t == "[[feature]]") {
+                parsed.emplace_back(); current = &parsed.back(); in_feature = true; continue;
+            }
+            if (!t.empty() && t.front() == '[') {
+                current = nullptr; in_feature = false; continue;
+            }
+            const size_t eq = t.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string key = trim(t.substr(0, eq));
+            const std::string value = trim(t.substr(eq + 1));
+            if (key == "id" && package.empty() && !in_feature) package = toml_string(value);
+            else if (key == "name" && package_name.empty() && !in_feature) package_name = toml_string(value);
+            else if (current && key == "id") current->id = toml_string(value);
+            else if (current && key == "name") current->name = toml_string(value);
+            else if (current && key == "description") current->description = toml_string(value);
+            else if (current && key == "default_enabled") current->enabled = value == "true";
+        }
+        for (const auto& feature : parsed) {
+            if (!package.empty() && !feature.id.empty())
+                g_mod_features.push_back({package, feature.id,
+                    feature.name.empty() ? package_name : feature.name,
+                    feature.description, feature.enabled});
+        }
+    }
+    std::sort(g_mod_features.begin(), g_mod_features.end(),
+              [](const ModFeature& a, const ModFeature& b) { return a.name < b.name; });
+
+    TomlDoc state;
+    state.load(mod_state_path());
+    for (ModFeature& feature : g_mod_features) {
+        std::string package, id;
+        bool in_entry = false;
+        for (const std::string& row : state.lines) {
+            const std::string t = trim(row);
+            if (t == "[[feature]]") { package.clear(); id.clear(); in_entry = true; continue; }
+            if (!t.empty() && t.front() == '[') in_entry = false;
+            if (!in_entry) continue;
+            const size_t eq = t.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string key = trim(t.substr(0, eq));
+            const std::string value = trim(t.substr(eq + 1));
+            if (key == "package_id") package = toml_string(value);
+            else if (key == "id") id = toml_string(value);
+            else if (key == "enabled" && package == feature.package_id && id == feature.feature_id) {
+                feature.enabled = value == "true"; break;
+            }
+        }
+    }
+}
+
+static void save_mod_features() {
+    if (std::none_of(g_mod_features.begin(), g_mod_features.end(),
+                     [](const ModFeature& f) { return f.dirty; })) return;
+    TomlDoc state;
+    state.load(mod_state_path());
+    if (state.lines.empty()) state.lines.push_back("format_version = 2");
+    std::vector<bool> found(g_mod_features.size(), false);
+    for (size_t i = 0; i < state.lines.size();) {
+        if (trim(state.lines[i]) != "[[feature]]") { ++i; continue; }
+        size_t end = i + 1;
+        while (end < state.lines.size() && trim(state.lines[end]).rfind("[", 0) != 0) ++end;
+        std::string package, feature_id;
+        size_t enabled_line = end;
+        for (size_t j = i + 1; j < end; ++j) {
+            const std::string t = trim(state.lines[j]);
+            const size_t eq = t.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string key = trim(t.substr(0, eq));
+            const std::string value = trim(t.substr(eq + 1));
+            if (key == "package_id") package = toml_string(value);
+            else if (key == "id") feature_id = toml_string(value);
+            else if (key == "enabled") enabled_line = j;
+        }
+        for (size_t n = 0; n < g_mod_features.size(); ++n) {
+            const ModFeature& feature = g_mod_features[n];
+            if (!feature.dirty || package != feature.package_id || feature_id != feature.feature_id) continue;
+            if (enabled_line < end)
+                state.lines[enabled_line] = std::string("enabled = ") +
+                                            (feature.enabled ? "true" : "false");
+            else {
+                state.lines.insert(state.lines.begin() + (long)end,
+                                   std::string("enabled = ") +
+                                       (feature.enabled ? "true" : "false"));
+                ++end;
+            }
+            found[n] = true;
+            break;
+        }
+        i = end;
+    }
+    for (size_t n = 0; n < g_mod_features.size(); ++n) {
+        if (found[n] || !g_mod_features[n].dirty) continue;
+        const ModFeature& feature = g_mod_features[n];
+        const bool package_exists = std::any_of(state.lines.begin(), state.lines.end(),
+            [&](const std::string& line) {
+                return trim(line) == ("id = \"" + feature.package_id + "\"");
+            });
+        if (!package_exists) {
+            state.lines.push_back(""); state.lines.push_back("[[package]]");
+            state.lines.push_back("id = \"" + feature.package_id + "\"");
+        }
+        state.lines.push_back(""); state.lines.push_back("[[feature]]");
+        state.lines.push_back("package_id = \"" + feature.package_id + "\"");
+        state.lines.push_back("id = \"" + feature.feature_id + "\"");
+        state.lines.push_back(std::string("enabled = ") +
+                              (feature.enabled ? "true" : "false"));
+    }
+    std::error_code ec;
+    fs::create_directories(mod_state_path().parent_path(), ec);
+    if (state.save(mod_state_path()))
+        for (auto& f : g_mod_features) f.dirty = false;
+}
+
+static void panel_mods();
+
+static void write_internal_resolution_mod_state() {
+    const fs::path path = mod_state_path();
+    std::ifstream in(path);
+    if (!in) return;
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(in, line)) lines.push_back(line);
+
+    const int selected = g_common.res;
+    std::string resolution = selected < 8
+        ? std::to_string(selected + 1) + "x" : kResPresets[selected - 8];
+    const std::string package = "psx.enhancement.internal-resolution";
+    size_t begin = lines.size();
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (trim(lines[i]) != "[[feature]]") continue;
+        size_t end = i + 1;
+        while (end < lines.size() && trim(lines[end]).rfind("[[", 0) != 0) ++end;
+        bool wanted_package = false, wanted_feature = false;
+        for (size_t j = i + 1; j < end; ++j) {
+            const std::string t = trim(lines[j]);
+            wanted_package |= t == ("package_id = \"" + package + "\"");
+            wanted_feature |= t == "id = \"internal-resolution\"";
+        }
+        if (wanted_package && wanted_feature) { begin = i; break; }
+    }
+    if (begin == lines.size()) return;
+    size_t end = begin + 1;
+    while (end < lines.size() && trim(lines[end]).rfind("[[", 0) != 0) ++end;
+    bool in_values = false, wrote_resolution = false, wrote_dynamic = false;
+    for (size_t i = begin + 1; i < end; ++i) {
+        const std::string t = trim(lines[i]);
+        if (t == "[feature.values]") { in_values = true; continue; }
+        if (t.rfind("resolution =", 0) == 0 && in_values) {
+            lines[i] = "resolution = \"" + resolution + "\"";
+            wrote_resolution = true;
+        } else if (t.rfind("dynamic_resolution =", 0) == 0 && in_values) {
+            lines[i] = std::string("dynamic_resolution = \"") + (g_common.dynres ? "on" : "off") + "\"";
+            wrote_dynamic = true;
+        }
+    }
+    if (!in_values) lines.insert(lines.begin() + (long)end, "[feature.values]"), ++end;
+    if (!wrote_resolution)
+        lines.insert(lines.begin() + (long)end, "resolution = \"" + resolution + "\""), ++end;
+    if (!wrote_dynamic)
+        lines.insert(lines.begin() + (long)end,
+                     std::string("dynamic_resolution = \"") + (g_common.dynres ? "on" : "off") + "\"");
+
+    std::ofstream out(path, std::ios::trunc);
+    if (!out) return;
+    for (const std::string& saved : lines) out << saved << '\n';
+}
+
 // The runtime builds its disc roster from the staged game.toml, so the chosen images go there.
 static void rewrite_roster(int g) {
     const fs::path path = config_dir(g) / "game.toml";
@@ -548,9 +753,12 @@ static void apply_to_game(int g) {
     d.set("video", "geometry_correction", tf(c.geometry));
     d.set("video", "perspective_texturing", tf(c.persp));
     d.set("video", "low_latency_input", tf(c.lowlat));
-    d.set("video", "render_thread", tf(c.render_thread));
-    d.set("video", "present_thread", tf(c.present_thread));
-    d.set("video", "frame_generation", tf(c.frame_gen));
+    // Keep the user's preference in launcher.ini when switching to another
+    // backend. Write only the active pipeline to the selected game.
+    const bool threaded = c.renderer == 1 && !c.interp && c.render_thread;
+    d.set("video", "render_thread", tf(threaded));
+    d.set("video", "present_thread", tf(threaded && c.present_thread));
+    d.set("video", "frame_generation", tf(threaded && c.frame_gen));
     d.set("video", "fast_boot", tf(c.fastboot));
     d.set("video", "auto_skip_fmv", tf(c.skipfmv));
     d.set("video", "bios_hle", tf(c.bioshle));
@@ -559,10 +767,11 @@ static void apply_to_game(int g) {
     d.set("video", "rewind_interval", std::to_string(kRewindInterval[c.rewind_interval]));
     d.set("audio", "enabled", tf(c.audio));
     d.set("audio", "volume", std::to_string(c.volume));
+    d.set("hotkeys", "fast_forward_audio", tf(c.ff_audio));
     d.set("audio", "spu_hq", tf(c.spuhq));
     d.set("audio", "frequency", std::to_string(kRates[c.rate]));
     d.set("savestate", "slot", std::to_string(c.slot));
-    d.set("hotkeys", "fast_forward_speed", std::to_string(c.ff_speed));
+    d.set("hotkeys", "fast_forward_speed", std::to_string(std::min(c.ff_speed, 5)));
     for (int i = 0; i < kHotCount; ++i) d.set("hotkeys", kHotPadKey[i], std::to_string(g_hotpad[i]));
     d.set("controller", "p1_device", quote(g_device));
     d.set("controller", "dual_analog_buttons", tf(c.dual));
@@ -588,6 +797,7 @@ static void apply_to_game(int g) {
     write_keybinds(g);
     write_inputini(g);
     write_hotkeys();
+    write_internal_resolution_mod_state();
 }
 
 static bool exists(const char* p) {
@@ -641,6 +851,29 @@ static void heading(const char* tag, const char* title) {
     dl->AddLine(ImVec2(p.x, p.y + box + 5 * g_ui), ImVec2(p.x + w, p.y + box + 5 * g_ui), u32(kBorder), g_ui);
     dl->AddRectFilled(ImVec2(p.x, p.y + box + 4 * g_ui), ImVec2(p.x + 22 * g_ui, p.y + box + 6 * g_ui), u32(kAmber));
     ImGui::Dummy(ImVec2(w, box + 14 * g_ui));
+}
+
+static void panel_mods() {
+    heading("MOD", "MODS");
+    ImGui::TextColored(kMuted,
+        "Built-in enhancements for this install. Changes are saved to mods/state.toml.");
+    ImGui::Dummy(ImVec2(0, 8 * g_ui));
+    if (g_mod_features.empty()) {
+        ImGui::TextColored(kBad, "No mod catalog found. Rebuild once to stage the built-in mods.");
+        return;
+    }
+    for (size_t i = 0; i < g_mod_features.size(); ++i) {
+        ModFeature& feature = g_mod_features[i];
+        ImGui::PushID((int)i);
+        bool enabled = feature.enabled;
+        if (ImGui::Checkbox(feature.name.c_str(), &enabled)) {
+            feature.enabled = enabled;
+            feature.dirty = true;
+        }
+        if (!feature.description.empty() && ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", feature.description.c_str());
+        ImGui::PopID();
+    }
 }
 
 static bool g_tip_label_hot = false;
@@ -829,9 +1062,15 @@ static void panel_graphics() {
     ImGui::Spacing();
     heading("PIPE", "PIPELINE");
     check_row("Low latency input", &c.lowlat, "Reads the controller as late as possible to reduce input lag.");
-    check_row("Render thread", &c.render_thread, "Renders on a separate thread. Can raise performance. Applies next launch.");
+    const bool available = c.renderer == 1 && !c.interp;
+    if (!available) note("Threaded rendering requires OpenGL with frame interpolation off.");
+    ImGui::BeginDisabled(!available);
+    check_row("Render thread", &c.render_thread, "Runs OpenGL on a separate CPU thread starting next launch.");
+    ImGui::BeginDisabled(!c.render_thread);
     check_row("Present thread", &c.present_thread, "Presents frames on a separate thread. Applies next launch.");
     check_row("Frame generation", &c.frame_gen, "Generates extra frames for smoother motion. Experimental.");
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
 }
 
 static void panel_audio() {
@@ -845,6 +1084,8 @@ static void panel_audio() {
     }
     combo_row("Sample rate", &c.rate, rates, 4, "Audio output frequency. 44100 Hz is the PlayStation's native rate.");
     check_row("Audio", &c.audio, "Turns all sound on or off.");
+    check_row("Audio during fast-forward", &c.ff_audio,
+              "Controls accelerated audio output. The game still advances its audio hardware.");
     stepper_row("Volume", &c.volume, 0, 100, 5, "Master volume.");
     check_row("High-quality SPU", &c.spuhq, "Uses floating-point sound processing for cleaner audio.");
 }
@@ -1082,21 +1323,67 @@ static void panel_game(int g) {
     }
 }
 
+static void sync_selected_game_sidecars(int g) {
+    const fs::path selected_dir = config_dir(g);
+    const char* names[] = {"settings.toml", "keybinds.ini", "input.ini"};
+    for (const char* name : names) {
+        std::error_code ec;
+        const fs::path source = selected_dir / name;
+        if (!fs::exists(source, ec) || ec) continue;
+        fs::copy_file(source, g_exe_dir / name,
+                      fs::copy_options::overwrite_existing, ec);
+    }
+}
+
 static bool launch_game(int g, bool own_launcher) {
+    sync_selected_game_sidecars(g);
     const fs::path exe = g_exe_dir / (std::string(kGames[g].exe)
 #ifdef _WIN32
                                       + ".exe"
 #endif
     );
     const std::string e = exe.string();
+    const fs::path game_config = config_dir(g) / "game.toml";
+    const std::string game_arg = game_config.string();
+    GameState& state = g_state[g];
+    const int selected = state.edit.empty()
+        ? 0 : std::clamp(state.boot, 1, (int)state.edit.size()) - 1;
+    const std::string disc_arg = selected < (int)state.edit.size()
+        ? std::string(state.edit[(size_t)selected].data()) : std::string();
+    // The runtime settings parser accepts only 1x through 5x. Higher
+    // requests use its process-local override, respecting an explicit one.
+    if (g_common.ff_speed > 5 && !std::getenv("PSX_FAST_FORWARD_SPEED")) {
+        const auto speed = std::to_string(g_common.ff_speed);
+#ifdef _WIN32
+        if (_putenv_s("PSX_FAST_FORWARD_SPEED", speed.c_str()) != 0) return false;
+#else
+        if (setenv("PSX_FAST_FORWARD_SPEED", speed.c_str(), 0) != 0) return false;
+#endif
+    }
     const char* flag = own_launcher ? "--launcher" : "--no-launcher";
 #ifdef _WIN32
-    const char* args[] = {e.c_str(), flag, nullptr};
-    if (_spawnv(_P_NOWAIT, e.c_str(), args) < 0) return false;
+    if (!disc_arg.empty()) {
+        const char* args[] = {e.c_str(), flag, "--game", game_arg.c_str(),
+                              "--disc", disc_arg.c_str(), nullptr};
+        if (_spawnv(_P_NOWAIT, e.c_str(), args) < 0) return false;
+    } else {
+        const char* args[] = {e.c_str(), flag, "--game", game_arg.c_str(), nullptr};
+        if (_spawnv(_P_NOWAIT, e.c_str(), args) < 0) return false;
+    }
     std::exit(0);
 #else
-    char* args[] = {const_cast<char*>(e.c_str()), const_cast<char*>(flag), nullptr};
-    execv(e.c_str(), args);
+    if (!disc_arg.empty()) {
+        char* args[] = {const_cast<char*>(e.c_str()), const_cast<char*>(flag),
+                        const_cast<char*>("--game"), const_cast<char*>(game_arg.c_str()),
+                        const_cast<char*>("--disc"), const_cast<char*>(disc_arg.c_str()),
+                        nullptr};
+        execv(e.c_str(), args);
+    } else {
+        char* args[] = {const_cast<char*>(e.c_str()), const_cast<char*>(flag),
+                        const_cast<char*>("--game"), const_cast<char*>(game_arg.c_str()),
+                        nullptr};
+        execv(e.c_str(), args);
+    }
     return false;
 #endif
 }
@@ -1167,7 +1454,7 @@ static GLuint load_texture(const fs::path& p, int* w_out, int* h_out) {
 }
 
 static void set_window_icon(SDL_Window* win) {
-    const std::string path = (g_exe_dir / "assets/psxrecomp.png").string();
+    const std::string path = (g_exe_dir / "assets/ac1.png").string();
     int w = 0, h = 0, n = 0;
     unsigned char* px = stbi_load(path.c_str(), &w, &h, &n, 4);
     if (!px) return;
@@ -1199,6 +1486,7 @@ int main(int, char**) {
     reset_padmap();
     reset_hotkeys();
     load_hub();
+    load_mod_features();
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::fprintf(stderr, "launcher: SDL_Init failed: %s\n", SDL_GetError());
@@ -1237,7 +1525,7 @@ int main(int, char**) {
     ImGui_ImplOpenGL3_Init("#version 330");
 
     int brand_w = 0, brand_h = 0;
-    const GLuint brand = load_texture(g_exe_dir / "assets/img/brand_psx.tga", &brand_w, &brand_h);
+    const GLuint brand = load_texture(g_exe_dir / "assets/ac1.png", &brand_w, &brand_h);
 
     int selected = 0;
     bool running = true;
@@ -1441,7 +1729,13 @@ int main(int, char**) {
                 }
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("System", nullptr, flag(4))) {
+            if (ImGui::BeginTabItem("Mods", nullptr, flag(4))) {
+                panel_begin("p_mods", ImGui::GetContentRegionAvail().x);
+                panel_mods();
+                ImGui::EndChild();
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("System", nullptr, flag(5))) {
                 two_panels(panel_system, panel_saves);
                 ImGui::EndTabItem();
             }
@@ -1460,6 +1754,7 @@ int main(int, char**) {
             ImGui::SameLine();
             if (ImGui::Button("Sync settings to games")) {
                 save_hub();
+                save_mod_features();
                 for (int g = 0; g < kGameCount; ++g) apply_to_game(g);
                 g_synced_until = SDL_GetTicks() / 1000.0 + 3.0;
             }
@@ -1504,6 +1799,7 @@ int main(int, char**) {
     }
 
     save_hub();
+    save_mod_features();
     for (int g = 0; g < kGameCount; ++g) apply_to_game(g);
 
     ImGui_ImplOpenGL3_Shutdown();

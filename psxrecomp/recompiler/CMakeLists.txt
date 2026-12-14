@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(PSXRecomp C CXX)
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/PsxSourcePaths.cmake")
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(CTest)
@@ -213,16 +214,26 @@ endif()
 set(PSXRECOMP_CODEGEN_HASH_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 include(${CMAKE_CURRENT_SOURCE_DIR}/../runtime/codegen_hash_sources.cmake)
 set(_baked_hash_hdr ${CMAKE_CURRENT_BINARY_DIR}/psxrecomp_baked_codegen_hash.h)
+# The same value, as the runtime-style header, beside this emitter build:
+# compile_overlays.py and the SDK stager read it from here, so a header in the
+# source tree (written by another build tree) can never name this binary's hash.
+set(_runtime_hash_hdr ${CMAKE_CURRENT_BINARY_DIR}/runtime/include/overlay_codegen_hash.h)
 add_custom_command(
-    OUTPUT  ${_baked_hash_hdr}
+    OUTPUT  ${_baked_hash_hdr} ${_runtime_hash_hdr}
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            ${CMAKE_CURRENT_BINARY_DIR}/runtime/include
     COMMAND ${CMAKE_COMMAND} -DOUT=${_baked_hash_hdr}
+            "-DSRCS=${PSXRECOMP_CODEGEN_HASH_SRCS}"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/hash_codegen.cmake
+    COMMAND ${CMAKE_COMMAND} -DOUT=${_runtime_hash_hdr}
             "-DSRCS=${PSXRECOMP_CODEGEN_HASH_SRCS}"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/hash_codegen.cmake
     DEPENDS ${PSXRECOMP_CODEGEN_HASH_SRCS}
             ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/hash_codegen.cmake
-    COMMENT "Hashing codegen sources -> psxrecomp_baked_codegen_hash.h"
+    COMMENT "Hashing codegen sources -> baked and runtime hash headers"
     VERBATIM)
-add_custom_target(psxrecomp_baked_codegen_hash DEPENDS ${_baked_hash_hdr})
+add_custom_target(psxrecomp_baked_codegen_hash
+    DEPENDS ${_baked_hash_hdr} ${_runtime_hash_hdr})
 add_dependencies(psxrecomp-game psxrecomp_baked_codegen_hash)
 # Force main_psx.cpp to recompile whenever the hash header content changes
 # (same OBJECT_DEPENDS hardening as runtime.cmake — __has_include depfile gap).
@@ -385,6 +396,8 @@ if(BUILD_TESTING)
             $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
             $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
         target_link_libraries(disc_identity_test PRIVATE chdr-static)
+        include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/psx_sha256_file.cmake")
+        psxrecomp_sha256_file(disc_identity_test)
         add_test(NAME disc_identity_test COMMAND disc_identity_test)
     endif()
     add_executable(host_path_test tests/host_path_test.cpp)
@@ -438,6 +451,14 @@ if(BUILD_TESTING)
     )
     target_include_directories(cli_boot_path_test PRIVATE src)
     add_test(NAME cli_boot_path_test COMMAND cli_boot_path_test)
+
+    add_executable(ps1_exe_padding_test
+        tests/ps1_exe_padding_test.cpp
+        src/ps1_exe_parser.cpp
+    )
+    target_include_directories(ps1_exe_padding_test PRIVATE src include)
+    target_link_libraries(ps1_exe_padding_test PRIVATE fmt)
+    add_test(NAME ps1_exe_padding_test COMMAND ps1_exe_padding_test)
 
     add_executable(recompiler_patch_test
         tests/recompiler_patch_test.cpp
@@ -866,6 +887,23 @@ if(BUILD_TESTING)
     target_link_libraries(jogcon_ffb_settings_test PRIVATE fmt)
     add_test(NAME jogcon_ffb_settings_test COMMAND jogcon_ffb_settings_test)
 
+    add_executable(select_shortcuts_config_test
+        tests/select_shortcuts_config_test.cpp src/config_loader.cpp src/ps1_exe_parser.cpp)
+    target_include_directories(select_shortcuts_config_test PRIVATE
+        include src lib/fmt/include lib/toml11)
+    target_link_libraries(select_shortcuts_config_test PRIVATE fmt)
+    add_test(NAME select_shortcuts_config_test COMMAND select_shortcuts_config_test)
+    add_executable(negcon_settings_test tests/negcon_settings_test.cpp src/config_loader.cpp src/ps1_exe_parser.cpp)
+    target_include_directories(negcon_settings_test PRIVATE include src lib/fmt/include lib/toml11)
+    target_link_libraries(negcon_settings_test PRIVATE fmt)
+    add_test(NAME negcon_settings_test COMMAND negcon_settings_test)
+    add_executable(required_disc_config_test
+        tests/required_disc_config_test.cpp src/config_loader.cpp src/ps1_exe_parser.cpp)
+    target_include_directories(required_disc_config_test PRIVATE
+        include src lib/fmt/include lib/toml11)
+    target_link_libraries(required_disc_config_test PRIVATE fmt)
+    add_test(NAME required_disc_config_test COMMAND required_disc_config_test)
+
     # Launcher-saved paths stay relative inside a portable game folder.
     add_executable(portable_settings_paths_test
         tests/portable_settings_paths_test.cpp
@@ -881,6 +919,22 @@ if(BUILD_TESTING)
     target_link_libraries(portable_settings_paths_test PRIVATE fmt)
     add_test(NAME portable_settings_paths_test COMMAND portable_settings_paths_test)
 
+    # settings.toml holds bios_hle / fast_boot only when the player wrote them;
+    # an older launcher's echo of them is dropped.
+    add_executable(boot_keys_settings_test
+        tests/boot_keys_settings_test.cpp
+        src/config_loader.cpp
+        src/ps1_exe_parser.cpp
+    )
+    target_include_directories(boot_keys_settings_test PRIVATE
+        include
+        src
+        lib/fmt/include
+        lib/toml11
+    )
+    target_link_libraries(boot_keys_settings_test PRIVATE fmt)
+    add_test(NAME boot_keys_settings_test COMMAND boot_keys_settings_test)
+
     # Needs bios/SCPH1001.toml — run from the framework root.
     add_test(NAME bios_address_model_test
              COMMAND bios_address_model_test
@@ -892,12 +946,65 @@ if(BUILD_TESTING)
     add_test(NAME reachable_discovery_test COMMAND reachable_discovery_test)
 
     find_package(Python3 COMPONENTS Interpreter)
+    add_executable(pgxp_dataflow_test tests/test_pgxp_dataflow.cpp)
+    add_test(NAME pgxp_dataflow_analysis COMMAND pgxp_dataflow_test)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME pgxp_dataflow_generation
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pgxp_dataflow_generation.py
+                --cmake ${CMAKE_COMMAND})
+    endif()
+    if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING AND
+       CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        add_test(NAME pgxp_baseline_products
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pgxp_dataflow.py
+                --recompiler $<TARGET_FILE:psxrecomp-game>
+                --cc ${CMAKE_C_COMPILER} --cxx ${CMAKE_CXX_COMPILER})
+        add_test(NAME pgxp_deprecated_modes
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pgxp_dataflow_generation.py
+                --contracts-only --cc ${CMAKE_C_COMPILER} --cxx ${CMAKE_CXX_COMPILER})
+        set_tests_properties(pgxp_deprecated_modes PROPERTIES PROCESSORS 1)
+    endif()
     if(Python3_Interpreter_FOUND AND CMAKE_GENERATOR STREQUAL "Ninja")
         add_test(NAME runtime_ipo_configuration
             COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_ipo.py
                 --cmake ${CMAKE_COMMAND} --cc ${CMAKE_C_COMPILER}
                 --cxx ${CMAKE_CXX_COMPILER} --ninja ${CMAKE_MAKE_PROGRAM})
+    endif()
+    if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING AND
+       CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        if(CMAKE_GENERATOR STREQUAL "Ninja")
+            set(_psx_hot_pgo_ninja "${CMAKE_MAKE_PROGRAM}")
+        else()
+            find_program(_psx_hot_pgo_ninja NAMES ninja ninja.exe)
+        endif()
+        if(_psx_hot_pgo_ninja)
+            set(PSX_RUNTIME_HOT_PGO_TEST_SCRATCH_ROOT
+                "${CMAKE_CURRENT_BINARY_DIR}/hot-pgo-fixture" CACHE PATH
+                "Retained PGO fixture runs; use a short path on Windows")
+            set(_psx_hot_pgo_tool_cmake "${CMAKE_COMMAND}")
+            set(_psx_hot_pgo_tool_gcc "${CMAKE_C_COMPILER}")
+            set(_psx_hot_pgo_tool_gxx "${CMAKE_CXX_COMPILER}")
+            set(_psx_hot_pgo_tool_ninja "${_psx_hot_pgo_ninja}")
+            set(_psx_hot_pgo_tools "{}")
+            foreach(_tool IN ITEMS cmake gcc gxx ninja)
+                string(REPLACE "\\" "\\\\" _value "${_psx_hot_pgo_tool_${_tool}}")
+                string(REPLACE "\"" "\\\"" _value "${_value}")
+                string(JSON _psx_hot_pgo_tools SET "${_psx_hot_pgo_tools}" "${_tool}" "\"${_value}\"")
+            endforeach()
+            set(_psx_hot_pgo_tools_file "${CMAKE_CURRENT_BINARY_DIR}/runtime-hot-pgo-tools.json")
+            file(GENERATE OUTPUT "${_psx_hot_pgo_tools_file}" CONTENT "${_psx_hot_pgo_tools}\n")
+            add_test(NAME runtime_hot_pgo_contract
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_runtime_hot_pgo.py"
+                    --tools "${_psx_hot_pgo_tools_file}"
+                    --scratch-parent "${PSX_RUNTIME_HOT_PGO_TEST_SCRATCH_ROOT}")
+            set_tests_properties(runtime_hot_pgo_contract PROPERTIES
+                RUN_SERIAL TRUE PROCESSORS 2 LABELS "compiler;pgo")
+        endif()
     endif()
     # MFC0/CFC0 read COP0 from before their own cycle charge: the production
     # interpreter decoder with cycle charging on, a device event that raises
@@ -909,6 +1016,16 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_interp_cop0_read_sample.py"
                 --cc ${CMAKE_C_COMPILER})
     endif()
+    # Checkpoint manifest and identity dimensions (a debug feature for replays).
+    # Both drivers compile their own C at O0 and O2 with -Werror.
+    if(Python3_Interpreter_FOUND AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        add_test(NAME tas_stateio_manifest COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_source_tas_stateio.py
+            --cc ${CMAKE_C_COMPILER})
+        add_test(NAME tas_stateio_identity COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_source_stateio_identity.py
+            --cc ${CMAKE_C_COMPILER})
+    endif()
     if(Python3_Interpreter_FOUND)
         add_test(NAME optional_netplay_auth
             COMMAND ${Python3_EXECUTABLE}
@@ -918,6 +1035,14 @@ if(BUILD_TESTING)
             COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bios_emitter_stamps.py
                 --cmake ${CMAKE_COMMAND})
+        # tools/bios_emitter_fingerprint.cmake reads its file list from the
+        # psxrecomp-bios target. CMake hands the test that target's own list
+        # of sources, so the script's reading is checked in both directions.
+        add_test(NAME bios_emitter_fingerprint
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bios_emitter_fingerprint.py
+                --cmake ${CMAKE_COMMAND}
+                --target-sources "$<JOIN:$<TARGET_PROPERTY:psxrecomp-bios,SOURCES>,$<COMMA>>")
         add_test(NAME pgo_rebuild_flow
             COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pgo_rebuild_flow.py)
@@ -936,6 +1061,13 @@ if(BUILD_TESTING)
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bios_module_build.py
                     --emitter $<TARGET_FILE:psxrecomp-bios>
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+
+        # Both compiler tiers must name the module's expected codegen hash.
+        add_test(
+            NAME bios_module_codegen_hash
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bios_module_codegen_hash.py
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
         # The tcc build of a BIOS module sees a BOM-stripped copy of the
@@ -1016,6 +1148,19 @@ if(BUILD_TESTING)
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_overlay_cross_page_delay_codegen.py
                     --recompiler $<TARGET_FILE:psxrecomp-game>
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        # The dispatch file carries the page CRCs of the executable it was
+        # generated from, so the runtime can tell when the disc a player boots
+        # carries a different one (a multi-disc set with a per-disc code byte).
+        add_test(
+            NAME source_page_crc_table
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_source_page_crc_table.py
+                    --recompiler $<TARGET_FILE:psxrecomp-game>
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        add_test(NAME split_transfer_fallthrough
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_split_transfer_fallthrough.py
+                    --recompiler $<TARGET_FILE:psxrecomp-game>)
         # The overlay capture format's trailing delay-slot guard word: legal
         # to READ (a branch at the run's last word emits its slot from it),
         # illegal to ANALYSE (the word after it does not exist). Also pins
@@ -1168,6 +1313,27 @@ if(BUILD_TESTING)
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lwlr_load_delay_forward.py
                     --recompiler $<TARGET_FILE:psxrecomp-game>
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        # Emitted DIV: divide-by-zero and -80000000h/-1 results (PSX-SPX),
+        # compiled and run at -O0/-O2.
+        add_test(
+            NAME div_edge_codegen
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_div_edge_codegen.py
+                    --recompiler $<TARGET_FILE:psxrecomp-game>
+                    --compiler ${CMAKE_C_COMPILER}
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        add_test(
+            NAME zero_run_compaction
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_zero_run_compaction.py
+                    --recompiler $<TARGET_FILE:psxrecomp-game>
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        add_test(
+            NAME branch_link_condition_order
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_branch_link_condition_order.py
+                    --recompiler $<TARGET_FILE:psxrecomp-game>
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
         add_test(
             NAME dirty_text_continuation_guards
             COMMAND ${Python3_EXECUTABLE}
@@ -1218,6 +1384,7 @@ if(BUILD_TESTING)
                 bpe_container
                 audit_playtest_diagnostics_package
                 package_title_release
+                package_setup_host_lookup
                 bundled_release_layout
                 collect_game_misses
                 cursor_writers
@@ -1231,9 +1398,7 @@ if(BUILD_TESTING)
                 overlay_widescreen_callbacks
                 pad_delivery
                 pad_trace
-                playtest_telemetry_analysis
                 psx_chd
-                replay_diagnostics
                 sbi_registry
                 static_fragment_variant_keys)
             add_test(
@@ -1285,6 +1450,7 @@ if(BUILD_TESTING)
                 bios_resident_shard
                 computed_stride_jump_codegen
                 msvc_cps_codegen
+                no_overlapping_bodies
                 overlay_guard_codegen
                 overlay_store_barrier_codegen
                 reachable_discovery_codegen)
@@ -1295,6 +1461,17 @@ if(BUILD_TESTING)
                         --recompiler $<TARGET_FILE:psxrecomp-game>
                 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
         endforeach()
+
+        # Address-reference semantics are checked through the analyzer's JSON.
+        add_test(NAME analysis_reference_constants
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_analysis_reference_constants.py
+                    --analyzer $<TARGET_FILE:psxrecomp-analyze>)
+
+        add_test(NAME analysis_signature_flow
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_analysis_signature_flow.py
+                    --analyzer $<TARGET_FILE:psxrecomp-analyze>)
 
         # test_aot_overlay_discovery.py had no add_test() entry at all. It runs
         # far enough to exercise real discovery, then fails in
@@ -1334,16 +1511,23 @@ if(BUILD_TESTING)
                 bios_selection_guards
                 capture_history
                 cli_retail_bios_profile
+                codegen_hash_build_tree
+                codegen_hash_line_endings
                 codegen_host_bios_stems
+                codegen_host_toolchain_keep_pack
+                codegen_host_toolchain_steps
+                codegen_host_disc_cfg_handoff
                 default_renderer_guards
                 mod_owned_display_controls
                 fmv_quiet_guards
                 fps_telemetry_opt_in
-                frame_interpolation_display_rate
-                frame_interpolation_flip_source
                 hybrid_dev_any_input
+                netplay_boot_mode_wiring
                 launcher_pad_mode_wiring
                 netplay_start_failure_wiring
+                netplay_lan_identity_wiring
+                start_refusal_wiring
+                launcher_serial_status_wiring
                 jalr_link_register_guards
                 gl_internal_scale_guards
                 launcher_vulkan_option
@@ -1357,8 +1541,11 @@ if(BUILD_TESTING)
                 overlay_segment_gate
                 recomp_ui_root_override
                 render_pass_guards
+                run_report_cdrom_counters
                 pal_cadence_host_refresh
                 sdl3_main_single_include
+                setup_install_card_path_wiring
+                settings_boot_keys_wiring
                 spu_sample_scheduler_default
                 vk_build_default
                 vk_color_self_barrier
@@ -1434,6 +1621,16 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND AND CMAKE_C_COMPILER_ID STREQUAL 
             --cc ${CMAKE_C_COMPILER})
 endif()
 
+# A checkpoint state's IRQ timing and pending load survive the load resyncs
+# once; a plain load still resets them (production interrupts.c,
+# dirty_ram_interp.c and psx_cycles.c in a fixture_link.py fixture).
+if(BUILD_TESTING AND Python3_Interpreter_FOUND AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    add_test(NAME resume_sections_resync
+        COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_resume_sections_resync.py"
+            --cc ${CMAKE_C_COMPILER})
+endif()
+
 # GTE deadline ownership includes pending CPU charges from both host sinks.
 if(BUILD_TESTING AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
     foreach(_mode IN ITEMS O0 O2)
@@ -1482,6 +1679,16 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND AND CMAKE_C_COMPILER_ID STREQUAL 
         COMMAND ${Python3_EXECUTABLE}
             "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_syscall_change_thread_self.py"
             --cc ${CMAKE_C_COMPILER})
+    # A ChangeThread called inside an interrupt handler switches at the call.
+    add_test(NAME changethread_in_handler_test
+        COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_changethread_in_handler.py"
+            --cc ${CMAKE_C_COMPILER})
+    # A deferred thread switch is taken while an interpreted thread spins.
+    add_test(NAME deferred_switch_interp_spin_test
+        COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_deferred_switch_interp_spin.py"
+            --cc ${CMAKE_C_COMPILER})
     # CloseTh(current); ChangeTh(other) still saves the outgoing registers.
     add_test(NAME syscall_closed_thread_context
         COMMAND ${Python3_EXECUTABLE}
@@ -1499,6 +1706,12 @@ if(BUILD_TESTING)
 endif()
 
 # ---- test-registration completeness guard -----------------------------------
+if(BUILD_TESTING AND Python3_Interpreter_FOUND AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    # test_static_dispatch_owner.c compiles the real emitted owner in this runner.
+    add_test(NAME static_dispatch_owner_test COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_static_dispatch_owner.py
+        --cc ${CMAKE_C_COMPILER} --bios-recompiler $<TARGET_FILE:psxrecomp-bios>)
+endif()
 if(BUILD_TESTING)
     add_executable(fast_forward_policy_test ../runtime/tests/test_fast_forward.c)
     target_include_directories(fast_forward_policy_test PRIVATE ../runtime/include)
@@ -1539,6 +1752,13 @@ endforeach()
 # inspects files on disk and has no such ordering requirement.
 include(${CMAKE_CURRENT_SOURCE_DIR}/../runtime/check_test_registration.cmake)
 psxrecomp_check_all_tests_registered()
+
+if(BUILD_TESTING AND Python3_Interpreter_FOUND)
+    foreach(_t IN ITEMS interp_report_wiring bios_phase_report_wiring)
+        add_test(NAME ${_t}_test COMMAND ${Python3_EXECUTABLE} -I
+            "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_${_t}.py")
+    endforeach()
+endif()
 
 # ---- output-name collision guard (must stay LAST) ---------------------------
 # Fails configure if any two targets here would write the same file on a

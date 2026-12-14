@@ -106,6 +106,12 @@ int overlay_loader_dispatch(CPUState *cpu, uint32_t addr);
 void overlay_loader_set_load_freeze(int freeze);
 int  overlay_loader_load_frozen(void);
 
+/* Low-level gates used by code_provider's transactional startup seal. Owner
+ * thread only; cache-init workers must already be joined. Not a live switch. */
+int overlay_loader_session_can_seal_interpreted(void);
+int overlay_loader_session_set_interpreted(int sealed);
+int overlay_loader_session_interpreted_sealed(void);
+
 /* Drop the negative lazy-lookup memo (host-only). Call on snap restore so
  * resim#1 and resim#2 take the same dispatch path. */
 void overlay_loader_clear_lazy_miss(void);
@@ -118,6 +124,10 @@ void overlay_loader_resync_validation_after_restore(void);
  * checked-regions memo so the next dispatch reconsiders the cache. Idempotent
  * (loaded DLLs stay loaded); emu thread only. */
 void overlay_loader_rescan(void);
+
+/* The codegen hash this runtime was built with (PSX_OVERLAY_CODEGEN_HASH, 0 if unknown). It names the
+ * shard cache directory, so a toolchain staged from a different emitter writes where nobody reads. */
+unsigned overlay_loader_codegen_hash(void);
 
 /* Two-phase live publication: the compile-output watcher maps a freshly
  * published image off the emulation thread, then the emulation thread performs

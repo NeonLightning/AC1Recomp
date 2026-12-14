@@ -99,27 +99,62 @@ def overlay_candidate_cap(runtime_include: str) -> int:
     return value
 
 
-def codegen_hash(runtime_include: str) -> int:
-    """Parse PSX_OVERLAY_CODEGEN_HASH from the build-generated overlay_codegen_hash.h
-    (next to overlay_api.h). Folded into the cache path as cg<N>_<hash> so ANY
-    emitter change auto-invalidates the cache (no stale-but-cgN reuse). Falls back
-    to 0 when the header is absent (a tree not yet built) — matching overlay_api.h's
-    __has_include fallback, so the loader and compiler still agree on the path."""
-    hdr = os.path.join(runtime_include, 'overlay_codegen_hash.h')
+def _read_codegen_hash(hdr: str):
     try:
-        with open(hdr) as f:
-            m = re.search(r'#define\s+PSX_OVERLAY_CODEGEN_HASH\s+0x([0-9A-Fa-f]+)', f.read())
-        if m:
-            return int(m.group(1), 16)
+        with open(hdr, encoding='utf-8') as f:
+            m = re.search(r'#define\s+PSX_OVERLAY_CODEGEN_HASH\s+0x([0-9A-Fa-f]+)',
+                          f.read())
     except FileNotFoundError:
-        pass
-    return 0
+        return None
+    return int(m.group(1), 16) if m else None
+
+
+def codegen_hash_header(runtime_include: str, recompiler: str = None):
+    """Path of the overlay_codegen_hash.h that names the hash, or None.
+
+    The recompiler build writes the header below its own build directory
+    (<build>/runtime/include/); multi-config generators put the executable one
+    directory lower (<build>/Release/), so its parent is tried too. That header
+    belongs to the exact emitter binary and wins. A packaged toolchain or SDK has
+    no emitter-adjacent header and falls back to the staged runtime include
+    directory. The source tree never holds a generated header, so a copy left
+    there by an old build cannot override the emitter's own value.
+    """
+    candidates = []
+    if recompiler:
+        binary_dir = os.path.dirname(os.path.abspath(recompiler))
+        candidates.extend([
+            os.path.join(binary_dir, 'runtime', 'include', 'overlay_codegen_hash.h'),
+            os.path.join(os.path.dirname(binary_dir), 'runtime', 'include',
+                         'overlay_codegen_hash.h'),
+        ])
+    candidates.append(os.path.join(runtime_include, 'overlay_codegen_hash.h'))
+    seen = set()
+    for hdr in candidates:
+        key = os.path.normcase(os.path.abspath(hdr))
+        if key in seen:
+            continue
+        seen.add(key)
+        if _read_codegen_hash(hdr) is not None:
+            return hdr
+    return None
+
+
+def codegen_hash(runtime_include: str, recompiler: str = None) -> int:
+    """PSX_OVERLAY_CODEGEN_HASH from the header codegen_hash_header() finds.
+    Folded into the cache path as cg<N>_<hash> so ANY emitter change
+    auto-invalidates the cache (no stale-but-cgN reuse). Falls back to 0 when no
+    header exists (a tree not yet built), matching overlay_api.h's __has_include
+    fallback, so the loader and compiler still agree on the path."""
+    hdr = codegen_hash_header(runtime_include, recompiler)
+    return _read_codegen_hash(hdr) if hdr else 0
 
 
 def verify_recompiler_matches_tag(recompiler: str, tag_hash: int) -> None:
     """Stale-recompiler-binary guard. The cg tag hash is computed from the
-    EMITTER SOURCES (via --runtime-include's overlay_codegen_hash.h), but the
-    code is emitted by the --recompiler BINARY — nothing else ties the two.
+    EMITTER SOURCES (the emitter build's overlay_codegen_hash.h, or the staged
+    package header), but the code is emitted by the --recompiler BINARY —
+    nothing else ties the two.
     A recompiler built before the last emitter change happily emits OLD code
     that gets stamped with the CURRENT tag: read tag == write tag, content
     stale (the 2026-07-01 Tomba pause-menu wedge; loaded-save scene shards
@@ -170,7 +205,7 @@ def cache_tag(runtime_include: str, recompiler: str, game_toml: str,
     """
     return 'cg%d_%08x_gc%08x_f%d' % (
         codegen_ver(runtime_include),
-        codegen_hash(runtime_include),
+        codegen_hash(runtime_include, recompiler),
         overlay_config_hash(recompiler, game_toml),
         int(flavor))
 
@@ -3484,6 +3519,8 @@ def print_generated_c_audit(load_addr: int, size: int, crc32: int,
 # breaking every shard compile against a moved-on runtime. Loaded once by
 # load_dispatch_preamble(); patch_generated_c() reads this global.
 DISPATCH_PREAMBLE = None
+_runtime_jobs = 1
+_runtime_clang = None
 PREAMBLE_INC_NAME = "overlay_dispatch_preamble.c.inc"
 
 
@@ -6240,24 +6277,10 @@ def _compile_dll_tcc(c_path: str, out_dll: str, include_dirs, flavor: int,
     return True
 
 
-def _compile_dll_direct(c_path: str, out_dll: str, include_dirs: list[str],
-                        gcc: str = 'gcc', flavor: int = 0,
-                        compiler: str = 'gcc', tcc: str = 'tcc') -> bool:
-    import platform
-    # Absolute paths (interpreter flavor) for EVERY path the native compiler
-    # touches — see native_path's docstring for the two rules and the
-    # 2026-07-15 MSYS-python incident they encode.
-    c_path  = native_path(c_path)
-    out_dll = native_path(out_dll)
-    if compiler == 'tcc':
-        return _compile_dll_tcc(c_path, out_dll, include_dirs, flavor, tcc)
-    env, tc_dir = _toolchain_env(gcc)
-    includes = [f'-I{native_path(d)}' for d in include_dirs]
-    # On Windows, DLLs use PE relocations — -fPIC triggers GCC CRT init
-    # that conflicts with the host process. Use -shared without -fPIC.
-    pic_flag = [] if is_windows() else ['-fPIC']
-    cmd = [
-        gcc, '-shared', *pic_flag, *target_arch_flags('gcc'), '-O2',
+def gcc_overlay_flags(flavor):
+    # Windows DLLs use PE relocations and must not get -fPIC.
+    return [
+        *([] if is_windows() else ['-fPIC']), *target_arch_flags('gcc'), '-O2',
         '-DPSX_OVERLAY_DLL_BUILD',
         # Overlays mirror the runtime's no-debug-tools build: the emitter guards
         # debug_server_cyc_observe (and friends) behind PSX_NO_DEBUG_TOOLS, and the
@@ -6280,6 +6303,57 @@ def _compile_dll_direct(c_path: str, out_dll: str, include_dirs: list[str],
         # PGXP flavor bit (overlay_api.h PSX_OVERLAY_FLAVOR_PGXP): arm the
         # PGXP_*() hook macros the emitter writes into every overlay C.
         *(['-DPSX_PGXP=1'] if int(flavor) & 2 else []),
+    ]
+
+
+def _compile_dll_direct(c_path: str, out_dll: str, include_dirs: list[str],
+                        gcc: str = 'gcc', flavor: int = 0,
+                        compiler: str = 'gcc', tcc: str = 'tcc', object_cache=None) -> bool:
+    import platform
+    # Absolute paths (interpreter flavor) for EVERY path the native compiler
+    # touches — see native_path's docstring for the two rules and the
+    # 2026-07-15 MSYS-python incident they encode.
+    c_path  = native_path(c_path)
+    out_dll = native_path(out_dll)
+    if compiler == 'tcc':
+        return _compile_dll_tcc(c_path, out_dll, include_dirs, flavor, tcc)
+    env, tc_dir = _toolchain_env(gcc)
+    includes = [f'-I{native_path(d)}' for d in include_dirs]
+    # On Windows, DLLs use PE relocations — -fPIC triggers GCC CRT init
+    # that conflicts with the host process. Use -shared without -fPIC.
+    pic_flag = [] if is_windows() else ['-fPIC']
+    flags = gcc_overlay_flags(flavor)
+    if object_cache is not None:
+        from aot_compiler_cache import compile_overlay
+        cache, compiler_key = object_cache
+        try:
+            if compile_overlay(c_path, out_dll, gcc, env, flags, ['-shared'],
+                               includes, DISPATCH_PREAMBLE, cache, compiler_key):
+                return True
+            print('  overlay objects: unrecognized layout; compiling one translation unit')
+        except subprocess.CalledProcessError as exc:
+            message = (exc.stderr or exc.stdout or b'').decode(errors='replace')
+            print(f'  SPLIT OVERLAY COMPILE ERROR (exit {exc.returncode}):\n{message}')
+            return False
+    # The runtime serializes publication by region. Parallelize within
+    # large Linux shards without changing candidate admission or pair IDs.
+    if object_cache is None and sys.platform.startswith('linux') and _runtime_jobs > 1:
+        try:
+            from aot_compiler_cache import compile_runtime_overlay
+            local_flags = flags
+            link_flags = ()
+            if _runtime_clang:
+                local_flags = [*flags, '-fno-semantic-interposition', '-fno-plt',
+                               '-DPSX_INLINE_OVERLAY_CHARGE=1']
+                link_flags = ('-Wl,-Bsymbolic-functions',)
+            if compile_runtime_overlay(c_path, out_dll, _runtime_clang or gcc,
+                                       env, local_flags, includes,
+                                       DISPATCH_PREAMBLE, _runtime_jobs, link_flags):
+                return True
+        except (ImportError, OSError, subprocess.CalledProcessError) as exc:
+            print(f'  parallel overlay compile unavailable ({exc}); retrying single unit')
+    cmd = [
+        gcc, '-shared', *flags,
         c_path,
         '-o', out_dll,
         *includes,
@@ -6314,7 +6388,8 @@ def compile_dll(c_path: str, out_dll: str, include_dirs: list[str],
                 expected_existing_abi: int | None = None,
                 publication_result: dict | None = None,
                 candidate_cap: int | None = None,
-                manifest_provenance: str | None = None) -> bool:
+                manifest_provenance: str | None = None,
+                object_cache=None) -> bool:
     """Publish a shard only after all of its artifacts are complete.
 
     GCC and tcc write their output incrementally. If the process is interrupted
@@ -6360,7 +6435,7 @@ def compile_dll(c_path: str, out_dll: str, include_dirs: list[str],
     try:
         if not _compile_dll_direct(
                 c_path, staged, include_dirs, gcc=gcc, flavor=flavor,
-                compiler=compiler, tcc=tcc):
+                compiler=compiler, tcc=tcc, object_cache=object_cache):
             return False
         if not os.path.isfile(staged) or os.path.getsize(staged) == 0:
             print('  COMPILE ERROR: compiler reported success but emitted no DLL')
@@ -7753,6 +7828,8 @@ def main():
                     help='overlay shard compiler: gcc (default; dev/production, '
                          'best-optimized) or tcc (bundled, toolchain-free user '
                          'fallback). tcc shards land in the tcc/ cache namespace.')
+    ap.add_argument('--release-object-cache', nargs=2, metavar=('DIR', 'TOOLCHAIN_KEY'),
+                    help='Reuse matching guest code objects across release recipes')
     ap.add_argument('--tcc',             default='tcc',
                     help='TinyCC binary (used when --compiler tcc)')
     ap.add_argument('--force',           action='store_true',
@@ -7818,6 +7895,11 @@ def main():
                          'call evidence (default: [game] exe resolved against '
                          'the game.toml directory, then --project-root)')
     args = ap.parse_args()
+    object_cache = None
+    if args.release_object_cache:
+        from pathlib import Path
+        cache, compiler_key = args.release_object_cache
+        object_cache = Path(cache), compiler_key
     print(f'root policy: no-split guard on, enrichment '
           f'{"on" if args.root_enrichment else "OFF (diagnostic)"}')
     target_os = args.target_os
@@ -7911,6 +7993,8 @@ def main():
 
     # Load the shard link-contract preamble from runtime/include up front (hard
     # error if absent). Threads/fragments read the module global thereafter.
+    global _runtime_jobs, _runtime_clang
+    _runtime_jobs = 1 if args.static else args.jobs
     load_dispatch_preamble(args.runtime_include)
 
     # Read game ID from game.toml (strip BOM if present)
@@ -7919,10 +8003,20 @@ def main():
     toml = tomllib.loads(raw.decode('utf-8'))
     game_id = toml.get('game', {}).get('id', 'UNKNOWN')
     print(f'Game ID: {game_id}')
+    # A title can prefer system Clang for local, split Linux modules.
+    # Keep explicit custom compilers, cross builds and release caches intact.
+    _runtime_clang = None
+    if (sys.platform.startswith('linux') and target_os_tag() == 'linux'
+            and not args.static and not args.release_object_cache
+            and not args.arch_abi and args.compiler == 'gcc' and args.gcc in ('gcc', '/usr/bin/gcc', '/usr/bin/clang')
+            and toml.get('overlay_build', {}).get('prefer_system_clang') is True
+            and os.access('/usr/bin/clang', os.X_OK)):
+        _runtime_clang = '/usr/bin/clang'
 
     # Stale-recompiler-binary guard — BOTH modes (static overlays are just as
     # wrong when emitted by a stale binary; they simply have no tag to hide in).
-    verify_recompiler_matches_tag(args.recompiler, codegen_hash(args.runtime_include))
+    verify_recompiler_matches_tag(
+        args.recompiler, codegen_hash(args.runtime_include, args.recompiler))
 
     if args.static:
         static_out = os.path.join(args.out_dir, 'overlays_static.c')
@@ -7937,7 +8031,7 @@ def main():
         # build never reuses a stale DLL, old versions coexist). MUST match
         # overlay_loader.c scan_cache_dir(). Pre-1.0: no legacy fallback.
         cg = codegen_ver(args.runtime_include)
-        ch = codegen_hash(args.runtime_include)
+        ch = codegen_hash(args.runtime_include, args.recompiler)
         gh = overlay_config_hash(args.recompiler, args.game_toml)
         cache_dir = os.path.join(args.out_dir, game_id, args.compiler, cache_arch_abi(),
                                  cache_tag(args.runtime_include, args.recompiler,
@@ -8370,6 +8464,7 @@ def main():
                                   expected_existing_abi=overlay_abi_tag(
                                       args.runtime_include, args.flavor),
                                   publication_result=publication,
+                                  object_cache=object_cache,
                                   candidate_cap=overlay_candidate_cap(
                                       args.runtime_include))
             if success:

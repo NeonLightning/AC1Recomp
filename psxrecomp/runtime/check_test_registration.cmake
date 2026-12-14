@@ -25,14 +25,13 @@
 #
 # HOW IT WORKS
 # ------------
-# The two projects here (recompiler/ and runtime/) are separate project()s with
-# separate BUILD_TESTING gates, and runtime/ additionally needs a generated BIOS
+# The recompiler, runtime and standalone playtest diagnostics projects have
+# separate test gates, and runtime/ additionally needs a generated BIOS
 # to configure — so there is no single tree in which CMake can see every
 # registered target. Rather than force them together (which would make the
-# BIOS-free recompiler tree unconfigurable for newcomers), this reads both
+# BIOS-free recompiler tree unconfigurable for newcomers), this reads their
 # CMakeLists.txt files as TEXT and compares the test files they mention against
-# the test files on disk. That works identically from either project, so both
-# call it and each independently catches an orphan in the other.
+# the test files on disk. The runtime and recompiler call it independently.
 #
 # Usage: call at the END of a CMakeLists.txt.
 #   include(${CMAKE_CURRENT_SOURCE_DIR}/check_test_registration.cmake)
@@ -44,7 +43,9 @@ set(_PSXRECOMP_TESTREG_DIR "${CMAKE_CURRENT_LIST_DIR}")
 # Every entry needs a reason. An entry with no reason is a silent orphan with
 # extra steps, which is the thing this file exists to prevent.
 set(PSXRECOMP_TESTS_NOT_REGISTERED
+    "test_dma_gpu_native_submission.c|compiled and run at O0/O2 by test_dma_gpu_list_cpu_hold.py, registered as gpu_native_dma_submission_test"
     "test_overlay_posix.c|built and run by tests/run_overlay_posix_test.sh, which stages the dlopen fixture tree; that script is registered as overlay_posix_test on UNIX"
+    "test_break_guest_vector_report.c|run-report fixture compiled and run by tests/test_break_guest_vector_interp.py with traps.c and crash_trace.c; registered through break_guest_vector_interp_test"
     "test_openxr_color_gl.c|real-GL fixture compiled and run by tests/run_openxr_color_gl.py (like test_gl_readback_region.c); not a ctest binary"
 )
 
@@ -54,7 +55,8 @@ function(psxrecomp_check_all_tests_registered)
     # ---- what the build systems say -------------------------------------
     set(_declared "")
     foreach(_cml "${_root}/runtime/CMakeLists.txt"
-                 "${_root}/recompiler/CMakeLists.txt")
+                 "${_root}/recompiler/CMakeLists.txt"
+                 "${_root}/runtime/tests/playtest_diagnostics/CMakeLists.txt")
         if(NOT EXISTS "${_cml}")
             continue()
         endif()

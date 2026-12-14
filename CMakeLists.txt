@@ -48,6 +48,11 @@ endif()
 # endif()
 set(PSX_SETUP_WIZARD ON CACHE BOOL
     "Advertise first-run setup wizard + Generate & rebuild in recomp-ui" FORCE)
+# Avoid instrumenting guest memory accesses and block edges in player builds.
+# Keep explicit CMake choices and diagnostic configurations available.
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT PSXRECOMP_FORCE_SETUP_HOST)
+    option(PSX_HEADROOM_COUNTERS "Record per-frame runtime cost counters" OFF)
+endif()
 include("${PSXRECOMP_ROOT}/runtime/runtime.cmake")
 
 # This project's own mod catalog. The FRAMEWORK stages it -- together with its
@@ -60,6 +65,8 @@ if(NOT IS_DIRECTORY "${PSX_PRELOADED_MODS}")
     set(PSX_PRELOADED_MODS "NONE")
 endif()
 
+set(AC_ICON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+
 psxrecomp_add_game_runtime(psx-armored-core
     PRELOADED_MODS_DIR "${PSX_PRELOADED_MODS}"
     # ENABLE_NETPLAY_IF_PRESENT
@@ -69,15 +76,20 @@ psxrecomp_add_game_runtime(psx-armored-core
     DEFAULT_GAME_CONFIG_PATH "games/armored-core/game.toml"
     MAX_PLAYERS 1
     # LAUNCHER_BOXART "${CMAKE_CURRENT_SOURCE_DIR}/launcher_assets/img/boxart.tga"
-    APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/psxrecomp.ico"
-    # Committed game C (psxrecomp_cli.py generate; git add generated). Release
-    # CI configures with -DPSXRECOMP_REQUIRE_GAME_C=ON so a checkout without
-    # it fails instead of building a setup host.
+    APP_ICON "${AC_ICON_DIR}/ac1.ico"
+    # Game C is generated locally from the user's legal disc and deliberately
+    # ignored by Git. A clean checkout builds a setup host that runs Generate &
+    # rebuild; public releases always force setup hosts.
     GEN_MARKER "games/armored-core/generated/SCUS_941.82_dispatch.c"
     GEN_FULL_GLOB "games/armored-core/generated/SCUS_941.82_full_*.c"
     CODEGEN_SETUP_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/games/armored-core/codegen_setup.c"
     CODEGEN_SETUP_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/games/armored-core"
 )
+
+# Only the AC1 game executable uses the SCUS-94182 timer wait.
+if(NOT PSXRECOMP_FORCE_SETUP_HOST)
+    target_compile_definitions(psx-armored-core PRIVATE PSX_TURBO_WAIT_HEADER="mission_wait.h")
+endif()
 
 psxrecomp_add_game_runtime(psx-project-phantasma
     PRELOADED_MODS_DIR "${PSX_PRELOADED_MODS}"
@@ -86,7 +98,7 @@ psxrecomp_add_game_runtime(psx-project-phantasma
     EXE_NAME "ArmoredCoreProjectPhantasma"
     DEFAULT_GAME_CONFIG_PATH "games/project-phantasma/game.toml"
     MAX_PLAYERS 2
-    APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/psxrecomp.ico"
+    APP_ICON "${AC_ICON_DIR}/ac1.ico"
     GEN_MARKER "games/project-phantasma/generated/SLUS_006.70_dispatch.c"
     GEN_FULL_GLOB "games/project-phantasma/generated/SLUS_006.70_full_*.c"
     CODEGEN_SETUP_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/games/project-phantasma/codegen_setup.c"
@@ -100,7 +112,7 @@ psxrecomp_add_game_runtime(psx-master-of-arena
     EXE_NAME "ArmoredCoreMasterOfArena"
     DEFAULT_GAME_CONFIG_PATH "games/master-of-arena/game.toml"
     MAX_PLAYERS 1
-    APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/psxrecomp.ico"
+    APP_ICON "${AC_ICON_DIR}/ac1.ico"
     GEN_MARKER "games/master-of-arena/generated/SLUS_010.30_dispatch.c"
     GEN_FULL_GLOB "games/master-of-arena/generated/SLUS_010.30_full_*.c"
     CODEGEN_SETUP_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/games/master-of-arena/codegen_setup.c"
@@ -156,5 +168,16 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/ui")
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/ui"
             "$<TARGET_FILE_DIR:psx-armored-core>/assets/ui"
         COMMENT "Staging custom UI assets"
+        VERBATIM)
+endif()
+
+if(WIN32 AND TARGET psx-armored-core_app_icon)
+    target_sources(psx-launcher PRIVATE $<TARGET_OBJECTS:psx-armored-core_app_icon>)
+endif()
+if(EXISTS "${AC_ICON_DIR}/ac1.png")
+    add_custom_command(TARGET psx-launcher POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:psx-launcher>/assets"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${AC_ICON_DIR}/ac1.png" "$<TARGET_FILE_DIR:psx-launcher>/assets/ac1.png"
         VERBATIM)
 endif()

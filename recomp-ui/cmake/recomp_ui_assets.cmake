@@ -14,8 +14,7 @@ set(_RUI_COMMON_IMG_ASSETS
     "${RUI_ASSETS}/common/img/verdict_ok.tga"
     "${RUI_ASSETS}/common/img/verdict_warn.tga"
     "${RUI_ASSETS}/common/img/verdict_bad.tga"
-    "${RUI_ASSETS}/common/img/verdict_none.tga"
-    "${RUI_ASSETS}/common/img/flags.png")
+    "${RUI_ASSETS}/common/img/verdict_none.tga")
 
 set(_RUI_CONSOLE_ASSETS_snes
     "${RUI_ASSETS}/consoles/snes/img/pad.tga")
@@ -23,8 +22,7 @@ set(_RUI_CONSOLE_ASSETS_snes
 set(_RUI_CONSOLE_ASSETS_psx
     "${RUI_ASSETS}/consoles/psx/img/pad_analog.tga"
     "${RUI_ASSETS}/consoles/psx/img/pad_digital.tga"
-    "${RUI_ASSETS}/consoles/psx/img/memcard.tga"
-    "${RUI_ASSETS}/consoles/psx/img/brand_psx.tga")
+    "${RUI_ASSETS}/consoles/psx/img/memcard.tga")
 
 set(_RUI_CONSOLE_ASSETS_gba
     "${RUI_ASSETS}/consoles/gba/img/pad_gba.tga")
@@ -146,6 +144,13 @@ function(_recomp_ui_stage_assets TGT CONSOLE)
         list(APPEND _rui_stale_console_assets
             "$<TARGET_FILE_DIR:${TGT}>/assets/img/${_rui_name}")
     endforeach()
+    list(APPEND _rui_stale_console_assets "$<TARGET_FILE_DIR:${TGT}>/assets/img/flags.png")
+    if(CONSOLE STREQUAL "psx")
+        list(FILTER _RUI_COMMON_IMG_ASSETS EXCLUDE REGEX "/brand_mark[.]tga$")
+        list(APPEND _rui_stale_console_assets
+            "$<TARGET_FILE_DIR:${TGT}>/assets/img/brand_mark.tga"
+            "$<TARGET_FILE_DIR:${TGT}>/assets/img/brand_psx.tga")
+    endif()
     list(REMOVE_DUPLICATES _rui_stale_console_assets)
 
     add_custom_command(TARGET ${TGT} POST_BUILD

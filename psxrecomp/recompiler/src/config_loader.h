@@ -20,6 +20,8 @@
 
 #include <cstdint>
 #include <array>
+#include <map>
+#include <set>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -33,7 +35,7 @@ namespace PSXRecompV4 {
 //   analog  — always present a DualShock/analog pad (id 0x73). The D-pad is
 //             independent from both sticks, matching real hardware. Default.
 //   digital — always present a digital pad (id 0x41); sticks disabled.
-enum PadMode { PAD_MODE_ANALOG = 1, PAD_MODE_DIGITAL = 2 };
+enum PadMode { PAD_MODE_ANALOG = 1, PAD_MODE_DIGITAL = 2, PAD_MODE_NEGCON = 3 };
 
 // Renderer IDs shared by game.toml/settings parsing and runtime startup.
 // OpenGL is the default because the Windows software/SDL_Renderer path is slow
@@ -99,6 +101,21 @@ struct WidescreenCullKeepSite {
     uint32_t result = 0;   // forced comparison result (0 or 1)
 };
 
+// One packed-SXY all-vertices reject ([[widescreen.cull.sxy]]): an AND fold
+// over the projected SXY of every vertex of a triangle or quad, seeded with a
+// sign mask and consumed by `beq/bne r, zero`. Each AND is widened only in
+// its X-sign bit (ws_cull_edge.h psx_ws_sxy_and_value); the guest's own
+// branch still decides. Every word of the fold and of the consumer is part of
+// the identity: an overlay variant whose words differ anywhere is untouched.
+struct WidescreenSxyCullSite {
+    uint32_t vertices = 0;                 // 3 (kind = "tri") or 4 ("quad")
+    std::vector<uint32_t> fold_addresses;  // one AND per vertex, chain order
+    std::vector<uint32_t> fold_expected;   // the exact AND words
+    std::vector<uint32_t> vertex_regs;     // the SXY operand of each AND
+    uint32_t consumer_address = 0;         // beq/bne r, zero after the fold
+    uint32_t consumer_expected = 0;
+};
+
 // Aspect-scaled 12-bit angular half-extent. These sites load a positive angle
 // constant with `addi[u] rt,zero,imm`; the runtime widens tan(angle) by the
 // live horizontal reveal factor. Full-word guards prevent overlay-address
@@ -132,6 +149,27 @@ struct DrawDistanceClampSite {
     int32_t  max = 0;
 };
 
+// [[mod_immediate.sites]]: a guarded I-type instruction whose 16-bit immediate a
+// trusted mod may swap at run time. The complete word at `address` must equal
+// `expected` (an unrelated overlay word at the same address is left alone).
+// Selector 0 always runs `expected` unchanged; selector N (1-based) runs the
+// same instruction with `values[N-1]` in the immediate field. The selector
+// belongs to `group` (0..63) and is set by the mod
+// (psx_mod_set_immediate_selector). Because the instruction bytes in RAM never
+// change, static / cached native code keeps matching its original-bytes guard;
+// generated code, the interpreter and every overlay path pick the immediate
+// from the same selector. Only ADDI..LUI (0x08-0x0F) and the byte/half/word
+// loads and stores (0x20-0x2B) qualify.
+struct ModImmediateSite {
+    uint32_t address = 0;
+    uint32_t expected = 0;
+    uint32_t group = 0;
+    std::vector<uint16_t> values; // imm16 per selector 1..N
+};
+
+// Empty on success; otherwise why `site` cannot be a mod-immediate site.
+std::string mod_immediate_site_error(const ModImmediateSite& site);
+
 // True when `instr` is an ALU instruction (I-type or SPECIAL R-type, not a
 // load, store, branch or jump) that reads GPR `reg`. These are the only
 // instructions a draw-distance clamp may precede.
@@ -161,7 +199,10 @@ struct WidescreenAspectConeSite {
 
 struct WidescreenAspectConeConfig {
     std::vector<WidescreenAspectConeSite> sites;
-    uint32_t forward_addr = 0;       // three signed Q12 halfwords: X,Z,Y
+    uint32_t forward_addr = 0;       // three signed Q12 halfwords
+    // Byte offsets for semantic X,Z,Y. Y is world vertical; legacy configs
+    // stored the forward vector in X,Z,Y order.
+    std::array<uint32_t, 3> forward_offsets{0u, 2u, 4u};
     uint32_t object_type_offset = 0;
     uint32_t object_reg = 0;
     uint32_t x_reg = 0;
@@ -335,6 +376,11 @@ struct RuntimeConfig {
     bool                  turbo_loads = false;
     bool                  has_turbo_loads = false;   // key present in game.toml
 
+    // fast_loading_optout: true keeps the Fast Loading mod from accelerating
+    // this title even when the player enables it, for a game whose in-play
+    // disc reads still look like loads to the engage gate.
+    bool                  fast_loading_optout = false;
+
     // offer_turbo_loads: DEPRECATED AND IGNORED, now that the generic switch
     // it gated no longer exists. Defaults false and is never consulted; the
     // migrated titles that set it false stay correct, and the titles that
@@ -354,6 +400,15 @@ struct RuntimeConfig {
     // device events still advance exactly. Opt-in per game; the idle_skip
     // debug command and PSX_IDLE_SKIP environment variable support live A/B.
     bool                  idle_skip = false;
+    // idle_skip_store_counters: with idle_skip, also skip loops that count a
+    // stack timeout down once per iteration and span several block edges --
+    // PsyQ libetc's v_wait, the VSync(0) spin. Bit-exact (psx_cycles.c);
+    // PSX_IDLE_SKIP_EXT=0/1 overrides it for one run.
+    bool                  idle_skip_store_counters = false;
+    // idle_skip_store_counter_sites: the audited loop sites (block-edge PCs
+    // the detector anchors on) where the store-counter extension may skip.
+    // Unlisted sites are never skipped; an empty list disables the extension.
+    std::vector<uint32_t> idle_skip_store_counter_sites;
 
     // overlay_autocompile_cmd: variant-capture automation (step 2.8). A
     // shell command (run via cmd.exe /C, cwd = project root) that compiles
@@ -439,6 +494,11 @@ struct RuntimeConfig {
     // preset divides into (S = ceil(target / reference)). 240 for NTSC
     // 320x240 games; 120..1024.
     int                   video_resolution_reference_lines = 240;
+    /* [video] match_display_max_lines: cap on the display height Match
+     * display (and its dynamic-resolution floor) resolves against; 0 = none. */
+    int                   video_match_display_max_lines = 0;
+    /* Disable target supersampling on displays at least this tall (0 = off). */
+    int                   video_supersample_disable_at_lines = 0;
 
     // Optional initial window width declared by the title profile. Zero keeps
     // the historical fit-to-display behavior; player settings may override it.
@@ -455,6 +515,12 @@ struct RuntimeConfig {
     // "fxaa_hq". Separate from the legacy antialiasing bool above, which the
     // launcher and settings.toml already persist as the linear present filter.
     int                   video_antialiasing_mode = 0;
+    // bloom: opt-in glow strength, 0.0 (off, the default) .. 2.0. A plain
+    // [video] key, so [quality.*] presets can set it.
+    float                 video_bloom = 0.0f;
+    // post_shader: a post-effect chain (.pfx, docs/POST_EFFECTS.md), "" = none.
+    // Relative paths resolve against the game root.
+    std::filesystem::path video_post_shader;
     // supersample: factor on the internal-resolution target (Match display or
     // a line preset), 1.0..4.0, kept in thousandths (internal_resolution.h).
     int                   video_supersample_milli = 1000;
@@ -580,6 +646,12 @@ struct RuntimeConfig {
     // semi-transparency truncates exactly like the PS1's 5-bit blend.
     // Default true: PS1 colour/blend correctness. OpenGL only.
     bool                  video_accurate_blending = true;
+    // dithering: PS1 dithering of Gouraud-shaded and texture-modulated
+    // polygons while the guest sets GP0(E1h) bit 9 (hardware behaviour).
+    // 1 "on" (default; "scaled" is an alias) = pattern on the native VRAM
+    // grid, identical guest VRAM at every scale; 2 "fine" = elective pattern
+    // per internal-resolution pixel; 0 "off" = true colour. OpenGL only.
+    int                   video_dithering = 1;
     bool                  video_pgxp_color_correction = false;
     int                   video_pgxp_seam = 0;
     double                video_pgxp_depth_threshold = 4096.0;
@@ -599,6 +671,12 @@ struct RuntimeConfig {
     // Defaults false even for Vulkan-enabled builds; developers must opt in per
     // game once visuals are validated.
     bool                  video_offer_vulkan = false;
+    // Hide unqualified threading/frame-generation controls in player packages.
+    // Existing titles keep their current UI unless they opt out explicitly.
+    bool                  video_offer_render_pipeline = true;
+    // [launcher] quick_controls: show the Quick Mods card next to the memory
+    // cards on the launcher dashboard. Off by default.
+    bool                  launcher_quick_controls = false;
 
     // texture_window_batching: OpenGL only. Let textured primitives with
     // different GP0(E2h) texture windows share one draw (the window rides in
@@ -632,6 +710,9 @@ struct RuntimeConfig {
     // constants from game.toml only. See config_loader.cpp.
     int                   guest_cycle_scale = 1;
     bool                  guest_cycle_scale_gated = false;
+    // [timing] guest_cycle_scale_batch: batch the scaled CPU charge like the
+    // scale-1 path (psx_cyc.h). Same totals and observation points; opt-in.
+    bool                  guest_cycle_scale_batch = false;
     // guest_cycle_scale_gate: declarative RAM gate, judged at every VBlank;
     // the scale applies only while every predicate holds.
     struct GuestCycleScaleGatePred {
@@ -776,8 +857,7 @@ struct RuntimeConfig {
     // is unhandled — so the player can't pick a broken mode. Supersedes
     bool                  controller_lock_mode = false;
 
-    // offer_dual_analog_buttons: expose a Digital-mode stick-to-button mapper
-    // in the launcher. This is a digital approximation, not analog processing.
+    // Expose the digital-pad two-stick-to-button mapper in launchers.
     bool                  offer_dual_analog_buttons = false;
 
     // lock_device: when true the launcher HIDES the Player 1/2 controller cards
@@ -809,6 +889,20 @@ struct RuntimeConfig {
     // (psx_mod_allow_direct_shortcut); otherwise it means Select + button.
     std::string           direct_shortcut;
     std::string           direct_shortcut_button;
+
+    // select_shortcuts: false when the title reads Select combinations
+    // itself (a soft-reset chord, a debug menu), so the host's Select + R3 /
+    // R1 / L1 shortcuts would take buttons the game needs. They then start
+    // unbound, including after "reset to default"; a binding the player saves
+    // still wins, and direct_shortcut is unaffected.
+    bool                  select_shortcuts = true;
+
+    // experimental_jogcon_force_feedback: EXPERIMENTAL. Drive a host wheel's
+    // SDL haptics (constant force / centring spring) from a presented
+    // JogCon's motor commands. Opt-in; gamepads are never driven; direction
+    // unverified on hardware (_invert flips it).
+    bool                  experimental_jogcon_force_feedback = false;
+    bool                  experimental_jogcon_force_feedback_invert = false;
 
     // multitap_analog: DualShock-on-tap hack (default true). When true,
     // multitap bulk seats may report 0x73 + stick bytes; when false (faithful),
@@ -936,6 +1030,11 @@ struct WidescreenMaskedRejectSite {
     uint32_t reject_mask = 0;
 };
 
+struct WidescreenPackedXSite {
+    uint32_t address = 0;
+    uint32_t expected = 0;
+};
+
 struct GameConfig {
     std::filesystem::path config_path;
     std::filesystem::path project_root;
@@ -972,12 +1071,29 @@ struct GameConfig {
     // that produced disc_set.json.
     std::vector<std::string> disc_serials;
 
+    // Optional ([game] program_discs): the 1-based positions in `discs` that
+    // THIS build boots. Absent means every disc, which is every single-disc
+    // title and every set whose discs carry one program. It is set only for a
+    // set whose discs boot different programs (Resident Evil 2: Leon on disc
+    // 1, Claire on disc 2), where each program is its own build and the builds
+    // share one folder, one settings file and one saves folder. `discs` and
+    // `disc_serials` then list the WHOLE set in every program's config, and
+    // this key says which entries are the program's own. The runtime mounts
+    // only those; a remembered disc that belongs to another program is not
+    // mounted, and save states take the disc's position in the set.
+    std::vector<int> program_discs;
+
     // Optional expected disc identity, for the launcher's "Disc verified" badge.
     // disc_crc: full-file CRC32 (IEEE) of the data track. disc_sha1: lowercase
     // hex SHA-1. Either may be absent (has_disc_crc / disc_sha1.empty()).
     bool                  has_disc_crc = false;
     uint32_t              disc_crc = 0;
     std::string           disc_sha1;
+    // Mandatory original-disc SHA-256 allowlist, independent of mods. An absent
+    // key leaves older titles unchanged; a present key must name valid hashes.
+    std::vector<std::string> required_disc_sha256;
+    // Optional original mount/TOC identities; same canonical disc_fp as netplay.
+    std::vector<std::string> required_disc_fps;
 
     // [netplay] disc mount policy (portable across psxrecomp titles).
     // Data-track CRC proves "right game"; these prove "same CD geometry"
@@ -1198,6 +1314,8 @@ struct GameConfig {
     // where maximal overdraw is preferable to range guessing. Each entry is
     // guarded by the complete MIPS word; 4:3 executes the vanilla comparison.
     std::vector<WidescreenCullKeepSite> ws_cull_keep_sites;
+    // Packed-SXY all-vertices rejects widened only on the left edge.
+    std::vector<WidescreenSxyCullSite> ws_cull_sxy_sites;
     // Register-register frustum-edge compares whose bound operand scales
     // with the live reveal ([[widescreen.cull.scale]]).
     std::vector<WidescreenCullScaleSite> ws_cull_scale_sites;
@@ -1447,6 +1565,15 @@ struct GameConfig {
     // [[draw_distance.clamp]] -- opt-in "keep far geometry" clamps. Empty by
     // default; inert until a mod switches them on; regen required.
     std::vector<DrawDistanceClampSite> draw_distance_clamp_sites;
+    // [[mod_immediate.sites]]: run-time-selectable immediates (ModImmediateSite).
+    std::vector<ModImmediateSite> mod_immediate_sites;
+    // Guarded SLTU on SX<<16 against screen width<<16; both wide edges.
+    std::vector<WidescreenPackedXSite> ws_cull_packed_x_sites;
+    // A title-certified precision contract, not a generic register heuristic.
+    // Keys are function entries; values are linked C guard identifiers.
+    std::map<uint32_t,std::string> geometry_control_frames;
+    // Explicit consumer closure: canonical scratch EA operations are not precision observers.
+    std::set<uint32_t> geometry_scratch_frames;
 };
 
 // Effective clip_edge_width: explicit value, else screen_w_imms[0], else 320.
@@ -1466,42 +1593,47 @@ inline uint32_t ws_cull_clip_edge_width(const GameConfig& c) {
 // Unlike game.toml, paths here are stored verbatim (the user picked them); they
 // are NOT resolved against a project root.
 struct UserSettings {
+    // Host master volume, independent of the emulated audio hardware.
+    bool has_volume = false; int volume = 100;
+    std::map<std::string,std::string> extra_player_settings;
     // Set when the file existed but failed to parse as TOML: every field below
     // is defaults and the caller must warn loudly — silently dropping a user's
     // hand-edited settings looks like the settings "don't work", and a later
     // launcher save would overwrite their file with defaults.
     bool parse_error = false;
 
+    // The top-level `settings_format` of the file that was read; 0 when the
+    // file has none (every file written before format 2). save_user_settings
+    // always writes kFormat. Format 2 marks the files in which `fast_boot` and
+    // `bios_hle` are the player's own lines: see boot_keys_were_echoes.
+    static constexpr int kFormat = 2;
+    int  settings_format = 0;
+    // True when the file was older than format 2 and held `fast_boot` or
+    // `bios_hle`. Up to that format the launcher wrote both keys at every
+    // save, with whatever value was in force, although it has no control for
+    // either. The line then overrode game.toml for good: a later change of
+    // `bios_hle` in the game's game.toml never reached a player who had
+    // started an older build once, and two netplay peers of one build could
+    // boot in different BIOS modes. Such a line cannot be told from a hand
+    // edit, so it is taken for what it almost always is: the has_* flags stay
+    // false, game.toml decides, and the next save leaves the keys out.
+    bool boot_keys_were_echoes = false;
+
     // [video]
     bool has_renderer       = false; int  renderer       = DEFAULT_VIDEO_RENDERER; // 0=software,1=opengl,2=vulkan
-    bool has_supersampling  = false; int  supersampling  = 1; // 1..32 (runtime clamps per backend)
-    // Internal resolution preset (RuntimeConfig::video_internal_resolution
-    // encoding). Written as a stable id ("4k") or a line count; when present
-    // it wins over supersampling, which is still written (capped at 4) so an
-    // older runtime reading the same file degrades gracefully.
-    bool has_internal_resolution = false; int internal_resolution = 0;
-    // Dynamic resolution (RuntimeConfig::video_dynamic_resolution, _min).
-    // Written only once the player changed them, so a title's default can
-    // still move in a later release.
-    bool has_dynamic_resolution = false; bool dynamic_resolution = false;
-    bool has_dynamic_resolution_min = false; int dynamic_resolution_min = 720;
+    // No supersampling / internal_resolution / supersample /
+    // dynamic_resolution keys: the built-in Internal Resolution mod
+    // (psx.enhancement.internal-resolution) owns the internal resolution,
+    // Auto (dynamic resolution) included, over the title's [video]
+    // baseline (runtime/include/host_enhancements.h). Old keys are ignored.
     // Window size: width in px; height is always width*3/4 (PSX 4:3). Applies to
     // both the launcher and the emulator window so they boot at the same size.
     bool has_window_width   = false; int  window_width   = 1280; // -> 1280x960
-    bool has_antialiasing   = false; bool antialiasing   = true;
-    bool has_texture_filter = false; int  texture_filter = 0; // 0=nearest,1=bilinear
-    // FMV present reconstruction (VIDEO_FMV_FILTER_*). Only consulted when
-    // antialiasing is on. See RuntimeConfig::video_fmv_filter.
-    bool has_fmv_filter     = false; int  fmv_filter     = VIDEO_FMV_FILTER_DEFAULT;
-    // Sub-pixel vertex precision / perspective-correct UVs (see RuntimeConfig).
-    // Both default off — the faithful floor — and are player-selectable.
-    bool has_geometry_correction   = false; bool geometry_correction   = false;
-    bool has_perspective_texturing = false; bool perspective_texturing = false;
-    bool has_screen_kind    = false; int  screen_kind    = 0; // 0..3 (ScreenKind)
-    // Scanline post-process (see RuntimeConfig::video_scanlines). Strength stored
-    // 0..1; the launcher ABI carries it as an integer percent.
-    bool has_scanlines         = false; bool   scanlines         = false;
-    bool has_scanline_strength = false; double scanline_strength = 0.5;
+    // No antialiasing / texture_filtering / fmv_filter / crt_filter /
+    // scanlines / scanline_strength / geometry_correction /
+    // perspective_texturing keys: the built-in CRT Filter, Image Filtering
+    // and PGXP Precision mods own them over the title's [video] baseline
+    // (runtime/include/host_enhancements.h). Old keys are ignored.
     // [video] fov_scale: GTE projection-distance multiplier (1.0 = faithful).
     // Stored raw (int or float TOML); the runtime range-checks and warns.
     bool has_fov_scale = false; double fov_scale = 1.0;
@@ -1516,6 +1648,9 @@ struct UserSettings {
     // later game.toml change is exactly the write-only latch that shipped
     // turbo-on to MegaManX6Recomp users who had no way to turn it off.
     bool has_turbo_loads    = false; bool turbo_loads    = false;
+    // The two BIOS boot keys have no launcher control. They are in the file
+    // only when the player wrote them there (format 2 and later; see
+    // boot_keys_were_echoes), and the launcher writes them back only then.
     bool has_fast_boot      = false; bool fast_boot      = false;
     // HLE BIOS tier toggle (see RuntimeConfig::bios_hle). Overrides game.toml.
     bool has_bios_hle       = false; bool bios_hle       = false;
@@ -1551,18 +1686,12 @@ struct UserSettings {
     bool has_netplay_lobby_url = false; std::string netplay_lobby_url;
     bool has_aspect_ratio   = false; int  aspect_num     = 4; // display aspect W:H
                                      int  aspect_den     = 3; // (4:3 = native)
+    // Preserved legacy field; no ordinary runtime consumer. No GUI checkbox
+    // until an implemented adaptive-view behavior is available.
     bool has_adaptive_view  = false; bool adaptive_view  = false;
-    // [video] rewind: local rewind ring on/off. OFF by default — the ring
-    // holds whole-machine snapshots (2 MB RAM + 1 MB VRAM + 512 KB SPU RAM
-    // each) and captures on a frame cadence, so it is opt-in rather than a
-    // cost every host pays. Env PSX_REWIND still outranks this.
-    bool has_rewind         = false; bool rewind         = false;
-    // [video] rewind_depth: local rewind snap-ring capacity. UI offers
-    // 50 / 100 / 150 / 200 (default 50). Runtime clamps + snaps to those steps.
-    bool has_rewind_depth   = false; int  rewind_depth   = 50;
-    // [video] rewind_interval: frames between local rewind snaps. UI offers
-    // 1 / 4 / 8 / 12 / 15 (default 15).
-    bool has_rewind_interval = false; int rewind_interval = 15;
+    // Local rewind (on/off, buffer depth, interval) is the built-in Rewind
+    // mod (psx.feature.rewind); the old [video] rewind keys are ignored. Its
+    // controller hotkey stays here, under [hotkeys].
     // [hotkeys] controller-only host shortcuts. Values use recomp-ui's
     // RECOMP_LAUNCHER_PAD_* encoding (0 = unbound, 1+button, 100+axis).
     bool has_hotkey_pad_rewind = false; int hotkey_pad_rewind = 1272; /* select+r3 */
@@ -1570,21 +1699,13 @@ struct UserSettings {
     // fast_forward_pad: hold-to-fast-forward, the controller twin of the
     // keyboard [KeyMap] Turbo (Tab). 0 = unbound.
     bool has_hotkey_pad_fast_forward = false; int hotkey_pad_fast_forward = 1528; /* select+l1 */
+    bool has_fast_forward_speed = false; double fast_forward_speed = 4.0;
+    bool has_fast_forward_mode = false; bool fast_forward_toggle_mode = false;
+    bool has_fast_forward_audio = false; bool fast_forward_audio = true;
     bool has_hotkey_pad_fast_forward_toggle = false; int hotkey_pad_fast_forward_toggle = 0; /* unbound */
-    bool has_hotkey_pad_fullscreen = false; int hotkey_pad_fullscreen = 0; /* unbound */
-    bool has_hotkey_pad_restart = false; int hotkey_pad_restart = 0; /* unbound */
-    bool has_hotkey_pad_display_perf = false; int hotkey_pad_display_perf = 0; /* unbound */
-    bool has_hotkey_pad_volume_up = false; int hotkey_pad_volume_up = 0; /* unbound */
-    bool has_hotkey_pad_volume_down = false; int hotkey_pad_volume_down = 0; /* unbound */
-    bool has_hotkey_pad_scanlines = false; int hotkey_pad_scanlines = 0; /* unbound */
-    bool has_hotkey_pad_menu = false; int hotkey_pad_menu = 1032; /* guide button */
-    bool has_fast_forward_speed = false; int fast_forward_speed = 4; /* [hotkeys] fast_forward_speed, 2..16 */
-    // [audio]
-    bool has_audio_enabled   = false; bool audio_enabled = true;
-    bool has_audio_volume    = false; int audio_volume = 100;
-    bool has_spu_hq         = false; bool spu_hq         = false;
-    bool has_audio_freq     = false; int  audio_freq     = 44100;
-    bool has_savestate_slot = false; int savestate_slot = 1;
+    // [audio]: no player keys. The output sample rate is the runtime's
+    // built-in rate (the old `frequency` key is ignored) and the
+    // high-quality SPU is the built-in Enhanced Audio mod.
     // [bios] / [disc] / [memcard]
     bool has_bios_path      = false; std::filesystem::path bios_path;
     bool has_disc_path      = false; std::filesystem::path disc_path;
@@ -1608,6 +1729,8 @@ struct UserSettings {
     // device is one of:
     //   "none"     — no pad in this port (port not connected)
     //   "keyboard" — driven by the keyboard map (input.ini)
+    //   "mouse"    — a Sony PS1 Mouse in this port, driven by the host mouse
+    //                (PS1B-279; pN_mode does not apply)
     //   "<GUID>"   — an SDL game-controller GUID (SDL_JoystickGetGUIDString)
     // Modes (see PadMode): analog / digital. Hybrid is mod-only. Defaults: P1 keyboard,
     // P2–P5 none. Deadzone default is 10% (3277/32767). TOML keys:
@@ -1635,18 +1758,23 @@ struct UserSettings {
     // DualShock-on-tap hack (settings.toml [controller] multitap_analog).
     // Default on when unset; game.toml / global prefs may override.
     bool has_multitap_analog = false; bool multitap_analog = true;
-    // [controller] dual_analog_buttons: Digital-mode two-stick mapping for
-    // titles such as AC1. This maps stick directions to ordinary PSX buttons;
-    // it does not emulate analog-sensitive game logic.
+    // Digital-mode dual-stick button mapper for titles that only consume PSX buttons.
     bool has_dual_analog_buttons = false; bool dual_analog_buttons = false;
-    // [controller] dual_analog_duplicate_face: Duplicate face buttons to shoulder
-    // buttons (L1=Triangle, R1=Cross, L2=Circle, R2=Square) during dual analog.
     bool has_dual_analog_duplicate_face = false; bool dual_analog_duplicate_face = false;
+    // Relative host motion scale and initial capture for a native Mouse seat.
+    bool has_mouse_sensitivity = false; double mouse_sensitivity = 1.0;
+    bool has_mouse_capture = false; bool mouse_capture = true;
+    // EXPERIMENTAL JogCon wheel force feedback, the player's choice
+    // (settings.toml [controller] jogcon_force_feedback). Unset = the title's
+    // game.toml experimental_jogcon_force_feedback default (off).
+    bool has_jogcon_force_feedback = false; bool jogcon_force_feedback = false;
     // Localization: the launcher's chosen language code (feeds RuntimeConfig
     // .language / g_lang). "off"/"jp"/"" = untranslated native game. Persisted to
     // settings.toml [localization].language.
     bool has_language = false; std::string language = "en";
 
+    // Preserved authoring stubs. These three fields have no runtime consumer
+    // and are deliberately not presented as working player controls.
     bool has_parappa_timing_mode = false; std::string parappa_timing_mode = "stock";
     bool has_parappa_timing_extra_early = false; int parappa_timing_extra_early = 0;
     bool has_parappa_timing_extra_late = false; int parappa_timing_extra_late = 0;
@@ -1696,8 +1824,20 @@ bool save_user_settings(const std::filesystem::path& path, const UserSettings& s
 
 // `p` relative to `folder` when it lies inside it; otherwise `p` unchanged.
 // Keeps portable game folders portable once the launcher saves a path.
+//
+// With `install_root`: when `folder` sits directly below that root and `p`
+// lies inside the root, `p` is written with one climb ("../saves"). That is
+// the layout of a setup install: settings.toml in <root>/build-release, the
+// memory cards in <root>/saves. Without it the cards were stored by full path
+// and a moved or copied install kept using the old folder.
 std::filesystem::path relative_to_folder(const std::filesystem::path& p,
-                                         const std::filesystem::path& folder);
+                                         const std::filesystem::path& folder,
+                                         const std::filesystem::path& install_root = {});
+
+// The install's root for save_user_settings(): the [memcard] paths that lie
+// inside it are written relative to the settings folder, as above. The disc
+// and BIOS paths are not affected. Empty (the default) keeps the plain rule.
+void set_user_settings_install_root(const std::filesystem::path& root);
 
 // Surgical upsert of `key = true|false` under [controller] in game.toml.
 // Preserves comments and unrelated keys. Creates [controller] if missing.

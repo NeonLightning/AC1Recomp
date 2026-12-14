@@ -67,10 +67,14 @@ static void gcp_record(uint64_t cycle, uint32_t periods)
 
 void guest_cycle_profile_install(void)
 {
-    uint32_t period = 4096u;
     const char *env = getenv("PSX_GCP_PERIOD");
-    if (env && *env) period = (uint32_t)strtoul(env, NULL, 0);
-    psx_cycle_sample_hook = gcp_record;
+    if (!env || !env[0]) {
+        psx_cycle_sample_hook = NULL;
+        psx_cycle_sample_period = 0;
+        return;
+    }
+    const uint32_t period = (uint32_t)strtoul(env, NULL, 0);
+    psx_cycle_sample_hook = period ? gcp_record : NULL;
     psx_cycle_sample_period = period;
 }
 

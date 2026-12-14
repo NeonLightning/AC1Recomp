@@ -85,15 +85,18 @@ def main():
     # The fixture #includes gpu_gl_renderer.c and drives it through the real
     # facade (gpu_render.c) and render thread (render_thread.c).
     sources = [("probe", fixture), ("sw", src / "gpu_sw_renderer.c"),
-               ("fi", src / "frame_interpolation.c"), ("rp", src / "render_pass_plan.c"),
+               ("rp", src / "render_pass_plan.c"),
                ("xr", src / "psx_openxr.c"), ("rth", src / "render_thread.c"), ("pth", src / "present_thread.c"),
-               ("facade", src / "gpu_render.c"), ("fg", src / "frame_gen.c")]
+               ("facade", src / "gpu_render.c"), ("scene", src / "presentation_scene.c"), ("draw", src / "presentation_draw.c")]
     sections = [] if platform.system() == "Darwin" else ["-ffunction-sections", "-fdata-sections"]
     # MinGW's PE linker reports undefined references from sections it later
     # collects, so there LTO drops them first (as run_gl_scale_invariance.py).
     if WINDOWS:
         sections.append("-flto")
     objs = []
+    # The renderer calls the in-game overlay hook (host_overlay.c) at present.
+    if (src / "host_overlay.c").exists():
+        sources.append(("hov", src / "host_overlay.c"))
     for name, path in sources:
         o = dest / (name + ".o")
         r = run([args.cc, "-std=gnu11", "-O1", "-DPSX_SDL3=1", "-DPSX_NO_DEBUG_TOOLS=1",

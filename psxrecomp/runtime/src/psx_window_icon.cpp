@@ -48,9 +48,7 @@ static fs::path exe_dir_from_argv0(const char *argv0)
         const char *base = SDL_GetBasePath();
         if (base) {
             exe_dir = fs::path(base);
-#if !defined(PSX_SDL3)
             SDL_free((void *)base);
-#endif
         }
     }
     if (exe_dir.empty()) exe_dir = fs::path(".");
@@ -61,6 +59,8 @@ static fs::path find_icon_png(const char *argv0)
 {
     const fs::path exe_dir = exe_dir_from_argv0(argv0);
     const fs::path candidates[] = {
+        exe_dir / "assets" / "ac1.png",
+        exe_dir / ".." / "assets" / "ac1.png",
         exe_dir / "assets" / "psxrecomp.png",
         exe_dir / "psxrecomp.png",
         exe_dir / ".." / "assets" / "psxrecomp.png",

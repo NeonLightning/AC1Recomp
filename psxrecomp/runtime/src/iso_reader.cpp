@@ -30,6 +30,49 @@ static bool valid_bcd(uint8_t value) {
     return (value & 0x0f) <= 9 && (value >> 4) <= 9;
 }
 
+// Sector size the cue's TRACK modes declare for one FILE: 0 when no track of
+// that file names a size, UINT32_MAX when its tracks disagree.
+static uint32_t cue_declared_sector_size(
+        const std::vector<PSXRecompV4::CueTrackRef>& tracks, size_t file_index) {
+    uint32_t declared = 0;
+    for (const PSXRecompV4::CueTrackRef& t : tracks) {
+        if (t.file_index != file_index || t.sector_size == 0) continue;
+        if (declared != 0 && declared != t.sector_size)
+            return std::numeric_limits<uint32_t>::max();
+        declared = t.sector_size;
+    }
+    return declared;
+}
+
+// Raw (2352) vs cooked (2048) for one stored file. The cue's TRACK mode is
+// the authority. File length is not evidence: a raw dump can carry a partial
+// trailing sector and still be a multiple of 2048, which a length test mounts
+// as a cooked ISO so every read lands mid-sector (LBA 16 reads back zeros and
+// the BIOS gives up with SystemError B/906). Without a cue mode, a raw sector
+// 0 starts with the 12-byte CD sync pattern and an ISO's system area does not;
+// length only decides when sector 0 is unreadable. Returns false for layouts
+// this reader cannot mount (conflicting modes, MODE2/2336).
+static bool stored_file_is_raw(std::ifstream& file, uint64_t size,
+                               uint32_t declared, bool* raw) {
+    if (declared == std::numeric_limits<uint32_t>::max() || declared == 2336)
+        return false;
+    if (declared != 0) {
+        *raw = declared == RAW_SECTOR_SIZE;
+        return true;
+    }
+    static const uint8_t kSync[12] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                      0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
+    uint8_t head[sizeof(kSync)] = {};
+    file.clear();
+    file.seekg(0, std::ios::beg);
+    file.read(reinterpret_cast<char*>(head), sizeof(head));
+    const bool have_head = file.gcount() == (std::streamsize)sizeof(head);
+    file.clear();
+    *raw = have_head ? std::memcmp(head, kSync, sizeof(kSync)) == 0
+                     : (size % RAW_SECTOR_SIZE) == 0;
+    return true;
+}
+
 static uint32_t bcd_to_binary(uint8_t value) {
     return (value >> 4) * 10u + (value & 0x0f);
 }
@@ -326,7 +369,13 @@ bool ISOReader::Open(const std::string& filename) {
             return false;
         }
         const uint64_t size = static_cast<uint64_t>(file_size);
-        seg.raw          = (size % RAW_SECTOR_SIZE) == 0;
+        if (!stored_file_is_raw(seg.file, size,
+                                cue_declared_sector_size(pending_tracks, segments_.size()),
+                                &seg.raw)) {
+            Close();
+            return false;
+        }
+        // Whole sectors only; a partial trailing sector is not addressable.
         seg.sector_count = static_cast<uint32_t>(size / (seg.raw ? RAW_SECTOR_SIZE
                                                                  : SECTOR_SIZE));
         seg.start_lba    = 0;  // assigned by the layout pass below
@@ -425,6 +474,25 @@ bool ISOReader::Open(const std::string& filename) {
     return true;
 }
 
+bool ISOReader::FirstFileIsRaw(const std::string& path, bool* raw) {
+    if (!raw) return false;
+    std::string stored = path;
+    uint32_t declared = 0;
+    if (PSXRecompV4::path_has_extension_ci(std::filesystem::path(path), ".cue")) {
+        const PSXRecompV4::CueSheet sheet =
+            PSXRecompV4::parse_cue_sheet(std::filesystem::path(path));
+        if (!sheet.opened || sheet.files.empty()) return false;
+        stored = sheet.files.front().path.string();
+        declared = cue_declared_sector_size(sheet.tracks, 0);
+    }
+    std::ifstream file(stored, std::ios::binary);
+    if (!file.is_open()) return false;
+    file.seekg(0, std::ios::end);
+    const std::streampos size = file.tellg();
+    if (size <= 0) return false;
+    return stored_file_is_raw(file, static_cast<uint64_t>(size), declared, raw);
+}
+
 void ISOReader::Close() {
     chd_.reset();
     for (BinSegment& seg : segments_) {
@@ -476,8 +544,8 @@ bool ISOReader::LoadSBICompanion(const std::string& image_path) {
         std::array<uint8_t, 12> subq = {};
         std::memcpy(subq.data(), record + 4, 10);
         const uint16_t invalid_crc = static_cast<uint16_t>(subq_crc(subq.data()) ^ 0xffff);
-        subq[10] = static_cast<uint8_t>(invalid_crc);
-        subq[11] = static_cast<uint8_t>(invalid_crc >> 8);
+        subq[10] = static_cast<uint8_t>(invalid_crc >> 8);
+        subq[11] = static_cast<uint8_t>(invalid_crc);
         if (!subq_replacements_.emplace(lba, subq).second) return false;
     }
     return !subq_replacements_.empty();
@@ -494,25 +562,30 @@ bool ISOReader::ReadSubChannelQ(uint32_t lba, uint8_t* buffer, bool* valid) cons
 
     int track = 1;
     for (const CDTrack& candidate : tracks_) {
-        if (candidate.start_lba > lba) break;
+        // INDEX 00 belongs to the following track. CD-DA auto-pause compares
+        // this track number even when playback starts within its pregap.
+        if (candidate.pregap_lba > lba) break;
         track = candidate.number;
     }
     const uint32_t track_lba = TrackStartLBA(track);
-    const uint32_t relative = lba >= track_lba ? lba - track_lba : 0;
+    const bool pregap = lba < track_lba;
+    const uint32_t relative = pregap ? track_lba - lba : lba - track_lba;
     const uint32_t absolute = lba + 150;
     std::memset(buffer, 0, 12);
     buffer[0] = TrackIsAudio(track) ? 0x01 : 0x41;
     buffer[1] = binary_to_bcd(static_cast<uint32_t>(track));
-    buffer[2] = 0x01;
+    buffer[2] = pregap ? 0x00 : 0x01;
     buffer[3] = binary_to_bcd(relative / CD_FRAMES_PER_MINUTE);
     buffer[4] = binary_to_bcd((relative / CD_FRAMES_PER_SECOND) % 60);
     buffer[5] = binary_to_bcd(relative % CD_FRAMES_PER_SECOND);
-    buffer[6] = binary_to_bcd(absolute / CD_FRAMES_PER_MINUTE);
-    buffer[7] = binary_to_bcd((absolute / CD_FRAMES_PER_SECOND) % 60);
-    buffer[8] = binary_to_bcd(absolute % CD_FRAMES_PER_SECOND);
+    // Raw twelve-byte Q includes a reserved zero between relative and
+    // absolute positions. GetlocP omits this byte when forming its response.
+    buffer[7] = binary_to_bcd(absolute / CD_FRAMES_PER_MINUTE);
+    buffer[8] = binary_to_bcd((absolute / CD_FRAMES_PER_SECOND) % 60);
+    buffer[9] = binary_to_bcd(absolute % CD_FRAMES_PER_SECOND);
     const uint16_t crc = subq_crc(buffer);
-    buffer[10] = static_cast<uint8_t>(crc);
-    buffer[11] = static_cast<uint8_t>(crc >> 8);
+    buffer[10] = static_cast<uint8_t>(crc >> 8);
+    buffer[11] = static_cast<uint8_t>(crc);
     *valid = true;
     return true;
 }

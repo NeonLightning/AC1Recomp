@@ -4408,6 +4408,32 @@ static int rb_owing_seats_progressed(uint32_t owing)
     return moved;
 }
 
+/* As rb_owing_seats_progressed, but a seat whose tip has passed `cap` is not
+ * "still replaying": it finished the episode (went Live) and the message it
+ * owes was lost, so its progress must not keep re-arming a wait timeout
+ * (#636: a 3-seat Verify waited for a POST from a seat already running Live
+ * past the target until the liveness timeout ended the match; with the
+ * timeout honoured the episode aborts and realigns instead). */
+static int rb_owing_seats_replaying(uint32_t owing, uint32_t cap)
+{
+    RNetSession *s = sess();
+    int seat, moved = 0;
+    if (!s)
+        return 0;
+    for (seat = 0; seat < (int)RNET_RB_QUORUM_SEATS; ++seat) {
+        rnet_u32 tip = 0;
+        if (!(owing & (1u << seat)))
+            continue;
+        (void)rnet_session_remote_tip(s, seat, &tip);
+        if (tip > g_peer_progress_tip[seat]) {
+            if (g_peer_progress_tip[seat] != 0u && tip <= cap)
+                moved = 1;
+            g_peer_progress_tip[seat] = tip;
+        }
+    }
+    return moved;
+}
+
 static void accept_peer_baseline(int from, uint32_t epoch, uint32_t load, uint32_t dig_m,
                                  uint32_t dig_a, uint32_t dig_b, uint32_t dig_c)
 {
@@ -9139,8 +9165,12 @@ void psx_netplay_rb_pump(void)
     /* §41: retransmit confirmed RESOLVED while peer lagging. */
     maybe_heartbeat_agreed_resolved();
 
-    while (rnet_session_take_rb_sync(s, &epoch, &mismatch, &load, &target, &cslot, &op,
-                                     &wire_flags)) {
+    for (;;) {
+        int source;
+        if(!psx_netplay_take_deferred_rb_sync(&epoch,&mismatch,&load,&target,&cslot,&op,&wire_flags,&source)){
+            if(!rnet_session_take_rb_sync(s,&epoch,&mismatch,&load,&target,&cslot,&op,&wire_flags))break;
+            source=rnet_session_rb_last_take_from(s);
+        }
         if (psx_netplay_content_note(epoch, mismatch, load, target, cslot, op, wire_flags))
             continue;
         if (op == RNET_RB_SYNC_OP_COMMIT) {
@@ -9151,7 +9181,7 @@ void psx_netplay_rb_pump(void)
                 (g_peer_commit_epoch != epoch || load > g_peer_commit_tick)) {
                 g_peer_commit_epoch = epoch;
                 g_peer_commit_tick = load;
-                apply_peer_resolved(rnet_session_rb_last_take_from(s), load);
+                apply_peer_resolved(source, load);
                 (void)maybe_abandon_tip_extend();
             }
             continue;
@@ -9268,7 +9298,7 @@ void psx_netplay_rb_pump(void)
                                 (unsigned)peer_frontier);
                         fflush(stderr);
                     }
-                    apply_peer_resolved(rnet_session_rb_last_take_from(s), peer_frontier);
+                    apply_peer_resolved(source, peer_frontier);
                     if (!g_agreed_valid || g_agreed_through < peer_frontier) {
                         g_agreed_through = peer_frontier;
                         g_agreed_span_lo = peer_frontier;
@@ -9712,7 +9742,8 @@ void psx_netplay_rb_pump(void)
                                         1u);
         if (g_verify_wait_ms == 0ull)
             g_verify_wait_ms = now;
-        else if (rb_owing_seats_progressed(rnet_rb_quorum_missing(&g_post_q)))
+        else if (rb_owing_seats_replaying(rnet_rb_quorum_missing(&g_post_q),
+                                          rnet_rb_get_target_tick(g_rb)))
             g_verify_wait_ms = now; /* a slow seat is still replaying */
         else if (now >= g_verify_wait_ms &&
                  (now - g_verify_wait_ms) >= (uint64_t)RB_VERIFY_TIMEOUT_MS) {

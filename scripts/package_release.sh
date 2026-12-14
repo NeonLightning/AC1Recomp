@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Packages the launcher and all three games from a built runtime folder into
+# Packages the launcher and three setup hosts from a verified CMake build into
 # <name>.zip (Windows) or <name>.tar.gz (Linux) under dist/.
 #
 # Usage: scripts/package_release.sh <runtime-dir> <artifact-tag> [--stage-only]
-#   runtime-dir   folder holding the built executables (CMake build dir or build-release/)
+#   runtime-dir   Ninja build directory containing setup hosts
 #   artifact-tag  linux-x64 | windows-x64
 #
 # Windows DLLs are taken from the runtime dir plus any dirs listed in
@@ -21,32 +21,37 @@ cd "${ROOT}"
 
 VERSION="${RELEASE_VERSION:-$(tr -d '[:space:]' <VERSION)}"
 NAME="armored-core-recomp-${VERSION}-${TAG}"
-STAGE="${ROOT}/dist/stage/${NAME}"
+DIST="${AC1RECOMP_DIST_DIR:-$ROOT/dist}"
+STAGE="${DIST}/stage/${NAME}"
 EXT=""
 [[ "${TAG}" == windows* ]] && EXT=".exe"
 
+case "$TAG" in
+    windows-x64) python3 scripts/setup_release.py build "$RUNTIME_DIR" --windows ;;
+    linux-x64) python3 scripts/setup_release.py build "$RUNTIME_DIR" ;;
+    *) echo "Unknown setup platform" >&2; exit 2 ;;
+esac
+[[ "$VERSION" =~ ^[0-9a-zA-Z._+-]+$ ]] || exit 2
 EXES=(ArmoredCoreLauncher AC1 ArmoredCoreProjectPhantasma ArmoredCoreMasterOfArena)
+rm -rf -- "$STAGE"
+mkdir -p "$STAGE"
 for exe in "${EXES[@]}"; do
-  [[ -f "${RUNTIME_DIR}/${exe}${EXT}" ]] || { echo "error: ${RUNTIME_DIR}/${exe}${EXT} not found" >&2; exit 1; }
+    cp -p "$RUNTIME_DIR/$exe$EXT" "$STAGE/"
+    if [[ "$exe" != ArmoredCoreLauncher ]]; then cp "$RUNTIME_DIR/$exe.execution.json" "$STAGE/"; fi
 done
-
-rm -rf "${STAGE}"
-mkdir -p "${STAGE}"
-
-# Runnable files only: no CMake/Ninja state, build metadata, or this machine's settings.
-rsync -a \
-  --exclude='CMakeFiles/' --exclude='CMakeCache.txt' --exclude='build.ninja' \
-  --exclude='cmake_install.cmake' --exclude='.ninja_*' --exclude='*_vkgen/' \
-  --exclude='*.a' --exclude='*.c' --exclude='*.rc' --exclude='*_generated_sources.txt' \
-  --exclude='psx_mod_catalog_*.txt' --exclude='psxrecomp_*.txt' \
-  --exclude='Testing/' --exclude='CTestTestfile.cmake' --exclude='_deps/' --exclude='psx_execution/' \
-  --exclude='launcher.ini' --exclude='launcher-window.ini' --exclude='config.ini' \
-  --exclude='settings.toml' --exclude='keybinds.ini' --exclude='input.ini' \
-  --exclude='disc.cfg' --exclude='bios.cfg' --exclude='rom.cfg' \
-  --exclude='saves/' --exclude='*.log' --exclude='psx_crash.txt' \
-  --exclude='psx_last_run_report.json' \
-  "${RUNTIME_DIR}"/ "${STAGE}"/
-
+cp "$RUNTIME_DIR/psx_game_version.txt" "$STAGE/"
+mkdir -p "$STAGE"/{assets,mods,bios}
+cp psxrecomp/bios/{openbios.bin,OpenBIOS.LICENSE} "$STAGE/bios/"
+cp -a "$RUNTIME_DIR/mods/bundled" "$STAGE/mods/"
+cp -a "$RUNTIME_DIR/assets/fonts" "$STAGE/assets/"
+mkdir -p "$STAGE/assets/img"
+cp "$RUNTIME_DIR"/assets/img/{pad_analog,pad_digital,memcard,verdict_ok,verdict_bad,verdict_warn,verdict_none}.tga "$STAGE/assets/img/"
+cp assets/ac1.png "$STAGE/assets/"
+cp -a assets/ui "$STAGE/assets/"
+for game in armored-core project-phantasma master-of-arena; do
+    mkdir -p "$STAGE/games/$game"
+    cp "games/$game/game.toml" "$STAGE/games/$game/"
+done
 if [[ -n "${EXT}" ]]; then
   IFS=':' read -r -a dll_dirs <<<"${PSXRECOMP_RUNTIME_BIN_DIR:-}"
   dll_dirs+=("${RUNTIME_DIR}" /usr/x86_64-w64-mingw32/bin)
@@ -58,19 +63,6 @@ if [[ -n "${EXT}" ]]; then
   done
 fi
 
-# Discs are the player's own: each game gets an empty disc folder with a note.
-declare -A DISC_NOTE=(
-  [armored-core]="Armored Core (USA, SCUS-94182): Armored Core.cue + Armored Core.bin"
-  [project-phantasma]="Armored Core: Project Phantasma (USA, SLUS-00670): Armored Core - Project Phantasma (USA).cue + .bin"
-  [master-of-arena]="Armored Core: Master of Arena (USA, SLUS-01030 and SLUS-01081): Armored Core - Master of Arena (USA) (Disc 1).cue/.bin and (Disc 2).cue/.bin"
-)
-for id in "${!DISC_NOTE[@]}"; do
-  [[ -f "${STAGE}/games/${id}/game.toml" ]] || { echo "error: games/${id}/game.toml missing from ${RUNTIME_DIR}" >&2; exit 1; }
-  mkdir -p "${STAGE}/games/${id}/disc"
-  printf 'Put your legally owned disc image here, or pick it in the launcher.\n\n%s\n' \
-    "${DISC_NOTE[$id]}" >"${STAGE}/games/${id}/disc/README.txt"
-done
-
 mkdir -p "${STAGE}/licenses"
 cp psxrecomp/LICENSE "${STAGE}/licenses/psxrecomp-LICENSE.txt"
 cp psxrecomp/THIRD_PARTY_ATTRIBUTION.md "${STAGE}/licenses/THIRD_PARTY_ATTRIBUTION.md"
@@ -80,16 +72,12 @@ LAUNCH="ArmoredCoreLauncher${EXT}"
 cat >"${STAGE}/README.txt" <<EOF
 Armored Core Recomp ${VERSION} (${TAG})
 
-Run ${LAUNCH}. Pick a game, set its disc image, adjust the settings and
-controls shared by every game, then press PLAY.
+Extract the entire archive into a writable folder. Run ${LAUNCH}, select
+a title and your own disc image, then choose Generate & rebuild.
+This package contains first-run setup hosts. The game code is generated
+locally. Setup may download a compiler or use a compatible local toolchain.
+OpenBIOS and its license are included. Game discs and retail BIOS dumps are not.
 
-Games: Armored Core, Armored Core: Project Phantasma, Armored Core: Master of Arena.
-You need your own legally owned discs; none are included. Disc folders are in
-games/<game>/disc/. Memory cards are stored in saves/ and shared by all games.
-OpenBIOS and its license are included in bios/. A retail PS1 BIOS dump is not
-included; select your own legally obtained dump in the launcher if desired.
-
-Each game also has its own executable (${EXES[1]}${EXT}, ${EXES[2]}${EXT}, ${EXES[3]}${EXT}).
 EOF
 
 if [[ "${STAGE_ONLY}" == --stage-only ]]; then
@@ -97,15 +85,30 @@ if [[ "${STAGE_ONLY}" == --stage-only ]]; then
   exit 0
 fi
 
-mkdir -p dist
+python3 scripts/setup_release.py sdk "$STAGE"
+cp games/armored-core/game.toml "$STAGE/game.toml"
+emit=build-recompiler
+sdk=()
+if [[ -n "$EXT" ]]; then
+    emit=build/windows-emitters
+    sdk+=(--host-exe "$STAGE/AC1.exe")
+    for d in "${dll_dirs[@]}"; do [[ ! -d "$d" ]] || sdk+=(--runtime-bin "$d"); done
+fi
+bash psxrecomp/tools/stage_setup_sdk.sh --stage "$STAGE" --framework "$PWD/psxrecomp" \
+    --recompiler-build "$PWD/$emit" --allow-no-toolchain "${sdk[@]}"
 if [[ -n "${EXT}" ]]; then
   ARCHIVE="${NAME}.zip"
-  rm -f "dist/${ARCHIVE}"
-  (cd dist/stage && zip -qr "../${ARCHIVE}" "${NAME}")
+  rm -f "$DIST/$ARCHIVE.tmp.zip"
+  (cd "$DIST/stage" && zip -qr "../$ARCHIVE.tmp.zip" "$NAME")
+  python3 scripts/setup_release.py archive "$DIST/$ARCHIVE.tmp.zip"
+  mv -f "$DIST/$ARCHIVE.tmp.zip" "$DIST/$ARCHIVE"
 else
   ARCHIVE="${NAME}.tar.gz"
-  rm -f "dist/${ARCHIVE}"
-  (cd dist/stage && tar -czf "../${ARCHIVE}" "${NAME}")
+  (cd "$DIST/stage" && tar -czf "../$ARCHIVE.tmp" "$NAME")
+  python3 scripts/setup_release.py archive "$DIST/$ARCHIVE.tmp"
+  mv -f "$DIST/$ARCHIVE.tmp" "$DIST/$ARCHIVE"
 fi
-rm -rf dist/stage
-echo "Wrote dist/${ARCHIVE}"
+rm -rf -- "$STAGE"
+rmdir "$DIST/stage" 2>/dev/null || true
+(cd "$DIST" && sha256sum "$ARCHIVE" >"$ARCHIVE.sha256")
+echo "Wrote $DIST/$ARCHIVE"

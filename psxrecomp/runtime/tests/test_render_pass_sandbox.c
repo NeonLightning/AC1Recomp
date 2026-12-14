@@ -23,12 +23,15 @@
  * The GPU, presenter and remaining devices are mocks. Build/run:
  * ctest -R render_pass_sandbox_test */
 
+#include "frame_trace.h"
 #include "render_pass.h"
+#include "local_pair_prepare.h"
 #include "render_pass_plan.h"
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 #include "cpu_state.h"
@@ -36,6 +39,7 @@
 #include "mod_plugins.h"
 #include "mod_runtime.h"
 #include "psx_cycles.h"
+#include "psx_video_timing.h"
 #include "timers.h"
 
 static ModFunctionEntryContext s_mod_entry;
@@ -53,6 +57,7 @@ static int failures;
 
 /* ---- runtime globals the units share with the rest of the runtime ----- */
 int      g_ls_replay_active = 0;
+int psx_mod_host_output_scope(void) { return 0; }
 int      g_ls_mode = 0;
 int      g_precise_mode = 0;
 int      g_psx_call_bail = 0;
@@ -72,6 +77,7 @@ int      g_dma_cur_ch = -1;
 uint32_t g_dma_cur_madr = 0, g_dma_cur_bcr = 0, g_dma_initiator_pc = 0;
 int      g_dirty_interp_active = 0;
 int      g_exec_phase = 0;
+int      g_boot_state_cpu_timing_restored = 0;
 uint32_t g_dirty_safe_resume_pc = 0;
 
 /* ---- memory and the MMIO devices a pass may reach ----------------------- */
@@ -126,6 +132,11 @@ static void guest_store(uint32_t addr, uint32_t val, uint32_t width) {
 
 uint8_t *memory_get_ram_ptr(void) { return s_ram; }
 uint32_t memory_get_ram_bytes(void) { return s_ram_live; }
+/* The restore must tell the kernel bless tracker that RAM was rewritten. */
+static uint32_t s_bless_phys = 0xFFFFFFFFu, s_bless_len, s_bless_calls;
+void psx_kernel_bless_note_range(uint32_t phys, uint32_t len) {
+    s_bless_phys = phys; s_bless_len = len; s_bless_calls++;
+}
 uint8_t *memory_get_scratchpad_ptr(void) { return s_spad; }
 uint32_t dma_snapshot_bytes(void) { return sizeof s_dma_regs; }
 void dma_snapshot_write(uint8_t *p) { memcpy(p, s_dma_regs, sizeof s_dma_regs); }
@@ -220,6 +231,13 @@ void gpu_pass_checkpoint_restore(void) {}
 static uint64_t s_ticks;
 uint64_t gl_renderer_perf_ticks(void) { return s_ticks += 1000; }
 uint64_t gl_renderer_perf_frequency(void) { return 1000000000u; }
+int gl_renderer_perf_latest_gpu(double *scene_ms, double *present_ms, uint32_t *age_frames) {
+    (void)scene_ms; (void)present_ms; (void)age_frames;
+    return 0; /* This fixture has no GPU timer samples. */
+}
+/* 1000 ticks per sample and a 1 GHz tick make one runtime sample exactly 1 us,
+ * so a bracketed guest span is the caller's own bump plus a known microsecond. */
+static void tick_bump(uint64_t ticks) { s_ticks += ticks; }
 static uint32_t s_gl_status = PSX_MOD_RENDER_PASS_READY;
 uint32_t gl_renderer_pass_unavailable(void) { return s_gl_status; }
 uint32_t gl_renderer_pass_plan(uint32_t p, uint32_t s, uint32_t *a,
@@ -267,11 +285,18 @@ int gl_renderer_local_view_end(int keep) {
 }
 static uint32_t s_stereo_mask;
 static uint64_t s_stereo_published;
+static uint64_t s_parked_lease,s_next_parked_lease=1;
+static uint32_t s_parked_mask;
 static int s_capture_fail_eye = -1;
 uint32_t gl_renderer_stereo_unavailable(void) { return s_gl_status; }
 int gl_renderer_stereo_begin(int x, int y, int w, int h, int reuse) {
     return gl_renderer_pass_begin(x, y, w, h, 0, 0, reuse);
 }
+uint32_t gl_renderer_local_pair_unavailable(void) { return s_local_status; }
+int gl_renderer_local_pair_begin(int x, int y, int w, int h, int reuse) {
+    return gl_renderer_pass_begin(x,y,w,h,0,0,reuse);
+}
+int gl_renderer_local_pair_set_presentation(int enabled) { (void)enabled;return 1; }
 int gl_renderer_stereo_end(uint32_t eye, int keep) {
     gl_renderer_pass_end(0, keep);
     if (keep && (int)eye == s_capture_fail_eye) return 0;
@@ -279,6 +304,22 @@ int gl_renderer_stereo_end(uint32_t eye, int keep) {
     return 1;
 }
 void gl_renderer_stereo_stage_reset(void) { s_stereo_mask = 0; }
+uint64_t gl_renderer_stereo_stage_park(void) {
+    if(s_stereo_mask!=3 || s_parked_lease)return 0;
+    s_parked_mask=s_stereo_mask;s_stereo_mask=0;return s_parked_lease=s_next_parked_lease++;
+}
+void gl_renderer_stereo_parked_cancel(uint64_t lease) {
+    if(lease==s_parked_lease){s_parked_lease=0;s_parked_mask=0;}
+}
+int gl_renderer_stereo_parked_publish(uint64_t lease,uint64_t id,uint64_t cycle,const int32_t view[2][3]) {
+    (void)cycle;(void)view;
+    if(!lease || lease!=s_parked_lease || s_parked_mask!=3)return 0;
+    s_stereo_published=id;s_parked_lease=0;s_parked_mask=0;return 1;
+}
+int gl_renderer_stereo_stage_readback_pair(uint32_t w,uint32_t h,uint8_t *rgba) {
+    if((s_stereo_mask & 3u) != 3u) return 0;
+    memset(rgba,0x5A,(size_t)w*h*8);return 1;
+}
 void gl_renderer_stereo_reset(void) { s_stereo_mask = 0; s_stereo_published = 0; }
 int gl_renderer_stereo_set_presentation(uint32_t mode) { return mode <= 1; }
 static int32_t s_view[3];
@@ -294,6 +335,18 @@ int gl_renderer_stereo_publish(uint64_t id, uint64_t cycle, const int32_t view[2
     s_stereo_published = id;
     return 1;
 }
+
+/* Frame-trace draw/diag inputs and the host clock the stereo shedding and
+ * tracing use. Not GL state this sandbox models, but render_pass.c references
+ * them, so they must exist to link. */
+void gl_renderer_runtime_diag(uint64_t out[6]) { memset(out, 0, 6 * sizeof *out); }
+static uint64_t s_prims_stub;
+void gl_renderer_scene_prim_counts(uint64_t *prims, uint64_t *textured) {
+    if (prims) *prims = s_prims_stub;
+    if (textured) *textured = s_prims_stub / 2u;
+}
+static uint64_t s_host_ms;
+uint64_t psx_host_mono_ms(void) { return s_host_ms; }
 
 /* ---- 1. store policy --------------------------------------------------- */
 static void test_store_policy(void) {
@@ -393,6 +446,29 @@ static int never_fn(struct CPUState *cpu, void *user, uint32_t alpha_q16) {
     return 1;
 }
 
+/* The generic temporal entry is retired. These store/clock/refusal tests
+ * exercise the SAME maintained native own-view sandbox once, with explicit
+ * mock netplay ownership. Stereo/local pairs have their own cases below. */
+static int native_view_pass(CPUState *cpu,const PSXModRenderPass *pass,PSXModRenderPassFn fn,void *user) {
+    const int old_netplay=s_netplay_active,old_backend=s_local_status;
+    s_netplay_active=1;s_local_status=s_gl_status;
+    const int result=psx_mod_render_local_view(cpu,pass,fn,user);
+    s_netplay_active=old_netplay;s_local_status=old_backend;return result;
+}
+static unsigned retired_calls;
+static int retired_draw(CPUState *cpu,void *user,uint32_t alpha) {
+    (void)cpu;(void)user;(void)alpha;retired_calls++;return 1;
+}
+static void test_retired_temporal(void) {
+    CPUState cpu={0};PSXModRenderPass pass={sizeof pass,32768,0,0,320,240};
+    render_pass_reset_session();
+    CHECK(!psx_mod_render_pass(&cpu,&pass,retired_draw,NULL) && !retired_calls,
+          "retired temporal API refuses without entering guest drawing");
+    s_netplay_active=1;psx_mod_set_render_pass_netplay(1);
+    CHECK(!psx_mod_render_pass(&cpu,&pass,retired_draw,NULL) && !retired_calls,
+          "netplay opt-in cannot revive retired temporal drawing");
+    render_pass_reset_session();s_netplay_active=0;
+}
 static void test_pass(void) {
     CPUState cpu;
     PSXModRenderPass pass;
@@ -405,6 +481,7 @@ static void test_pass(void) {
     uint32_t stat0, mask0;
     int irqs0;
 
+    s_local_kept=0;
     memset(&cpu, 0, sizeof cpu);
     cpu.gpr[8] = 0x55u;
     memset(s_ram, 0xA5, sizeof s_ram);
@@ -437,9 +514,9 @@ static void test_pass(void) {
     irqs0 = s_irqs_raised;
     s_mmio_calls = 0;
 
-    CHECK(psx_mod_render_pass(&cpu, &pass, pass_fn, NULL) == 1, "the pass ran and was kept");
+    CHECK(native_view_pass(&cpu, &pass, pass_fn, NULL) == 1, "the pass ran and was kept");
     render_pass_get_stats(&st);
-    CHECK(st.passes == 1 && s_kept == 1 && s_open_passes == 0, "one image, pass closed");
+    CHECK(st.local_views == 1 && s_local_kept == 1 && s_open_passes == 0, "one image, pass closed");
     CHECK(st.dropped[RENDER_PASS_DROP_SPU] == 2, "2 SPU stores dropped and counted");
     CHECK(st.dropped[RENDER_PASS_DROP_CD] == 1, "1 CD store dropped and counted");
     CHECK(st.dropped[RENDER_PASS_DROP_TIMER] == 1, "1 timer store dropped and counted");
@@ -458,6 +535,8 @@ static void test_pass(void) {
           memcmp(tt0, tt1, sizeof tt0) == 0 && memcmp(ti0, ti1, sizeof ti0) == 0 &&
           memcmp(tf0, tf1, sizeof tf0) == 0, "timers exactly as before");
     CHECK(memcmp(ram0, s_ram + 0x10000, sizeof ram0) == 0, "RAM restored");
+    CHECK(s_bless_calls > 0 && s_bless_phys == 0u && s_bless_len == RAM_2MB,
+          "kernel bless tracker told the restore rewrote all of RAM");
     CHECK(memcmp(spad0, s_spad, sizeof spad0) == 0, "scratchpad restored");
     CHECK(cpu.gpr[8] == 0x55u, "CPU registers restored");
     CHECK(!g_psx_render_pass_active, "time is live again");
@@ -468,25 +547,25 @@ static void test_pass(void) {
 
     /* Status gates refuse without running the callback. */
     s_fast_forward = 1;
-    CHECK(psx_mod_render_pass_status() == PSX_MOD_RENDER_PASS_FAST_FORWARD,
+    CHECK(psx_mod_render_stereo_status() == PSX_MOD_RENDER_PASS_FAST_FORWARD,
           "fast-forward status");
-    CHECK(psx_mod_render_pass(&cpu, &pass, never_fn, NULL) == 0,
+    CHECK(native_view_pass(&cpu, &pass, never_fn, NULL) == 0,
           "no pass during fast-forward");
     s_fast_forward = 0;
     s_gl_status = PSX_MOD_RENDER_PASS_BACKEND;
-    CHECK(psx_mod_render_pass_status() == PSX_MOD_RENDER_PASS_BACKEND,
+    CHECK(psx_mod_render_stereo_status() == PSX_MOD_RENDER_PASS_BACKEND,
           "backend status");
-    CHECK(psx_mod_render_pass(&cpu, &pass, never_fn, NULL) == 0,
+    CHECK(native_view_pass(&cpu, &pass, never_fn, NULL) == 0,
           "no pass while the backend declines");
     s_gl_status = PSX_MOD_RENDER_PASS_READY;
-    CHECK(psx_mod_render_pass_status() == PSX_MOD_RENDER_PASS_READY, "ready again");
+    CHECK(psx_mod_render_stereo_status() == PSX_MOD_RENDER_PASS_READY, "ready again");
 
     render_pass_get_stats(&st);
     CHECK(st.status_refused == 2 && st.refused == 0 &&
           st.last_failure.status == PSX_MOD_RENDER_PASS_BACKEND,
           "pass refusal counters are separate from plan refusals");
     s_begin_ok = 0;
-    CHECK(psx_mod_render_pass(&cpu, &pass, never_fn, NULL) == 0, "begin refusal");
+    CHECK(native_view_pass(&cpu, &pass, never_fn, NULL) == 0, "begin refusal");
     render_pass_get_stats(&st);
     CHECK(st.begin_refused == 1 && st.checkpoint_refused == 0 &&
           strcmp(st.last_failure.reason, "capture_size") == 0 &&
@@ -495,7 +574,7 @@ static void test_pass(void) {
     uint64_t failed_attempt = st.last_failure.attempt;
     s_begin_ok = 1;
     s_checkpoint_ok = 0;
-    CHECK(psx_mod_render_pass(&cpu, &pass, never_fn, NULL) == 0, "checkpoint refusal");
+    CHECK(native_view_pass(&cpu, &pass, never_fn, NULL) == 0, "checkpoint refusal");
     render_pass_get_stats(&st);
     CHECK(st.checkpoint_refused == 1 && s_open_passes == 0 &&
           strcmp(st.last_failure.reason, "checkpoint_gpu") == 0 &&
@@ -506,7 +585,7 @@ static void test_pass(void) {
     /* A refusal whose producer named no reason still reads as a failure. */
     s_begin_ok = 0;
     s_diag_null = 1;
-    CHECK(psx_mod_render_pass(&cpu, &pass, never_fn, NULL) == 0, "anonymous begin refusal");
+    CHECK(native_view_pass(&cpu, &pass, never_fn, NULL) == 0, "anonymous begin refusal");
     render_pass_get_stats(&st);
     CHECK(st.last_failure.reason && st.last_failure.reason[0] &&
           st.last_failure.attempt > failed_attempt,
@@ -514,7 +593,7 @@ static void test_pass(void) {
     failed_attempt = st.last_failure.attempt;
     s_diag_null = 0;
     s_begin_ok = 1;
-    CHECK(psx_mod_render_pass(&cpu, &pass, pass_fn, NULL) == 1, "success after refusals");
+    CHECK(native_view_pass(&cpu, &pass, pass_fn, NULL) == 1, "success after refusals");
     render_pass_get_stats(&st);
     CHECK(st.last_failure.attempt == failed_attempt && st.pass_attempts == 7,
           "success does not erase last failure");
@@ -523,14 +602,14 @@ static void test_pass(void) {
     CHECK(!st.last_failure.reason && st.pass_attempts == 0,
           "session reset clears failure diagnostics");
     s_netplay_active = 1;
-    CHECK(psx_mod_render_pass_status() == PSX_MOD_RENDER_PASS_SESSION, "netplay requires explicit title opt-in");
+    CHECK(psx_mod_render_stereo_status() == PSX_MOD_RENDER_PASS_SESSION, "netplay requires explicit title opt-in");
     psx_mod_set_render_pass_netplay(1);
-    CHECK(psx_mod_render_pass_status() == PSX_MOD_RENDER_PASS_READY, "forward netplay can render in the sandbox");
+    CHECK(psx_mod_render_stereo_status() == PSX_MOD_RENDER_PASS_READY, "forward netplay can render in the sandbox");
     s_netplay_resim = 1;
-    CHECK(psx_mod_render_pass_status() == PSX_MOD_RENDER_PASS_SESSION, "rollback replay refuses extra rendering");
+    CHECK(psx_mod_render_stereo_status() == PSX_MOD_RENDER_PASS_SESSION, "rollback replay refuses extra rendering");
     s_netplay_resim = 0;
     g_ls_replay_active = 1;
-    CHECK(psx_mod_render_pass_status() == PSX_MOD_RENDER_PASS_SESSION, "lockstep replay refuses extra rendering");
+    CHECK(psx_mod_render_stereo_status() == PSX_MOD_RENDER_PASS_SESSION, "lockstep replay refuses extra rendering");
     g_ls_replay_active = 0;
     render_pass_reset_session();
     CHECK(!render_pass_netplay_enabled(), "netplay opt-in does not carry into the next session");
@@ -591,12 +670,14 @@ static void test_ram_8mb(void) {
     pass.w = 320; pass.h = 240;
     pass.alpha_q16 = 16384u;
     render_pass_get_stats(&st0);
-    CHECK(psx_mod_render_pass(&cpu, &pass, pass8_fn, NULL) == 1,
+    CHECK(native_view_pass(&cpu, &pass, pass8_fn, NULL) == 1,
           "8 MiB: the pass ran and was kept");
     render_pass_get_stats(&st1);
-    CHECK(st1.passes == st0.passes + 1, "8 MiB: one more pass");
+    CHECK(st1.local_views == st0.local_views + 1, "8 MiB: one more pass");
     CHECK(memcmp(ram0, s_ram, RAM_8MB) == 0,
           "8 MiB: all of RAM restored, above 2 MiB too");
+    CHECK(s_bless_phys == 0u && s_bless_len == RAM_8MB,
+          "8 MiB: kernel bless tracker told about all 8 MiB");
     CHECK(cpu.gpr[9] == 0u, "8 MiB: CPU registers restored");
 
     /* The next session without the mod (retail again): stores fold into the
@@ -604,7 +685,7 @@ static void test_ram_8mb(void) {
      * live size are neither written nor needed. */
     s_ram_live = RAM_2MB;
     s_retail_fold_seen = 0;
-    CHECK(psx_mod_render_pass(&cpu, &pass, pass_retail_fn, ram0) == 1,
+    CHECK(native_view_pass(&cpu, &pass, pass_retail_fn, ram0) == 1,
           "retail after 8 MiB: the pass ran");
     CHECK(s_retail_fold_seen, "retail after 8 MiB: 0x80600010 folded onto 0x10");
     CHECK(memcmp(ram0, s_ram, RAM_8MB) == 0,
@@ -702,6 +783,14 @@ static void test_journal(void) {
 #undef POLICY
 }
 
+static int s_projective_scope, s_projective_refuse;
+int gpu_render_projective_begin(void) {
+    if (s_projective_refuse) return 0;
+    ++s_projective_scope;
+    return 1;
+}
+void gpu_render_projective_end(void) { s_projective_scope=0; }
+void psx_mod_set_render_projective(int enabled) { (void)enabled; }
 static int s_eye_calls, s_eye_decline = -1;
 static int pair_draw(CPUState *cpu, void *user, uint32_t eye) {
     (void)user;
@@ -717,6 +806,15 @@ static int pair_draw(CPUState *cpu, void *user, uint32_t eye) {
     v.projection = 1; v.fx_q16 = 200 << 16; v.fy_q16 = 100 << 16;
     v.translation[0] = eye ? 24 : -24;
     CHECK(psx_mod_render_view(&v), "full scoped pose accepted");
+    v.precise=1; v.rotation[2]=1;v.rotation[4]=1;v.rotation[6]=-1;
+    v.translation_precise[0]=v.translation[0]+.125;
+    CHECK(psx_mod_render_view(&v), "fractional scoped pose accepted");
+    v.translation_precise[1]=NAN;
+    CHECK(!psx_mod_render_view(&v), "nonfinite precise pose rejected");
+    v.translation_precise[1]=0;
+    v.rotation[0]=2;
+    CHECK(!psx_mod_render_view(&v), "unbounded precise rotation rejected");
+
 
     cpu->gpr[8] = eye + 1; s_ram[0x456] = (uint8_t)eye;
     psx_advance_cycles(5000u + eye);
@@ -737,6 +835,13 @@ static void test_stereo(void) {
           "two restored eye transactions form one pair");
     CHECK(stats.eye_cycle[0] == cycle && stats.eye_cycle[1] == cycle &&
           stats.eye_hash[0] == stats.eye_hash[1], "same checkpoint identifiers");
+    /* PR3: the pair captures one machine baseline and the second eye reuses it,
+     * yet both eyes still start from that same checkpoint (checked above). */
+    CHECK(stats.checkpoint_saves == 1 && stats.checkpoint_reuses == 1,
+          "one baseline per pair, reused by the second eye");
+    CHECK(stats.checkpoint_ram_bytes > 0,
+          "the captured baseline reports the RAM it copied");
+    CHECK(s_prec_open == 0 && s_projective_scope == 0, "precision tracking is armed and rolled back per eye");
     CHECK(cpu.gpr[8] == 123 && s_ram[0x456] == 0x77 && psx_cycle_count == cycle,
           "live state restored after the pair");
     CHECK(s_view[0] == 0 && stats.eye_view[0][0] == -24 && stats.eye_view[1][0] == 24,
@@ -744,6 +849,14 @@ static void test_stereo(void) {
     CHECK(s_pose.struct_size == 0 && !s_pose.projection, "pose restored after pair");
     CHECK(!psx_mod_render_view_offset(1, 0, 0), "view rejected outside render callback");
     published = s_stereo_published;
+    s_projective_refuse = 1;
+    CHECK(!psx_mod_render_stereo(&cpu, &f, pair_draw, NULL) &&
+          s_stereo_published == published && s_stereo_mask == 0,
+          "projective PGXP refusal rolls the checkpoint back without publication");
+    CHECK(s_prec_open == 0 && s_projective_scope == 0 && cpu.gpr[8] == 123 &&
+          s_ram[0x456] == 0x77 && psx_cycle_count == cycle,
+          "projective refusal restores the complete live state");
+    s_projective_refuse = 0;
     s_eye_decline = 1;
     CHECK(!psx_mod_render_stereo(&cpu, &f, pair_draw, NULL) &&
           s_stereo_published == published && s_stereo_mask == 0,
@@ -757,6 +870,175 @@ static void test_stereo(void) {
           "capture failure still restores live state");
     f.period_vblanks = 0;
     CHECK(!psx_mod_render_stereo(&cpu, &f, pair_draw, NULL), "invalid cadence refused");
+
+    /* The headset deadline the OpenXR layer pushes outranks the guest-VBlank
+     * fallback, and dropping it restores the fallback. */
+    f.period_vblanks = 2;
+    psx_mod_stereo_reset_budget();
+    psx_mod_stereo_set_budget_ms(11.1);
+    CHECK(psx_mod_render_stereo(&cpu, &f, pair_draw, NULL) == 1,
+          "pair renders under a headset deadline");
+    render_stereo_get_stats(&stats);
+    CHECK(stats.budget_source == 1 && stats.budget_ms > 11.0 && stats.budget_ms < 11.2,
+          "headset deadline drives the pair budget");
+    psx_mod_stereo_reset_budget();
+    CHECK(psx_mod_render_stereo(&cpu, &f, pair_draw, NULL) == 1,
+          "pair renders after the deadline is dropped");
+    render_stereo_get_stats(&stats);
+    CHECK(stats.budget_source == 0 && stats.budget_ms > 0.0,
+          "guest-VBlank fallback restored when no headset deadline is set");
+
+    /* Tracing is observation only: the same pair must publish the same id and
+     * reach the same guest-state hashes with capture on as with it off. */
+    {
+        uint64_t off_pub, off_hash[2], off_pair;
+        f.period_vblanks = 2;
+        psx_frame_trace_set_enabled(0);
+        render_pass_reset_session(); psx_frame_trace_set_enabled(0);
+        s_gl_status = 0; s_begin_ok = 1; s_eye_calls = 0;
+        cpu.gpr[8] = 123; s_ram[0x456] = 0x77;
+        CHECK(psx_mod_render_stereo(&cpu, &f, pair_draw, NULL) == 1, "pair with tracing off");
+        render_stereo_get_stats(&stats);
+        off_pub = s_stereo_published;
+        off_hash[0] = stats.eye_hash[0]; off_hash[1] = stats.eye_hash[1];
+        off_pair = stats.last_pair_id;
+
+        render_pass_reset_session();
+        psx_frame_trace_set_enabled(1); psx_frame_trace_reset();
+        s_gl_status = 0; s_begin_ok = 1; s_eye_calls = 0;
+        cpu.gpr[8] = 123; s_ram[0x456] = 0x77;
+        CHECK(psx_mod_render_stereo(&cpu, &f, pair_draw, NULL) == 1, "pair with tracing on");
+        render_stereo_get_stats(&stats);
+        CHECK(s_stereo_published == off_pub && stats.last_pair_id == off_pair &&
+              stats.eye_hash[0] == off_hash[0] && stats.eye_hash[1] == off_hash[1],
+              "tracing changes neither the published pair nor the guest state");
+        CHECK(psx_frame_trace_committed() > 0, "the traced pair was recorded");
+        psx_frame_trace_set_enabled(0); psx_frame_trace_reset();
+    }
+
+    /* PSX_STEREO_BASELINE=0 restores the pre-PR3 capture per eye, and a pair
+     * rendered that way must still start both eyes from one checkpoint. */
+    {
+#ifdef _WIN32
+        _putenv("PSX_STEREO_BASELINE=0");
+#else
+        setenv("PSX_STEREO_BASELINE", "0", 1);
+#endif
+        f.period_vblanks = 2;
+        render_pass_reset_session(); s_gl_status = 0; s_begin_ok = 1; s_eye_calls = 0;
+        cpu.gpr[8] = 123; s_ram[0x456] = 0x77;
+        CHECK(psx_mod_render_stereo(&cpu, &f, pair_draw, NULL) == 1,
+              "pair renders with baseline reuse disabled");
+        render_stereo_get_stats(&stats);
+        CHECK(stats.checkpoint_saves == 2 && stats.checkpoint_reuses == 0,
+              "reuse off captures a baseline per eye");
+        CHECK(stats.eye_hash[0] == stats.eye_hash[1] && s_eye_calls == 2,
+              "capture-per-eye still starts both eyes from one checkpoint");
+#ifdef _WIN32
+        _putenv("PSX_STEREO_BASELINE=1");
+#else
+        setenv("PSX_STEREO_BASELINE", "1", 1);
+#endif
+        render_pass_reset_session();
+    }
+}
+
+/* ---- 4. per-eye trace counters and guest sub-stage spans ---------------- */
+/* The shape of the game hook's per-eye replay: bracket the guest calls, and let
+ * the runtime time them. See vr/psx_vr_stereo.c vr_draw_scene. */
+static int s_traced_calls;
+static int traced_draw(CPUState *cpu, void *user, uint32_t eye) {
+    (void)user;
+    s_traced_calls++;
+    s_prims_stub += 100u + 100u * eye;          /* 100 prims, then 200 */
+    psx_mod_frame_trace_stage_begin(PSX_TRACE_GAME_TRAVERSE);
+    tick_bump(3000);                            /* 3 us, plus 1 per sample */
+    /* The visibility override runs inside the traversal it belongs to, so its
+     * span nests in that one: it must be timed on its own without truncating
+     * the span it is inside. */
+    psx_mod_frame_trace_stage_begin(PSX_TRACE_GAME_SELECT);
+    tick_bump(2000);
+    psx_mod_frame_trace_stage_end(PSX_TRACE_GAME_SELECT);
+    tick_bump(1000);
+    psx_mod_frame_trace_stage_end(PSX_TRACE_GAME_TRAVERSE);
+    /* An end for a stage that was never opened, and a begin that is never
+     * ended: neither may reach the record. */
+    psx_mod_frame_trace_stage_begin(PSX_TRACE_GAME_ENV);
+    tick_bump(1000);
+    psx_mod_frame_trace_stage_end(PSX_TRACE_GAME_SUBMIT);
+    psx_mod_frame_trace_stage_begin(PSX_TRACE_GAME_ICON);
+    tick_bump(1000);
+    psx_advance_cycles(4000u + 1000u * eye);
+    return 1;
+}
+
+static void test_trace_substages(void) {
+    CPUState cpu = {0};
+    PSXModStereoFrame f = {sizeof f, 2, 0, 240, 320, 240};
+    PSXFrameTraceRecord rec;
+    PSXModRenderPass rect = {sizeof rect, 0, 0, 0, 2, 2};
+    int first = 1, second = 2;
+    uint8_t pixels[32] = {0};
+
+    /* A session reset re-reads PSX_FRAME_TRACE from the env, so enabling the
+     * trace has to come after it (as it does in a real session). */
+    render_pass_reset_session();
+    s_gl_status = 0; s_begin_ok = 1; s_eye_decline = -1; s_eye_calls = 0;
+    s_prims_stub = 0; s_traced_calls = 0;
+    psx_frame_trace_set_enabled(1);
+    psx_frame_trace_reset();
+
+    CHECK(psx_mod_render_stereo(&cpu, &f, traced_draw, NULL) == 1,
+          "the traced pair rendered");
+    CHECK(s_traced_calls == 2, "both eyes replayed the guest draw");
+    CHECK(psx_frame_trace_read(&rec, 1) == 1, "the pair left one record");
+    CHECK(rec.prims_l == 100 && rec.prims_r == 200,
+          "each eye's own primitive delta is recorded");
+    CHECK(rec.prims == 200 && rec.textured_prims == 100,
+          "the pair-level count is still the last eye's");
+    CHECK(rec.eye_cycles_l >= 4000u && rec.eye_cycles_r >= 5000u &&
+          rec.eye_cycles_r > rec.eye_cycles_l,
+          "each eye's own guest cycles are recorded");
+    CHECK(rec.stages_us[PSX_TRACE_GAME_TRAVERSE] == 18,
+          "both eyes' guest spans are recorded (9 us per eye, nesting included)");
+    CHECK(rec.stages_us[PSX_TRACE_GAME_SELECT] == 6,
+          "a nested span is timed on its own (3 us per eye) and stays a subset");
+    CHECK(rec.stages_us[PSX_TRACE_GAME_ENV] == 0 &&
+          rec.stages_us[PSX_TRACE_GAME_SUBMIT] == 0,
+          "an end that does not match an open span records nothing");
+    CHECK(rec.stages_us[PSX_TRACE_GAME_ICON] == 0,
+          "an unpaired begin records nothing rather than leak into the next span");
+
+    /* A HUD capture's guest draws run outside a traced eye: the hook's spans
+     * must not land in the frame they belong to. */
+    psx_frame_trace_reset();
+    s_prims_stub = 0;
+    s_traced_calls = 0;
+    render_pass_reset_session(); s_gl_status = 0; s_begin_ok = 1;
+    psx_frame_trace_set_enabled(1);
+    CHECK(psx_frame_trace_open(), "a frame record is open across the capture");
+    CHECK(psx_mod_render_capture_rgba_pair(&cpu, &rect, traced_draw, &first,
+                                           &second, pixels, sizeof pixels),
+          "the capture rendered both mattes");
+    CHECK(s_traced_calls == 2 && psx_frame_trace_read(&rec, 1) == 0,
+          "the capture replayed the draw and left no record of its own");
+    psx_frame_trace_commit();
+    CHECK(psx_frame_trace_read(&rec, 1) == 1 &&
+          rec.stages_us[PSX_TRACE_GAME_TRAVERSE] == 0 &&
+          rec.prims_l == 0 && rec.prims_r == 0,
+          "a capture's guest draws write no per-eye or sub-stage slots");
+
+    /* Same with the trace off: the hook may bracket freely. */
+    psx_frame_trace_set_enabled(0);
+    psx_frame_trace_reset();
+    s_prims_stub = 0;
+    s_traced_calls = 0;
+    render_pass_reset_session(); s_gl_status = 0; s_begin_ok = 1;
+    CHECK(psx_mod_render_stereo(&cpu, &f, traced_draw, NULL) == 1,
+          "the pair renders with tracing off");
+    CHECK(s_traced_calls == 2 && psx_frame_trace_committed() == 0,
+          "nothing is recorded while tracing is off");
+    render_pass_reset_session();
 }
 
 static int local_draw(CPUState *cpu, void *user, uint32_t alpha) {
@@ -769,6 +1051,98 @@ static int local_draw(CPUState *cpu, void *user, uint32_t alpha) {
     psx_advance_cycles(5000u);
     return 1;
 }
+static int local_pair_draw(CPUState *cpu,void *user,uint32_t seat) {
+    CHECK(psx_mod_local_view_scope() && s_ws_scope,
+          "both local multiplayer views run in the own-view scope");
+    return pair_draw(cpu,user,seat);
+}
+static void test_local_pair(void) {
+    CPUState cpu={0};PSXModStereoFrame f={sizeof f,1,0,240,320,240};
+    uint64_t cycle=psx_cycle_count,published;
+    render_pass_reset_session();s_netplay_active=0;s_eye_calls=0;
+    s_gl_status=PSX_MOD_RENDER_PASS_BACKEND;s_local_status=0;s_begin_ok=1;
+    cpu.gpr[8]=123;s_ram[0x456]=0x77;
+    CHECK(psx_mod_render_local_pair(&cpu,&f,local_pair_draw,NULL),
+          "dual raster supports a local pair when ordinary stereo is unavailable");
+    CHECK(s_eye_calls==2 && cpu.gpr[8]==123 && s_ram[0x456]==0x77 &&
+          psx_cycle_count==cycle && !psx_mod_local_view_scope(),
+          "two local views restore one common simulation checkpoint and close their scopes");
+    published=s_stereo_published;s_eye_decline=1;
+    CHECK(!psx_mod_render_local_pair(&cpu,&f,local_pair_draw,NULL) &&
+          s_stereo_published==published && !s_stereo_mask,
+          "failed second local view cannot publish a partial frame");
+    CHECK(cpu.gpr[8]==123 && s_ram[0x456]==0x77 && psx_cycle_count==cycle,
+          "failed local pair preserves live state");
+    s_eye_decline=-1;s_netplay_active=1;psx_mod_set_render_pass_netplay(1);
+    int calls=s_eye_calls;
+    CHECK(!psx_mod_render_local_pair(&cpu,&f,local_pair_draw,NULL) && s_eye_calls==calls,
+          "offline local pair is refused online even if temporal replay was permitted");
+    s_netplay_active=0;s_local_status=PSX_MOD_RENDER_PASS_BACKEND;
+    CHECK(!psx_mod_render_local_pair(&cpu,&f,local_pair_draw,NULL) && s_eye_calls==calls,
+          "unsupported local presenter refuses before guest drawing");
+    s_gl_status=s_local_status=0;
+}
+
+static void test_prepared_local_pair(void) {
+    CPUState cpu={0};PSXModStereoFrame f={sizeof f,1,0,240,320,240};
+    render_pass_reset_session();s_gl_status=s_local_status=0;s_begin_ok=1;
+    s_netplay_active=0;s_eye_decline=-1;s_eye_calls=0;
+    cpu.gpr[8]=123;s_ram[0x456]=0x77;
+    const uint64_t cycle=psx_cycle_count,published=s_stereo_published;
+    const uint64_t lease=psx_mod_prepare_local_pair(&cpu,&f,local_pair_draw,NULL);
+    CHECK(lease && s_eye_calls==2 && s_stereo_published==published && !s_stereo_mask,
+          "preparation parks exactly two draws without publishing either eye");
+    CHECK(cpu.gpr[8]==123 && s_ram[0x456]==0x77 && psx_cycle_count==cycle && !psx_mod_local_view_scope(),
+          "preparation restores the same simulation/time as the ordinary pair");
+    CHECK(!psx_mod_prepare_local_pair(&cpu,&f,local_pair_draw,NULL) && s_eye_calls==2,
+          "one bounded pending pair refuses another draw");
+    psx_cycle_count+=g_psx_vblank_cycles;
+    CHECK(!psx_mod_commit_prepared_local_pair(lease+1) && s_stereo_published==published,
+          "wrong owner token cannot publish");
+    CHECK(psx_mod_commit_prepared_local_pair(lease) && s_eye_calls==2 && s_stereo_published!=published,
+          "original boundary commits owned pair without another guest draw");
+    CHECK(!psx_mod_commit_prepared_local_pair(lease),"commit consumes token once");
+    uint64_t cancelled=psx_mod_prepare_local_pair(&cpu,&f,local_pair_draw,NULL);
+    psx_mod_cancel_prepared_local_pair(cancelled);
+    CHECK(cancelled && !psx_mod_commit_prepared_local_pair(cancelled),"cancel cannot revive pending image");
+    cancelled=psx_mod_prepare_local_pair(&cpu,&f,local_pair_draw,NULL);
+    render_pass_reset_session();
+    CHECK(cancelled && !psx_mod_commit_prepared_local_pair(cancelled),"session reset revokes prepared image");
+    cancelled=psx_mod_prepare_local_pair(&cpu,&f,local_pair_draw,NULL);
+    psx_cycle_count+=5ull*g_psx_vblank_cycles;
+    CHECK(cancelled && !psx_mod_commit_prepared_local_pair(cancelled) && !s_parked_lease,
+          "expired native interval cannot publish a stale pair");
+    psx_cycle_count=cycle;render_pass_reset_session();
+}
+
+
+/* Shared-state digest deliberately excludes the local presentation image. */
+static uint64_t shared_digest(const CPUState *cpu) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    const uint8_t *parts[] = { (const uint8_t *)cpu->gpr, s_ram, s_spad };
+    const size_t sizes[] = { sizeof cpu->gpr, s_ram_live, sizeof s_spad };
+    for (size_t p = 0; p < sizeof parts / sizeof parts[0]; ++p)
+        for (size_t i = 0; i < sizes[p]; ++i) {
+            h ^= parts[p][i];
+            h *= 0x100000001b3ull;
+        }
+    h ^= psx_cycle_count;
+    h *= 0x100000001b3ull;
+    h ^= ((uint64_t)i_mask << 32) | i_stat;
+    return h * 0x100000001b3ull;
+}
+
+static int local_discard(CPUState *cpu, void *user, uint32_t alpha) {
+    (void)local_draw(cpu, user, alpha);
+    return 0;
+}
+
+static int local_abort(CPUState *cpu, void *user, uint32_t alpha) {
+    (void)local_draw(cpu, user, alpha);
+    (void)render_pass_mmio_read_allowed(0x1F801800u, 1);
+    CHECK(0, "device-read abort must not return to guest code");
+    return 0;
+}
 
 /* Netplay local view: forward netplay frames only; guest state restored
  * exactly; a committed image cancels the crop request. */
@@ -777,7 +1151,8 @@ static void test_local_view(void) {
     PSXModRenderPass r;
     RenderPassStats st;
     uint64_t cycle;
-    render_pass_reset_session(); s_gl_status = 0; s_begin_ok = 1;
+    uint64_t digest;
+    render_pass_reset_session(); s_gl_status = 0; s_begin_ok = 1;s_local_kept=0;
     memset(&r, 0, sizeof r);
     r.struct_size = sizeof r;
     r.y = 240; r.w = 320; r.h = 240;
@@ -798,9 +1173,12 @@ static void test_local_view(void) {
           "no local view while resimulating");
     s_resim = 0;
     s_view_shed = 1;
-    CHECK(psx_mod_render_local_view_status() == PSX_MOD_RENDER_PASS_FAST_FORWARD &&
-          !psx_mod_render_local_view(&cpu, &r, never_fn, NULL),
-          "a peer behind the match sheds its own view first");
+    CHECK(psx_mod_render_local_view_status() == PSX_MOD_RENDER_PASS_READY,
+          "catch-up pressure cannot replace the local seat with the shared view");
+    CHECK(psx_mod_render_local_view(&cpu, &r, local_draw, NULL) == 1,
+          "independent view commits while the peer is behind");
+    CHECK(cpu.gpr[8] == 7 && s_ram[0x456] == 0x77 && psx_cycle_count == cycle,
+          "catch-up redraw preserves the authoritative guest state");
     s_view_shed = 0;
     s_local_status = PSX_MOD_RENDER_PASS_BACKEND;
     CHECK(psx_mod_render_local_view_status() == PSX_MOD_RENDER_PASS_BACKEND &&
@@ -811,13 +1189,37 @@ static void test_local_view(void) {
     CHECK(psx_mod_render_local_view(&cpu, &r, local_draw, NULL) == 1,
           "local view committed");
     render_pass_get_stats(&st);
-    CHECK(st.local_views == 1 && s_local_kept == 1 && s_open_passes == 0 &&
-          st.passes == 0, "one kept local image, transaction closed");
+    CHECK(st.local_views == 2 && s_local_kept == 2 && s_open_passes == 0 &&
+          st.passes == 0, "both local images kept, transactions closed");
     CHECK(s_crop_clears == 1, "the committed image cancels the crop request");
     CHECK(s_ws_scope == 0 && psx_mod_local_view_scope() == 0,
           "own-view scope closed after the local view");
     CHECK(cpu.gpr[8] == 7 && s_ram[0x456] == 0x77 && psx_cycle_count == cycle,
           "guest state restored after the local view");
+    psx_mod_set_render_pass_netplay(1);
+    r.alpha_q16 = 32768u;
+    digest = shared_digest(&cpu);
+    CHECK(psx_mod_render_local_view(&cpu, &r, local_draw, NULL) == 1,
+          "native own-view transaction uses own-view scope");
+    CHECK(shared_digest(&cpu) == digest,
+          "native own-view transaction preserves shared digest");
+    CHECK(!psx_mod_render_local_view(&cpu, &r, local_discard, NULL) &&
+          shared_digest(&cpu) == digest,
+          "discarded native view preserves shared digest");
+    CHECK(!psx_mod_render_local_view(&cpu, &r, local_abort, NULL) &&
+          shared_digest(&cpu) == digest && s_open_passes == 0,
+          "aborted native view restores shared state and closes transaction");
+    CHECK(s_ws_scope == 0 && psx_mod_local_view_scope() == 0 &&
+          cpu.gpr[8] == 7 && s_ram[0x456] == 0x77 && psx_cycle_count == cycle,
+          "native own-view transaction restores scope, RAM, registers and clock");
+    s_resim = 1;
+    CHECK(!psx_mod_render_local_view(&cpu, &r, never_fn, NULL),
+          "native own-view rendering never runs during rollback replay");
+    s_resim = 0;
+    psx_mod_set_render_pass_netplay(0);
+    CHECK(!psx_mod_render_pass(&cpu, &r, never_fn, NULL) &&
+          shared_digest(&cpu) == digest,
+          "nonparticipating peer refuses temporal pass without shared-state change");
     r.x = 900;
     CHECK(!psx_mod_render_local_view(&cpu, &r, never_fn, NULL),
           "rect outside VRAM refused");
@@ -845,13 +1247,68 @@ static void test_texture_stream_journal(void) {
     render_pass_journal_free(&j);
 }
 
+static void *s_dual_users[2];
+static int s_dual_draws;
+static int isolated_draw(CPUState *cpu,void *user,uint32_t alpha) {
+    CHECK(alpha==0,"isolated capture has no temporal phase");
+    if(s_dual_draws<2)s_dual_users[s_dual_draws]=user;
+    s_dual_draws++;
+    cpu->gpr[8]=0x1234;s_ram[0x456]=0x42;psx_advance_cycles(5000);
+    return 1;
+}
+static void test_isolated_capture(void) {
+    CPUState cpu={0};PSXModRenderPass rect={sizeof rect,0,0,0,2,2};
+    int first=1,second=2;
+    uint8_t pixels[32]={0};
+    render_pass_reset_session();s_gl_status=0;s_begin_ok=1;s_netplay=0;
+    cpu.gpr[8]=123;s_ram[0x456]=0x77;
+    uint64_t cycle=psx_cycle_count,published=s_stereo_published;
+    s_dual_draws=0;
+    CHECK(psx_mod_render_capture_rgba_pair(&cpu,&rect,isolated_draw,&first,&second,
+                                           pixels,sizeof pixels),
+          "isolated dual capture succeeds without publishing a stereo pair");
+    CHECK(s_dual_draws==2 && s_dual_users[0]==&first && s_dual_users[1]==&second,
+          "one transaction per matte, each with its own user");
+    CHECK(cpu.gpr[8]==123 && s_ram[0x456]==0x77 && psx_cycle_count==cycle,
+          "isolated capture restores CPU, RAM and the guest clock");
+    CHECK(s_stereo_published==published && s_stereo_mask==0 &&
+          pixels[0]==0x5A && pixels[31]==0x5A,
+          "both isolated planes copied and temporary staging discarded");
+    /* The two mattes draw from one machine state, so the second one reuses the
+     * checkpoint the first one captured, the way a pair's right eye does. */
+    RenderStereoStats stats;
+    render_stereo_get_stats(&stats);
+    CHECK(stats.checkpoint_saves==1 && stats.checkpoint_reuses==1,
+          "the two mattes of one capture share one checkpoint");
+    s_dual_draws=0;
+    CHECK(!psx_mod_render_capture_rgba_pair(&cpu,&rect,isolated_draw,&first,&second,
+                                            pixels,sizeof pixels-1),
+          "undersized pixel buffer refused");
+    CHECK(s_dual_draws==0 && !psx_mod_render_capture_rgba_pair(&cpu,&rect,isolated_draw,
+                                                               &first,NULL,pixels,sizeof pixels),
+          "a missing second matte is refused before any draw");
+    /* The capture's shared checkpoint is scoped to the capture: the pair that
+     * renders later in the same frame must still capture its first eye. */
+    PSXModStereoFrame f={sizeof f,2,0,240,320,240};
+    render_pass_reset_session();s_gl_status=0;s_begin_ok=1;s_eye_decline=-1;s_eye_calls=0;
+    CHECK(psx_mod_render_stereo(&cpu,&f,pair_draw,NULL)==1,
+          "a pair still renders after a capture");
+    render_stereo_get_stats(&stats);
+    CHECK(stats.checkpoint_saves==1 && stats.checkpoint_reuses==1,
+          "the pair after a capture captures its own baseline");
+}
 int main(void) {
+    test_retired_temporal();
     test_store_policy();
     test_pass();
     test_ram_8mb();
     test_journal();
     test_stereo();
+    test_isolated_capture();
+    test_trace_substages();
     test_local_view();
+    test_local_pair();
+    test_prepared_local_pair();
     test_texture_stream_journal();
     CHECK(s_prec_open == 0, "precision checkpoints balanced");
     printf(failures ? "FAILED (%d)\n" : "ALL PASS\n", failures);

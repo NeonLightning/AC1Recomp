@@ -969,6 +969,7 @@ typedef enum RecompLauncherCModOptionType {
      * host should surface why via last_error). Appended additively; only
      * games whose providers supply a TEXT option ever render one. */
     RECOMP_MOD_OPTION_TEXT = 3,
+    RECOMP_MOD_OPTION_BINDING = 4,
 } RecompLauncherCModOptionType;
 
 typedef struct RecompLauncherCModPackage {
@@ -1032,6 +1033,8 @@ typedef struct RecompLauncherCModFeature {
      * never reach a shipped build at all -- when one appears here, this is a
      * local developer build. Appended for ABI stability. */
     int  channel;
+    /* A feature owns synchronization and therefore forces VSync off. */
+    int  forces_vsync_off;
 } RecompLauncherCModFeature;
 
 typedef struct RecompLauncherCModOption {
@@ -1051,6 +1054,10 @@ typedef struct RecompLauncherCModOption {
      * UI only has to grey the control out -- it never cross-references
      * options itself. Example: ticking "Instant" makes the speed box inert. */
     int  disabled;
+    /* Additive upstream mod-option display controls. Zero preserves legacy UI. */
+    int  slider;
+    int  allow_wheel;
+    int  display_divisor;
 } RecompLauncherCModOption;
 
 typedef struct RecompLauncherCModChoice {
@@ -1582,6 +1589,9 @@ struct RecompLauncherCSettings {
     int  fast_boot;
     int  bios_hle;
     int  state_slot;          // PSX savestate slot, 1..12
+    /* Primary fast-forward shortcut mode: 0 hold, 1 toggle. Appended by the
+     * upstream runtime; retained as an additive ABI field for this UI. */
+    int  fast_forward_toggle_mode;
 };
 #define RECOMP_LAUNCHER_HAS_ZAPPER_SETTINGS 1
 
@@ -1630,6 +1640,8 @@ typedef struct RecompLauncherCDiscVerify {
     char disc_fp[65];      // lowercase hex SHA-256 TOC fingerprint; "" if none
     char netplay_detail[160];
     int sbi_status; // RECOMP_SBI_*; zero means no requirement recorded by host.
+    /* Upstream runtime may hand this disc to a profile picker before launch. */
+    int profile_handoff;
 } RecompLauncherCDiscVerify;
 
 /* Host BIOS check for the first-run setup wizard (has_bios games). */
@@ -2381,6 +2393,8 @@ typedef struct RecompLauncherCGameInfo {
     int  has_fast_boot;
     int  has_bios_hle;
     int  has_state_slot;
+    int  has_vsync_vrr;
+    int  frame_generation_hidden;
 } RecompLauncherCGameInfo;
 #define RECOMP_LAUNCHER_HAS_NETPLAY_VIEW 1
 #define RECOMP_LAUNCHER_HAS_ROM_PATTERNS 1
@@ -2401,6 +2415,7 @@ typedef struct RecompLauncherCGameInfo {
 #define RECOMP_LAUNCHER_RESULT_QUIT         1
 #define RECOMP_LAUNCHER_RESULT_UNAVAILABLE  2
 #define RECOMP_LAUNCHER_RESULT_RELAUNCH     3
+#define RECOMP_LAUNCHER_RESULT_PROFILE      4
 
 // *io always comes back carrying the player's edits, whichever way the
 // launcher closed -- a setting changed and then dismissed is still a setting

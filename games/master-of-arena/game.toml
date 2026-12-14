@@ -52,6 +52,7 @@ overlay_cache = true
 
 [video]
 renderer = "opengl"
+render_thread = true
 aspect_ratio = "16:9"
 
 [widescreen]

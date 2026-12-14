@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include "cpu_state.h"
 
 /* Title adapters can require support before selecting HLE execution boundaries.
@@ -46,14 +47,16 @@ extern "C" {
  * v5 = v4 + CD-ROM Sub-Q replacement state;
  * v6 = v5 + per-word GPU DMA2 linked-list progress;
  * v7 = v6 + pending XA DATA_END IRQ state. */
-#define BOOT_STATE_VERSION 9u
+#define BOOT_STATE_VERSION 12u
+/* v11 adds timer one-shot/reset state; v12 also requires trusted-title host
+ * state. Older execution snapshots do not contain the new timer latches. */
+#define BOOT_STATE_VERSION_WITHOUT_HOST 11u
 /* v8 added allocated enhancement memory (vanilla v8-era writers kept v7); older
  * runtimes must not accept enhanced snapshots while ignoring their arenas. */
 /* v9 persists the BIOS-to-game handoff latch. Engine overlays may have
  * replaced the original entry code by the time a gameplay state is loaded. */
-/* v7 intentionally breaks older savestates after the CD-ROM wire grew. Reject
- * them at the header before any section changes the live machine. */
-#define BOOT_STATE_VERSION_MIN_READ 7u
+/* Reject older snapshots at the header before changing the live machine. */
+#define BOOT_STATE_VERSION_MIN_READ 11u
 /* Section pad bit0: payload is u32 LE uncompressed_len + zlib deflate bytes. */
 #define BOOT_STATE_SEC_ZLIB 1u
 
@@ -64,7 +67,7 @@ extern "C" {
  */
 typedef struct {
     uint32_t magic;          /* BOOT_STATE_MAGIC                                  */
-    uint32_t version;        /* BOOT_STATE_VERSION                                */
+    uint32_t version;        /* writer v11 without providers, v12 with host state */
     /* ---- integrity key (every field must match to accept) ---- */
     uint32_t bios_checksum;  /* sum of all uint32 words in the BIOS ROM           */
     uint32_t entry_pc;       /* game PS-EXE entry PC                              */
@@ -73,7 +76,7 @@ typedef struct {
     uint32_t codegen_ver;    /* codegen version XOR build PSX_SAVESTATE_IMPL_TAG  */
     /* ---- layout ---- */
     uint32_t section_count;  /* number of sections that follow                    */
-    uint32_t reserved;       /* enhancement-memory, RAM and execution cookie     */
+    uint32_t reserved;       /* enhancement-memory, RAM, execution and host cookie */
 } BootStateHeader;
 
 #define BOOT_STATE_HEADER_WIRE_BYTES 36u
@@ -90,6 +93,18 @@ typedef struct {
  * never allowed) -> normal boot + recapture.
  */
 enum {
+    /* Checkpoint resume sections (debug feature). Written only while
+     * boot_state_resume_sections_enabled(); optional on load, at most one
+     * each. They carry state a load otherwise resets, so a resumed run
+     * matches the uninterrupted one. */
+    BS_SEC_CPU_EXEC   = 0x17, /* 9 u32: 5 reserved zero words, then the
+                                 interpreter's pending load (rt, value,
+                                 age, armed) */
+    BS_SEC_SCHED      = 0x18, /* 4 u32: scheduler switch-back TCB, 3 zero */
+    BS_SEC_MEMCTRL    = 0x1A, /* 18 u32: memory control, RAM_SIZE, CACHE_CTRL */
+    BS_SEC_IRQ_TIMING = 0x1F, /* 64 B: IRQ cooldown, SIO progress and the
+                                 deferred thread switch; layout in boot_state.c */
+    BS_SEC_MOD_HOST = 0x16, /* enabled trusted-title host snapshot providers */
     BS_SEC_GAME_START = 0x12, /* u32 LE boolean: BIOS-to-game handoff completed */
     BS_SEC_MODMEM = 0x11,  /* allocated opt-in CPU/GPU enhancement arenas */
     BS_SEC_CPU    = 0x01,  /* CPUState: gpr/pc/hi/lo/cop0/gte_data/gte_ctrl       */
@@ -127,9 +142,28 @@ enum {
                               old blobs (left untouched when absent).          */
 };
 
+/* 1 when saves add the checkpoint resume sections (BS_SEC_CPU_EXEC, SCHED,
+ * MEMCTRL, IRQ_TIMING): PSX_TAS_SAVE_STATE_AT or PSX_TAS_SAVE_STATE_PATH is
+ * set. Always 0 under PSX_NO_DEBUG_TOOLS. With it 0 every save is byte for
+ * byte what it was without the feature. Loads apply the sections whenever
+ * a state has them. */
+int  boot_state_resume_sections_enabled(void);
+
 /* Save a COMPLETE snapshot at game handoff. Returns 1 on success. */
 int  boot_state_save(const CPUState* cpu, uint32_t bios_checksum,
                      uint32_t entry_pc, const char* path);
+
+/* Replace `to` by `from` in one step (Windows: MoveFileExA with
+ * MOVEFILE_REPLACE_EXISTING; elsewhere rename). Returns 1 on success; on
+ * failure `to` is unchanged. boot_state_replace.inc. */
+int  boot_state_replace_file(const char* from, const char* to);
+
+/* Write `path` through `<path>.tmp`: `write` fills the open temporary and
+ * returns 1 on success. Only a complete, cleanly closed temporary replaces
+ * `path`; any failure removes the temporary, keeps the previous `path` byte
+ * for byte and returns 0. boot_state_replace.inc. */
+int  boot_state_write_file_atomic(const char* path,
+                                  int (*write)(FILE* f, void* ctx), void* ctx);
 
 /* Same as boot_state_save, but into a malloc'd buffer (caller frees *out_data).
  * Compresses large sections (disk-oriented). */
@@ -142,6 +176,15 @@ int  boot_state_save_buffer(const CPUState* cpu, uint32_t bios_checksum,
 int  boot_state_save_buffer_raw(const CPUState* cpu, uint32_t bios_checksum,
                                 uint32_t entry_pc, uint8_t** out_data,
                                 size_t* out_len);
+
+/* Capture into an unpublished owned allocation. The selected native writer
+ * reuses/grows *data; the reference writer replaces it after a successful save.
+ * On either outcome the data/capacity remain caller-owned and free-compatible;
+ * *out_len is zero on failure. Never pass a still-visible ring entry here.
+ * No pointer into the allocation survives a subsequent capture. */
+int boot_state_capture_raw(const CPUState* cpu, uint32_t bios_checksum,
+                            uint32_t entry_pc, uint8_t** data,
+                            size_t* capacity, size_t* out_len);
 
 /* §96 telemetry: after the latest save, how many VRAM scanlines were dirty
  * and whether the incremental mirror path patched (vs full memcpy). */
@@ -160,6 +203,22 @@ int  boot_state_load(const char* path, uint32_t bios_checksum,
 int  boot_state_load_buffer(const uint8_t* file, size_t file_len,
                             uint32_t bios_checksum, uint32_t entry_pc,
                             CPUState* cpu);
+
+/* Transactional frontend loads: judge the resume PC using restored RAM before
+ * notifying successful-load observers. If accept refuses, the machine has
+ * been applied; the caller MUST restore its pre-load rollback image quietly.
+ * Structural/integrity refusals still leave the machine untouched. */
+typedef int (*BootStateResumeAccept)(uint32_t pc);
+int boot_state_load_buffer_checked(const uint8_t* file, size_t file_len,
+                                   uint32_t bios_checksum, uint32_t entry_pc,
+                                   CPUState* cpu, BootStateResumeAccept accept);
+int boot_state_load_checked(const char* path, uint32_t bios_checksum,
+                            uint32_t entry_pc, CPUState* cpu,
+                            BootStateResumeAccept accept);
+/* Rollback restores state without announcing a user-visible timeline jump. */
+int boot_state_load_buffer_quiet(const uint8_t* file, size_t file_len,
+                                 uint32_t bios_checksum, uint32_t entry_pc,
+                                 CPUState* cpu);
 
 /* Header-only integrity check (no section inflate/apply). Returns 1 if this
  * build can load the image; 0 and fills reason (when non-NULL) on reject. */

@@ -14923,12 +14923,7 @@ extern "C" LngAction launcher_backend_run(LauncherPlatform* p,
     g_icon_saves    = load_category_icon("icon_saves");
     g_icon_hotkeys  = load_category_icon("icon_hotkeys");
 
-    /* Country flags come from a bundled sheet on every platform (Segoe UI
-     * Emoji has none). A missing sheet is not fatal: the OS provider is
-     * asked instead, and where that cannot draw one the UI prints letters. */
-    if (!recomp_emoji_flags_load(asset("assets/img/flags.png").c_str()))
-        std::fprintf(stderr, "[rui] no flag sheet at assets/img/flags.png; "
-                             "flags fall back to the emoji provider\n");
+    // Country labels use the OS emoji provider or the two-letter fallback.
     launcher_boot_timing_mark("rui:textures_loaded");
 
     std::string font_path = asset("assets/fonts/LatoLatin-Regular.ttf");

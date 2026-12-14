@@ -30,6 +30,10 @@ set(PSXRECOMP_CODEGEN_HASH_SRCS
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/recompiler/src/strict_translator.h
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/recompiler/src/pgxp_hook_emitter.cpp
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/recompiler/src/pgxp_hook_emitter.h
+    ${PSXRECOMP_CODEGEN_HASH_ROOT}/recompiler/src/pgxp_dataflow.h
+    ${PSXRECOMP_CODEGEN_HASH_ROOT}/recompiler/src/pgxp_operation_flow.h
+    ${PSXRECOMP_CODEGEN_HASH_ROOT}/recompiler/src/pgxp_demand_regions.h
+    ${PSXRECOMP_CODEGEN_HASH_ROOT}/runtime/include/pgxp_operation.h
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/recompiler/src/function_discovery.cpp
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/recompiler/src/function_discovery.h
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/recompiler/include/gte_register_classification.h
@@ -58,6 +62,16 @@ set(PSXRECOMP_CODEGEN_HASH_SRCS
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/recompiler/include/basic_block.h
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/recompiler/include/code_generator.h
 
+    # --- Root policy ------------------------------------------------------------
+    # compile_overlays.py decides which captured PCs become walk roots, alias
+    # entries or interpreter-only PCs (the seed classifier, the no-split guard
+    # and default-on root enrichment all live there). Roots are hard caps, so
+    # the same bytes and the same emitter produce DIFFERENT shards under a
+    # different root policy: a shard built before the no-split guard can carry
+    # a mis-split host (beads-eio.3.177). Hashing the classifier moves the cache
+    # namespace whenever the policy changes, so such shards are never reused.
+    ${PSXRECOMP_CODEGEN_HASH_ROOT}/tools/compile_overlays.py
+
     # --- Shard COMPILE surface -------------------------------------------------
     # The cg tag must invalidate on anything a shard compiles/links against, not
     # just what the emitter WRITES. A change to the overlay ABI header, the
@@ -69,8 +83,12 @@ set(PSXRECOMP_CODEGEN_HASH_SRCS
     # silently. overlay_api.h pulls cpu_state.h and its cycle-helper headers; the
     # .inc is the shim every shard links against; ws_cull_edge.h is the edge-cull
     # math the .inc includes.
+    ${PSXRECOMP_CODEGEN_HASH_ROOT}/runtime/include/psx_direct_memory.h
+    ${PSXRECOMP_CODEGEN_HASH_ROOT}/runtime/include/psx_native_span.h
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/runtime/include/overlay_api.h
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/runtime/include/cpu_state.h
+    ${PSXRECOMP_CODEGEN_HASH_ROOT}/runtime/include/psx_block_edge.h
+    ${PSXRECOMP_CODEGEN_HASH_ROOT}/runtime/include/psx_observation_view.h
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/runtime/include/pgxp_hooks.h
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/runtime/include/psx_cyc.h
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/runtime/include/psx_cycles.h

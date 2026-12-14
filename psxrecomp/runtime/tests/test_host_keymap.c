@@ -26,6 +26,21 @@ int main(int argc, char **argv) {
 
     memset(keys, 0, sizeof(keys));
     host_keymap_load(NULL);
+    check(host_keymap_match(HOST_KEYMAP_QUICK_SAVE, (int)SDLK_F5, 0),
+          "F5 quick saves by default");
+    check(!host_keymap_match(HOST_KEYMAP_QUICK_SAVE, (int)SDLK_F5, KMOD_LSHIFT),
+          "Shift+F5 cannot overwrite the quick save");
+    check(host_keymap_match(HOST_KEYMAP_QUICK_LOAD, (int)SDLK_F5, KMOD_LSHIFT) &&
+          host_keymap_match(HOST_KEYMAP_QUICK_LOAD, (int)SDLK_F5, KMOD_RSHIFT),
+          "either Shift+F5 quick loads");
+    check(!host_keymap_match(HOST_KEYMAP_QUICK_LOAD, (int)SDLK_F5, 0),
+          "plain F5 cannot load");
+    check(host_keymap_match(HOST_KEYMAP_ANALOG_MODE, (int)SDLK_F3, 0),
+          "Analog button defaults to F3");
+    check(host_keymap_match(HOST_KEYMAP_OPEN_LAUNCHER, (int)SDLK_l, mod_ctrl()),
+          "menu primary matches recomp-ui Ctrl+L default");
+    check(host_keymap_match(HOST_KEYMAP_OPEN_LAUNCHER, (int)SDLK_F10, 0),
+          "menu also accepts F10");
     check(host_keymap_match(HOST_KEYMAP_FULLSCREEN, (int)SDLK_RETURN, mod_alt()),
           "default fullscreen includes Alt+Return");
     check(host_keymap_match(HOST_KEYMAP_FULLSCREEN, (int)SDLK_f, mod_ctrl()),
@@ -39,6 +54,13 @@ int main(int argc, char **argv) {
           "default capture mark is Ctrl+M");
     check(!host_keymap_match(HOST_KEYMAP_CAPTURE_MARK, (int)SDLK_m, 0),
           "plain M does not trigger the capture mark");
+    check(host_keymap_match(HOST_KEYMAP_SWAP_CONTROLLER_PORTS, (int)SDLK_F6,
+                            (int)KMOD_LCTRL),
+          "default port swap is Ctrl+F6");
+    check(!host_keymap_match(HOST_KEYMAP_SWAP_CONTROLLER_PORTS, (int)SDLK_F6, 0) &&
+          host_keymap_match(HOST_KEYMAP_SCANLINES, (int)SDLK_F6, 0) &&
+          !host_keymap_match(HOST_KEYMAP_SCANLINES, (int)SDLK_F6, (int)KMOD_LCTRL),
+          "plain F6 stays scanlines and does not swap ports");
     keys[SDL_SCANCODE_TAB] = 1;
     check(host_keymap_down(HOST_KEYMAP_TURBO, keys, 0),
           "default turbo is held by Tab");
@@ -54,6 +76,10 @@ int main(int argc, char **argv) {
                                   (int)SDL_SCANCODE_F, 0),
           "default display perf accepts its physical scancode");
 
+    check(host_keymap_match(HOST_KEYMAP_MOUSE_CAPTURE, SDLK_F10, KMOD_LCTRL),
+          "native Mouse capture uses Ctrl+F10");
+    check(!host_keymap_match(HOST_KEYMAP_MOUSE_CAPTURE, SDLK_F10, 0),
+          "plain F10 remains the launcher hotkey");
     f = fopen(cfg, "wb");
     check(f != NULL, "create temporary config.ini");
     if (!f) return 1;
@@ -62,11 +88,26 @@ int main(int argc, char **argv) {
           "Turbo = Q\n"
           "VolumeUp = Up\n"
           "VolumeDown = Down\n"
-          "DisplayPerf = F10\n",
+          "DisplayPerf = F10\n"
+          "OpenLauncher = Ctrl+O\n"
+          "QuickSave = Ctrl+F3\n"
+          "QuickLoad = F4\n"
+          "MouseCapture = Ctrl+M\n",
           f);
     fclose(f);
 
     host_keymap_load(cfg);
+    check(host_keymap_match_event(HOST_KEYMAP_QUICK_SAVE, SDLK_UNKNOWN,
+                                  SDL_SCANCODE_F3, KMOD_RCTRL),
+          "quick save rebind accepts physical scancode and one-sided Ctrl");
+    check(host_keymap_match(HOST_KEYMAP_QUICK_LOAD, SDLK_F4, 0) &&
+          !host_keymap_match(HOST_KEYMAP_QUICK_SAVE, SDLK_F5, 0) &&
+          !host_keymap_match(HOST_KEYMAP_QUICK_LOAD, SDLK_F5, KMOD_SHIFT),
+          "quick rebinds replace both defaults");
+    check(host_keymap_match(HOST_KEYMAP_OPEN_LAUNCHER, (int)SDLK_o, mod_ctrl()),
+          "menu accepts its rebind");
+    check(!host_keymap_match(HOST_KEYMAP_OPEN_LAUNCHER, (int)SDLK_F10, 0),
+          "menu rebind removes the default alias");
     check(!host_keymap_match(HOST_KEYMAP_FULLSCREEN, (int)SDLK_f, mod_ctrl()),
           "fullscreen rebind disables Ctrl+F fallback");
     check(host_keymap_match(HOST_KEYMAP_FULLSCREEN, (int)SDLK_F11, 0),
@@ -95,16 +136,25 @@ int main(int argc, char **argv) {
                                   (int)SDLK_UNKNOWN,
                                   (int)SDL_SCANCODE_F10, 0),
           "display perf rebind accepts the F10 scancode");
+    check(host_keymap_match(HOST_KEYMAP_MOUSE_CAPTURE, (int)SDLK_m, mod_ctrl()) &&
+          !host_keymap_match(HOST_KEYMAP_MOUSE_CAPTURE, (int)SDLK_F10, 0),
+          "mouse capture rebind uses Ctrl+M and drops F10");
 
     f = fopen(cfg, "wb");
     check(f != NULL, "create temporary explicit-unbind config.ini");
     if (!f) return 1;
     fputs("[KeyMap]\n"
-          "SaveStateMenu = None\n",
+          "SaveStateMenu = None\n"
+          "OpenLauncher = None\n"
+          "QuickSave = None\n"
+          "QuickLoad = None\n",
           f);
     fclose(f);
 
     host_keymap_load(cfg);
+    check(!host_keymap_match(HOST_KEYMAP_QUICK_SAVE, SDLK_F5, 0) &&
+          !host_keymap_match(HOST_KEYMAP_QUICK_LOAD, SDLK_F5, KMOD_SHIFT),
+          "quick actions can both be explicitly unbound");
     check(!host_keymap_match_event(HOST_KEYMAP_SAVE_STATE_MENU,
                                    (int)SDLK_UNKNOWN,
                                    (int)SDL_SCANCODE_F7, 0),
@@ -112,6 +162,9 @@ int main(int argc, char **argv) {
     check(host_keymap_label(HOST_KEYMAP_SAVE_STATE_MENU, label,
                             sizeof(label))[0] == 0,
           "explicit save-state-menu unbind has no fallback label");
+    check(!host_keymap_match(HOST_KEYMAP_OPEN_LAUNCHER, (int)SDLK_l, mod_ctrl()) &&
+          !host_keymap_match(HOST_KEYMAP_OPEN_LAUNCHER, (int)SDLK_F10, 0),
+          "explicit menu unbind removes both defaults");
     check(host_keymap_match(HOST_KEYMAP_FULLSCREEN, (int)SDLK_RETURN,
                             mod_alt()),
           "missing fullscreen line still keeps default after explicit unbind");

@@ -23,9 +23,6 @@ set(_expected_fonts
     NotoSansSymbols2-Regular.ttf
     OpenMoji-black-glyf.ttf)
 set(_expected_images
-    brand_mark.tga
-    brand_psx.tga
-    flags.png
     memcard.tga
     pad_analog.tga
     pad_digital.tga

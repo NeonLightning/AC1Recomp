@@ -106,7 +106,11 @@ function(psxrecomp_execution_profile target)
     set_property(TARGET ${target} PROPERTY PSX_EXECUTION_CONTRACT_FILES "${_inputs}")
     target_compile_definitions(${target} PRIVATE
         "PSX_EXECUTION_PROFILE_CONFIG=\"${CMAKE_CURRENT_BINARY_DIR}/psx_execution/${target}/profile.h\"")
-    _psx_execution_stamp(${target})
+    # Intermediate family lists change the digest on every configure. Write
+    # only the final profile so unchanged consumers stay up to date. Capture
+    # the target now because DEFER runs after this function returns.
+    cmake_language(EVAL CODE
+        "cmake_language(DEFER CALL _psx_execution_stamp [[${target}]])")
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_BINARY_DIR}/psx_execution/${target}/manifest.json"
@@ -128,6 +132,10 @@ function(_psx_execution_compile_source target source output)
     get_filename_component(_ext "${_absolute}" LAST_EXT)
     set(_wrapper "${CMAKE_CURRENT_BINARY_DIR}/psx_execution/${target}/sources/${_path_hash}${_ext}")
     file(CONFIGURE OUTPUT "${_wrapper}" CONTENT "#include \"@_absolute@\"\n" @ONLY)
+    # Separate build-input manifests identify the original logical unit rather
+    # than an include wrapper whose filename/body contains workstation paths.
+    set_source_files_properties("${_wrapper}" PROPERTIES
+        PSX_BUILD_MANIFEST_ORIGINAL_SOURCE "${_absolute}")
     foreach(_property LANGUAGE COMPILE_DEFINITIONS COMPILE_OPTIONS COMPILE_FLAGS
                       INCLUDE_DIRECTORIES OBJECT_DEPENDS SKIP_PRECOMPILE_HEADERS
                       SKIP_UNITY_BUILD_INCLUSION)
@@ -199,7 +207,6 @@ function(psxrecomp_add_implementation target)
     set_property(TARGET ${target} APPEND PROPERTY PSX_IMPLEMENTATION_FAMILIES "${I_NAME}")
     set_property(TARGET ${target} PROPERTY "PSX_IMPL_${I_NAME}_CONTRACT" "${I_CONTRACT}")
     set_property(TARGET ${target} PROPERTY "PSX_IMPL_${I_NAME}_SOURCES" "${_inputs}")
-    _psx_execution_stamp(${target})
     # The runtime helper creates this optional sibling before title code adds
     # implementation families. Both must receive the selected replacement TU.
     if(TARGET ${target}-pgxp)

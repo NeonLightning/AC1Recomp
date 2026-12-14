@@ -57,10 +57,7 @@ static const uint8_t FONT8[59][8] = {
 static int s_open;
 static int s_selected;
 static int s_dirty = 1;
-static int s_ext_open = 0;
-static const uint32_t *s_ext_pixels = NULL;
-static int s_ext_w = 0;
-static int s_ext_h = 0;
+static char s_unavailable[96];
 static uint32_t s_panel[SSM_W * SSM_H];
 static uint32_t s_thumbs[SAVESTATE_SLOTS][SAVESTATE_THUMB_W * SAVESTATE_THUMB_H];
 static int s_have_thumb[SAVESTATE_SLOTS];
@@ -274,6 +271,15 @@ static void rasterize_panel(void)
         }
         format_slot_status(i, buf, sizeof(buf));
         draw_text(s_panel, SSM_ROWS_X + 278, y + 42, buf, sub, 1);
+        {
+            /* A state another disc of the set left here: loading it mounts
+             * that disc, so the row says which one. */
+            const int disc = savestate_slot_disc(i);
+            if (disc >= 1 && disc != savestate_disc_scope()) {
+                snprintf(buf, sizeof(buf), "DISC %d", disc);
+                draw_text(s_panel, SSM_ROWS_X + 278, y + 62, buf, sub, 1);
+            }
+        }
         if (sel)
             draw_text(s_panel, SSM_ROWS_X + SSM_ROWS_W - 88, y + 82,
                       "SELECT", 0xFFFFD24Du, 1);
@@ -283,13 +289,14 @@ static void rasterize_panel(void)
     draw_psx_button(s_panel, 32, 424, 'd');
     draw_text(s_panel, 56, 428, "SLOT", 0xFFE2E5EBu, 1);
     draw_psx_button(s_panel, 132, 424, 'x');
-    draw_text(s_panel, 156, 428, "LOAD", 0xFFE2E5EBu, 1);
+    draw_text(s_panel, 156, 428, "LOAD", s_unavailable[0] ? 0xFF707887u : 0xFFE2E5EBu, 1);
     draw_psx_button(s_panel, 230, 424, 's');
-    draw_text(s_panel, 254, 428, "SAVE", 0xFFE2E5EBu, 1);
+    draw_text(s_panel, 254, 428, "SAVE", s_unavailable[0] ? 0xFF707887u : 0xFFE2E5EBu, 1);
     draw_psx_button(s_panel, 328, 424, 'o');
     draw_text(s_panel, 352, 428, "BACK", 0xFFE2E5EBu, 1);
-    draw_text(s_panel, 32, 454, "KEYS: ARROWS SLOT  ENTER/L LOAD  SHIFT+ENTER/S SAVE  ESC BACK",
-              0xFFB8BDC8u, 1);
+    draw_text(s_panel, 32, 454, s_unavailable[0] ? s_unavailable :
+              "KEYS: ARROWS SLOT  ENTER/L LOAD  SHIFT+ENTER/S SAVE  ESC BACK",
+              s_unavailable[0] ? 0xFFFFD24Du : 0xFFB8BDC8u, 1);
     s_dirty = 0;
 }
 
@@ -303,13 +310,19 @@ void psx_savestate_menu_set_state(int open, int selected_slot)
     s_selected = selected_slot;
 }
 
-void psx_savestate_menu_set_external_overlay(int open, const uint32_t *pixels,
-                                             int w, int h)
+void psx_savestate_menu_set_unavailable(const char *reason)
 {
-    s_ext_open = open ? 1 : 0;
-    s_ext_pixels = pixels;
-    s_ext_w = w;
-    s_ext_h = h;
+    const char *text = reason ? reason : "";
+    if (!strcmp(s_unavailable, text)) return;
+    snprintf(s_unavailable, sizeof(s_unavailable), "%s", text);
+    s_dirty = 1;
+}
+
+void psx_savestate_menu_get_state(int *open, int *selected_slot, int *unavailable)
+{
+    if (open) *open = s_open;
+    if (selected_slot) *selected_slot = s_selected;
+    if (unavailable) *unavailable = s_unavailable[0] != '\0';
 }
 
 void psx_savestate_menu_note_slots_changed(void)
@@ -319,17 +332,11 @@ void psx_savestate_menu_note_slots_changed(void)
 
 int psx_savestate_menu_needs_present(void)
 {
-    return s_open || s_ext_open;
+    return s_open;
 }
 
 int psx_savestate_menu_overlay_image(const uint32_t **pixels, int *w, int *h)
 {
-    if (s_ext_open && s_ext_pixels && s_ext_w > 0 && s_ext_h > 0) {
-        if (pixels) *pixels = s_ext_pixels;
-        if (w) *w = s_ext_w;
-        if (h) *h = s_ext_h;
-        return 1;
-    }
     if (!s_open) {
         if (pixels) *pixels = NULL;
         if (w) *w = 0;

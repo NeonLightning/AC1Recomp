@@ -5,11 +5,13 @@
 // which is what real .bin/.cue and .iso dumps use respectively).
 
 #include "disc_identity.h"
+#include "disc_toc_fingerprint.h"
 
 #include "crc32.h"
 #include "disc_path.h"
 #include "iso_reader.h"
 #include "psx_sha256.h"
+#include "sbi_setup.h"
 
 #include <algorithm>
 #include <cctype>
@@ -61,6 +63,10 @@ std::string normalize_serial(const std::string& raw) {
         if (std::isalnum((unsigned char)c)) s += (char)std::toupper((unsigned char)c);
         // drop separators ('_', '.', '-')
     }
+    // Some boot filenames insert a fifth letter after the territory prefix.
+    // Keep the canonical four-letter id, but do not reinterpret unknown prefixes.
+    if (s.size() == 10 && std::isalpha((unsigned char)s[4]) &&
+        !region_from_serial(s).empty()) s.erase(4, 1);
     // Expect 4 letters + 5 digits.
     if (s.size() < 9) return std::string();
     for (int i = 0; i < 4; i++) if (!std::isalpha((unsigned char)s[i])) return std::string();
@@ -115,16 +121,6 @@ uint32_t crc32_stream(std::ifstream& f) {
     return crc ^ 0xFFFFFFFFu;
 }
 
-std::string hex_sha256(const std::string& canonical) {
-    uint8_t dig[32];
-    psx_sha256_compute(reinterpret_cast<const uint8_t*>(canonical.data()),
-                       canonical.size(), dig);
-    char hex[65];
-    for (int i = 0; i < 32; i++)
-        std::snprintf(hex + i * 2, 3, "%02x", dig[i]);
-    hex[64] = '\0';
-    return std::string(hex);
-}
 
 void fill_toc_from_mount(DiscIdentity& v, const DiscPathResolution& resolved) {
     v.from_cue = resolved.from_cue;
@@ -140,6 +136,7 @@ void fill_toc_from_mount(DiscIdentity& v, const DiscPathResolution& resolved) {
         return;
     }
     v.toc_opened = true;
+    v.sbi_loaded = reader.HasSubChannelReplacements();
     // SYSTEM.CNF can lie beyond the bounded early-image scan. Read the actual
     // directory entry first; unrelated executable strings must not select a region.
     uint8_t pvd[2048];
@@ -152,19 +149,7 @@ void fill_toc_from_mount(DiscIdentity& v, const DiscPathResolution& resolved) {
     if (v.track_count < 1) v.track_count = 1;
     v.leadout_lba = reader.GetSectorCount();
 
-    // Canonical TOC string — peers with the same mount geometry share disc_fp.
-    // Version prefix lets us evolve the format without silent collisions.
-    std::ostringstream toc;
-    toc << "psxrecomp-toc-v1\n";
-    toc << "tracks=" << v.track_count << "\n";
-    toc << "leadout=" << v.leadout_lba << "\n";
-    for (int t = 1; t <= v.track_count; t++) {
-        toc << "t=" << t
-            << ",a=" << (reader.TrackIsAudio(t) ? 1 : 0)
-            << ",start=" << reader.TrackStartLBA(t)
-            << ",pregap=" << reader.TrackPregapLBA(t) << "\n";
-    }
-    v.disc_fp = hex_sha256(toc.str());
+    v.disc_fp = disc_toc_fingerprint(reader);
 }
 
 bool is_chd_path(const fs::path& path) {
@@ -314,6 +299,8 @@ DiscIdentity identify_disc(const fs::path& path,
                 v.crc_matches = v.crc == expected_crc;
             }
         }
+        v.sbi_warning = missing_sbi_warning(resolved.mount, v.detected_serial,
+                                            v.sbi_loaded);
         return v;
     }
 
@@ -399,6 +386,11 @@ DiscIdentity identify_disc(const fs::path& path,
     if (netplay_expect)
         apply_netplay_disc_expect(v, *netplay_expect);
 
+    // sbi_loaded is set only by a TOC mount that also loaded the .sbi, so an
+    // image whose TOC did not mount (a damaged .sbi beside it, say) has no SBI
+    // loaded: the warning agrees with the launcher's SBI File row.
+    v.sbi_warning = missing_sbi_warning(resolved.mount, v.detected_serial,
+                                        v.sbi_loaded);
     return v;
 }
 

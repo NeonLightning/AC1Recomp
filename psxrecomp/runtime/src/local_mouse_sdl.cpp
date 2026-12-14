@@ -94,6 +94,12 @@ extern "C" int psx_mod_set_local_mouse_policy(const PSXModMousePolicy* policy) {
                  (unsigned)sizeof(PSXModMousePolicy));
     return 0;
 }
+extern "C" int psx_mod_set_local_mouse_persistent_capture(int enabled) {
+    return (enabled == 0 || enabled == 1) && state().persistent_capture(enabled != 0);
+}
+extern "C" int psx_mod_set_local_mouse_capture_across_transitions(int enabled) {
+    return (enabled == 0 || enabled == 1) && state().capture_across_transitions(enabled != 0);
+}
 void psx_local_mouse_clear() { state().clear(); host_ = {}; window_ = nullptr; }
 bool psx_local_mouse_installed() { return state().installed(); }
 void psx_local_mouse_reset() {
@@ -172,6 +178,10 @@ bool psx_local_mouse_event(const SDL_Event& ev) {
         if (ev.motion.which == SDL_PEN_MOUSEID) return false;
 #endif
         state().motion(t, now, ev.motion.xrel, ev.motion.yrel);
+    } else if (ev.type == SDL_MOUSEWHEEL) {
+        if (!window_ || ev.wheel.windowID != SDL_GetWindowID(window_)) return false;
+        const double sign = ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0 : 1.0;
+        return state().wheel(t, now, sign * ev.wheel.x, sign * ev.wheel.y);
     } else if (ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEBUTTONUP) {
         if (ev.button.which == SDL_TOUCH_MOUSEID) return false;
 #if defined(PSX_SDL3)

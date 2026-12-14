@@ -13,6 +13,8 @@
  */
 
 #include "sio.h"
+#include "digital_pad_snapshot.h"
+#include "psx_cycle_freeze.h"
 #include "psx_bss.h"
 #include "memcard.h"
 #include "debug_server.h"
@@ -35,6 +37,11 @@ static uint16_t sio_stat;
 static uint16_t sio_mode;
 static uint16_t sio_ctrl;
 static uint16_t sio_baud;
+/* SIO1 (serial port, 0x1F801050..5F). No device is attached; MODE, CTRL and
+ * BAUD are plain latches so a driver reads back what it programmed. */
+static uint16_t sio1_mode;
+static uint16_t sio1_ctrl;
+static uint16_t sio1_baud;
 static uint32_t sio_debug_poll_counter;
 
 static void sio_debug_poll_maybe(void) {
@@ -46,6 +53,7 @@ static void sio_debug_poll_maybe(void) {
 /* Pad state: 0=pressed, 1=released (PS1 convention). Indexed by LOGICAL pad
  * 0 .. PSX_MAX_PLAYERS-1 (not physical SIO slot). */
 static uint16_t pad_buttons[PSX_MAX_PLAYERS] = { PSX_PAD_INIT(0xFFFF) };
+static PSXResolvedDigitalPad pad_input_history[PSX_MAX_PLAYERS];
 
 /* Per-logical-pad type + analog stick state. Values are SIO_PAD_*; sticks are
  * 0..255, 0x80 centred. JogCon uses left-X as a signed wheel position; NeGcon
@@ -69,8 +77,9 @@ static uint8_t pad_analog_device[PSX_MAX_PLAYERS] = {
 
 /* DualShock command 0x4D maps the six writable bytes in a 0x42 poll onto the
  * two motors: 0x00 = small/high-frequency, 0x01 = large/low-frequency,
- * 0xFF = unused. The map powers up unassigned and is echoed back while a new
- * map is latched, matching the physical pad/Mednafen protocol. */
+ * 0xFF = unused (PSX-SPX controllersandmemorycards, "Config Mode - Command 4Dh").
+ * The map powers up unassigned and is echoed back while a new map is
+ * latched, as on the Mednafen reference. */
 static uint8_t pad_rumble_map[PSX_MAX_PLAYERS][6] = {
     PSX_PAD_INIT({ 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF })
 };
@@ -93,6 +102,8 @@ static uint8_t pad_connected = 0;
 static int sio_multitap_enabled = 0;
 /* Physical SIO port hosting the tap: 0 = console Port 1, 1 = Port 2. */
 static int sio_multitap_port = 0;
+/* Host port swap (sio_set_pads_swapped): pads 0 and 1 trade console ports. */
+static int sio_pads_swapped = 0;
 /* Opt-in DualShock on tap seats (default off — faithful digital taps). */
 static int sio_multitap_analog_hack = 0;
 
@@ -140,6 +151,9 @@ static PSX_BSS uint8_t pad_in_config[PSX_MAX_PLAYERS];
  * the frontend's vibration/force-feedback capabilities. */
 static PSX_BSS int8_t pad_jogcon_last_steering[PSX_MAX_PLAYERS];
 static PSX_BSS uint8_t pad_jogcon_motor_command[PSX_MAX_PLAYERS];
+/* The same motor byte's strength nibble, for host force feedback only (not
+ * echoed to the guest and not savestated: every poll rewrites it). */
+static PSX_BSS uint8_t pad_jogcon_motor_strength[PSX_MAX_PLAYERS];
 
 /* Whether the pad on a logical slot is config-capable (DualShock/JogCon, 1) or a
  * plain digital controller (0). A real SCPH-1080 digital pad (poll id 0x41)
@@ -165,10 +179,29 @@ static uint8_t pad_supports_config[PSX_MAX_PLAYERS] = {
  * desync the game's pad driver -> phantom/garbage button reads). Instead the
  * host REQUESTS a type via pad_type_req[] and the change is applied atomically
  * only when the bus is idle (PAD_IDLE) and the pad is NOT in config mode. A
- * request raised during config is held until config exits. -1 = no request. */
+ * absolute request raised during config is held until config exits.
+ * -1 = no request; -2 = one manual Analog-button press, applied at idle
+ * even in config mode, or consumed by a game lock. */
 static int8_t pad_type_req[PSX_MAX_PLAYERS] = {
     PSX_PAD_INIT(-1)
 };
+
+/* Device kind per logical slot: SIO_DEVICE_PAD (0, the default)
+ * or a native peripheral. sio_init keeps the selected host device; snapshots
+ * restore its guest-visible unread motion, buttons, payload and device kind. */
+static PSX_BSS uint8_t pad_device_kind[PSX_MAX_PLAYERS];
+/* PS1 Mouse (PSX-SPX "Controllers - Mouse"): motion not yet read, per axis
+ * (X right-positive, Y down-positive), and the buttons (bit0 left, bit1
+ * right; 1 = pressed). */
+static PSX_BSS int16_t mouse_motion[PSX_MAX_PLAYERS][2];
+static PSX_BSS uint8_t mouse_buttons[PSX_MAX_PLAYERS];
+static PSX_BSS uint8_t mouse_pressed[PSX_MAX_PLAYERS];
+static PSX_BSS uint64_t mouse_press_cycle[PSX_MAX_PLAYERS][2];
+
+/* Drop clicks left unread for a quarter second of guest time. */
+#define MOUSE_PRESS_TIMEOUT_CYCLES (33868800u / 4u)
+extern uint64_t psx_get_cycle_count(void);
+static PSX_BSS uint8_t guncon_data[PSX_MAX_PLAYERS][6];
 
 /* ---- Logical pad ↔ physical SIO port mapping ----
  *
@@ -222,7 +255,8 @@ static int pad_logical_for_port(int phys_port) {
             return (sio_multitap_port == 0) ? 0 : 1;
         return mtap_standalone_logical();
     }
-    return phys_port;
+    const int logical = sio_pads_swapped ? phys_port ^ 1 : phys_port;
+    return logical < PSX_MAX_PLAYERS ? logical : -1;
 }
 
 /* Physical port answers when a device is present. Multitap itself is present
@@ -234,7 +268,8 @@ static int pad_port_has_device(int phys_port) {
         if (phys_port == sio_multitap_port) return 1;
         return (pad_connected & (1u << mtap_standalone_logical())) ? 1 : 0;
     }
-    return (pad_connected & (1u << phys_port)) ? 1 : 0;
+    const int logical = pad_logical_for_port(phys_port);
+    return (logical >= 0 && (pad_connected & (1u << logical))) ? 1 : 0;
 }
 
 static int selected_is_mtap_port(void) {
@@ -262,7 +297,67 @@ static void mtap_finish_42(void) {
     }
 }
 
+static int slot_is_mouse(int logical) {
+    return logical >= 0 && logical < PSX_MAX_PLAYERS &&
+           pad_device_kind[logical] == SIO_DEVICE_MOUSE;
+}
+
+/* One reply byte of motion: at most -128..+127; the rest stays for the next
+ * read (host policy; PSX-SPX does not say what the mouse does past a byte). */
+static uint8_t mouse_take_axis(int16_t *pending) {
+    int v = *pending;
+    if (v > 127) v = 127;
+    if (v < -128) v = -128;
+    *pending = (int16_t)(*pending - v);
+    return (uint8_t)(int8_t)v;
+}
+
+/* The mouse's four data bytes after its 12h 5Ah ID: FFh; buttons
+ * with bits 0-1 = 0, bit 2 = right, bit 3 = left (0 = pressed), bits 4-7 = 1;
+ * then dX and dY. Reporting motion consumes it. */
+static void mouse_fill_data(int logical, uint8_t out[4]) {
+    uint8_t buttons = mouse_buttons[logical];
+    if (mouse_pressed[logical]) {
+        const uint64_t now = psx_get_cycle_count();
+        for (unsigned button = 0; button < 2; ++button) {
+            const uint8_t bit = (uint8_t)(1u << button);
+            if ((mouse_pressed[logical] & bit) &&
+                now - mouse_press_cycle[logical][button] < MOUSE_PRESS_TIMEOUT_CYCLES)
+                buttons |= bit;
+        }
+        mouse_pressed[logical] = 0;
+        memset(mouse_press_cycle[logical], 0, sizeof mouse_press_cycle[logical]);
+    }
+    out[0] = 0xFF;
+    out[1] = (uint8_t)(0xF0u |
+                       ((buttons & 2u) ? 0x00u : 0x04u) |
+                       ((buttons & 1u) ? 0x00u : 0x08u));
+    out[2] = mouse_take_axis(&mouse_motion[logical][0]);
+    out[3] = mouse_take_axis(&mouse_motion[logical][1]);
+}
+
+static int slot_is_guncon(int logical) {
+    return logical >= 0 && logical < PSX_MAX_PLAYERS &&
+           pad_device_kind[logical] == SIO_DEVICE_GUNCON;
+}
+
+/* Bits the GunCon halfword never drives: all but A (3), trigger (13) and
+ * B (14) are always 1 (PSX-SPX). */
+#define GUNCON_UNUSED_BITS 0x9FF7u
+
+/* Idle GunCon: nothing pressed, "no light" (X=0001h, Y=000Ah). */
+static void guncon_reset(int logical) {
+    guncon_data[logical][0] = 0xFF;
+    guncon_data[logical][1] = 0xFF;
+    guncon_data[logical][2] = (uint8_t)(SIO_GUNCON_NO_LIGHT_X & 0xFF);
+    guncon_data[logical][3] = (uint8_t)(SIO_GUNCON_NO_LIGHT_X >> 8);
+    guncon_data[logical][4] = (uint8_t)(SIO_GUNCON_NO_LIGHT_Y & 0xFF);
+    guncon_data[logical][5] = (uint8_t)(SIO_GUNCON_NO_LIGHT_Y >> 8);
+}
+
 static uint8_t pad_protocol_id(int logical) {
+    if (slot_is_mouse(logical)) return 0x12;
+    if (slot_is_guncon(logical)) return 0x63;
     if (pad_in_config[logical]) return 0xF3;
     if (pad_analog[logical] == SIO_PAD_JOGCON) return 0xE3;
     if (pad_analog[logical] == SIO_PAD_NEGCON) return 0x23;
@@ -271,8 +366,9 @@ static uint8_t pad_protocol_id(int logical) {
 }
 
 /* NeGcon (NPC-101) poll payload: buttons, twist, then analog I, II and L
- * (Mednafen psx/input/negcon.cpp). The device has no config mode and no
- * motors; every byte is fixed by the current host sample. */
+ * (PSX-SPX controllersandmemorycards, "neGcon Racing Controller").
+ * The device has no config mode and no motors; every byte is fixed by the
+ * current host sample. */
 static void pad_fill_negcon_poll(int logical, uint8_t out[8]) {
     out[0] = 0x23;
     out[1] = 0x5A;
@@ -310,6 +406,16 @@ static void pad_fill_status8(int logical, uint8_t out[8]) {
         !(pad_connected & (1u << logical))) {
         memset(out, 0xFF, 8);
         return;
+    }
+    if (slot_is_mouse(logical)) {
+        out[0] = 0x12;
+        out[1] = 0x5A;
+        mouse_fill_data(logical, &out[2]);
+        out[6] = out[7] = 0xFF;
+        return;
+    }
+    if (slot_is_guncon(logical)) {
+        out[0]=0x63; out[1]=0x5a; memcpy(out+2,guncon_data[logical],6); return;
     }
     const uint8_t id = pad_protocol_id(logical);
     const uint16_t btn = pad_buttons[logical];
@@ -844,6 +950,9 @@ void sio_init(void) {
     sio_mode = 0;
     sio_ctrl = 0;
     sio_baud = 0;
+    sio1_mode = 0;
+    sio1_ctrl = 0;
+    sio1_baud = 0;
     pad_state = PAD_IDLE;
     pad_response_len = 0;
     pad_response_idx = 0;
@@ -854,16 +963,22 @@ void sio_init(void) {
     memset(pad_rumble_large, 0, sizeof(pad_rumble_large));
     memset(pad_jogcon_last_steering, 0, sizeof(pad_jogcon_last_steering));
     memset(pad_jogcon_motor_command, 0, sizeof(pad_jogcon_motor_command));
+    memset(pad_jogcon_motor_strength, 0, sizeof(pad_jogcon_motor_strength));
     memset(pad_negcon_analog, 0, sizeof(pad_negcon_analog));
     for (int i = 0; i < PSX_MAX_PLAYERS; i++) {
         pad_analog_device[i] = SIO_PAD_DUALSHOCK;
         pad_buttons[i] = 0xFFFF;
+        digital_pad_history_reset(&pad_input_history[i],pad_buttons[i]);
         pad_analog[i] = 0;
         pad_stick[i][0] = pad_stick[i][1] = pad_stick[i][2] = pad_stick[i][3] = 0x80;
         pad_in_config[i] = 0;
         pad_type_req[i] = -1;
         analog_mode_locked[i] = 0;
         pad_supports_config[i] = 1;
+        /* The device kind is a host preference and stays; its motion and
+         * buttons are power-on state. */
+        sio_mouse_clear_input(i);
+        guncon_reset(i);
     }
     pad_connected = 0;
     /* Multitap enable/port are host preferences — leave them alone across
@@ -953,6 +1068,14 @@ void sio_set_multitap_port(int phys_port) {
 #endif
 }
 
+void sio_set_pads_swapped(int swapped) {
+    sio_pads_swapped = swapped ? 1 : 0;
+}
+
+int sio_get_pads_swapped(void) {
+    return sio_pads_swapped;
+}
+
 int sio_get_multitap_port(void) {
 #if PSX_MAX_PLAYERS >= 5
     return sio_multitap_port;
@@ -1005,6 +1128,7 @@ void sio_netplay_canonicalize_session_pads(int slot_count)
         sio_set_multitap(1);
     else
         sio_set_multitap(0);
+    sio_pads_swapped = 0;
 
     /* Idle the pad bus — dig0 snaps otherwise capture mid-poll FSM / response
      * bytes that differ when peers finish present dig at different host times. */
@@ -1023,6 +1147,8 @@ void sio_netplay_canonicalize_session_pads(int slot_count)
         active_device = DEV_NONE;
 
     for (i = 0; i < PSX_MAX_PLAYERS; i++) {
+        /* Netplay carries pad blobs only; every seat is a pad on every peer. */
+        sio_set_port_device(i, SIO_DEVICE_PAD);
         if (i < slot_count) {
             sio_connect_pad(i);
             /* Immediate digital — sio_request_pad_type is deferred and left
@@ -1053,14 +1179,19 @@ void sio_netplay_canonicalize_session_pads(int slot_count)
 
 void sio_set_pad_connected(int slot, int connected) {
     if (slot < 0 || slot >= PSX_MAX_PLAYERS) return;
+    if (!!connected != !!(pad_connected & (1u<<slot)))
+        digital_pad_history_reset(&pad_input_history[slot],pad_buttons[slot]);
     if (connected) {
         pad_connected |= (uint8_t)(1u << slot);
     } else {
         pad_connected &= (uint8_t)~(1u << slot);
+        mouse_pressed[slot] = 0;
+        memset(mouse_press_cycle[slot], 0, sizeof mouse_press_cycle[slot]);
         pad_rumble_small[slot] = 0;
         pad_rumble_large[slot] = 0;
         pad_jogcon_last_steering[slot] = 0;
         pad_jogcon_motor_command[slot] = 0;
+        pad_jogcon_motor_strength[slot] = 0;
     }
 }
 
@@ -1077,6 +1208,17 @@ void sio_set_pad_config_capable(int slot, int capable) {
     }
 }
 
+void sio_get_pad_jogcon_motor(int slot, uint8_t *command, uint8_t *strength) {
+    uint8_t c = 0, s = 0;
+    if (slot >= 0 && slot < PSX_MAX_PLAYERS && (pad_connected & (1u << slot)) &&
+        pad_analog[slot] == SIO_PAD_JOGCON) {
+        c = pad_jogcon_motor_command[slot];
+        s = pad_jogcon_motor_strength[slot];
+    }
+    if (command) *command = c;
+    if (strength) *strength = s;
+}
+
 void sio_get_pad_rumble(int slot, uint8_t *small, uint8_t *large) {
     uint8_t s = 0, l = 0;
     if (slot >= 0 && slot < PSX_MAX_PLAYERS && (pad_connected & (1u << slot))) {
@@ -1088,11 +1230,14 @@ void sio_get_pad_rumble(int slot, uint8_t *small, uint8_t *large) {
 }
 
 void sio_set_pad_state(uint16_t buttons) {
-    pad_buttons[0] = buttons;
+    sio_set_pad_state_slot(0,buttons);
 }
 
 void sio_set_pad_state_slot(int slot, uint16_t buttons) {
-    if (slot >= 0 && slot < PSX_MAX_PLAYERS) pad_buttons[slot] = buttons;
+    if (slot >= 0 && slot < PSX_MAX_PLAYERS) {
+        digital_pad_history_record(&pad_input_history[slot],buttons);
+        pad_buttons[slot] = buttons;
+    }
 }
 
 /* Entering or leaving NeGcon swaps the controller on the port; it is not the
@@ -1109,8 +1254,10 @@ static int pad_type_is_device_swap(uint8_t from, uint8_t to) {
 static void pad_commit_type(int slot, uint8_t type) {
     const uint8_t from = pad_analog[slot];
     if (from != type) {
+        digital_pad_history_reset(&pad_input_history[slot],pad_buttons[slot]);
         pad_jogcon_last_steering[slot] = 0;
         pad_jogcon_motor_command[slot] = 0;
+        pad_jogcon_motor_strength[slot] = 0;
     }
     if (pad_type_is_device_swap(from, type)) {
         pad_in_config[slot] = 0;
@@ -1152,6 +1299,21 @@ void sio_set_pad_analog(int slot, int enabled,
                      lx, ly, rx, ry);
 }
 
+void sio_reset_dualshock(int slot) {
+    if (slot < 0 || slot >= PSX_MAX_PLAYERS) return;
+    pad_analog_device[slot] = SIO_PAD_DUALSHOCK;
+    pad_in_config[slot] = 0;
+    analog_mode_locked[slot] = 0;
+    pad_rumble_small[slot] = pad_rumble_large[slot] = 0;
+    memset(pad_rumble_map[slot], 0xFF, sizeof pad_rumble_map[slot]);
+    memset(pad_negcon_analog[slot], 0, sizeof pad_negcon_analog[slot]);
+    pad_jogcon_last_steering[slot] = 0;
+    pad_jogcon_motor_command[slot] = pad_jogcon_motor_strength[slot] = 0;
+    pad_buttons[slot] = 0xFFFFu;
+    sio_set_pad_config_capable(slot, 1);
+    sio_set_pad_type(slot, SIO_PAD_DIGITAL, 0x80, 0x80, 0x80, 0x80);
+}
+
 /* Per-frame stick update (does not touch the reported pad type). */
 void sio_set_pad_sticks(int slot, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) {
     if (slot < 0 || slot >= PSX_MAX_PLAYERS) return;
@@ -1179,6 +1341,23 @@ int sio_get_pad_mode_locked(int slot) {
     return (slot >= 0 && slot < PSX_MAX_PLAYERS) ? analog_mode_locked[slot] : 0;
 }
 
+int sio_get_pad_config_mode(int slot) {
+    return slot >= 0 && slot < PSX_MAX_PLAYERS ? pad_in_config[slot] : 0;
+}
+
+int sio_toggle_pad_mode(int slot) {
+    if (slot < 0 || slot >= PSX_MAX_PLAYERS ||
+        !(pad_connected & (1u << slot)) || !pad_supports_config[slot] ||
+        analog_mode_locked[slot] || sio_tap_force_digital(slot) ||
+        pad_analog_device[slot] != SIO_PAD_DUALSHOCK ||
+        pad_analog[slot] > SIO_PAD_DUALSHOCK)
+        return 0;
+    /* -2 is a queued button press, distinct from a requested absolute mode.
+     * Two presses before the bus becomes idle cancel each other. */
+    pad_type_req[slot] = pad_type_req[slot] == -2 ? -1 : -2;
+    return 1;
+}
+
 /* Per-frame type request (the emulated controller type). The flip is
  * deferred and applied atomically at the next idle, non-config boundary, so it
  * can never split a poll or a config handshake. A no-op if already that type. */
@@ -1198,6 +1377,12 @@ void sio_request_pad_type(int slot, int type) {
 
 uint16_t sio_get_pad_buttons(void) {
     return pad_buttons[0];
+}
+
+int sio_get_resolved_digital_pad(int slot,PSXResolvedDigitalPad *out) {
+    if(!out || slot<0 || slot>=PSX_MAX_PLAYERS || !sio_get_pad_connected(slot) ||
+       sio_get_pad_analog(slot)!=SIO_PAD_DIGITAL)return 0;
+    *out=pad_input_history[slot];return 1;
 }
 
 uint16_t sio_get_pad_buttons_slot(int slot) {
@@ -1221,6 +1406,82 @@ void sio_get_pad_sticks(int slot, uint8_t out[4]) {
     }
     out[0] = pad_stick[slot][0]; out[1] = pad_stick[slot][1];
     out[2] = pad_stick[slot][2]; out[3] = pad_stick[slot][3];
+}
+
+void sio_set_guncon_state(int slot, uint16_t buttons, uint16_t x, uint16_t y) {
+    if (!slot_is_guncon(slot)) return;
+    buttons |= GUNCON_UNUSED_BITS;
+    guncon_data[slot][0] = (uint8_t)(buttons & 0xFF);
+    guncon_data[slot][1] = (uint8_t)(buttons >> 8);
+    guncon_data[slot][2] = (uint8_t)(x & 0xFF);
+    guncon_data[slot][3] = (uint8_t)(x >> 8);
+    guncon_data[slot][4] = (uint8_t)(y & 0xFF);
+    guncon_data[slot][5] = (uint8_t)(y >> 8);
+}
+
+void sio_set_port_device(int slot, int kind) {
+    if (slot < 0 || slot >= PSX_MAX_PLAYERS) return;
+    const uint8_t k = (kind == SIO_DEVICE_MOUSE || kind == SIO_DEVICE_GUNCON) ? (uint8_t)kind : SIO_DEVICE_PAD;
+    /* Re-asserting the same kind (hotplug, route refresh) must not disturb a
+     * DualShock's config latch or rumble map. */
+    if (pad_device_kind[slot] == k) return;
+    pad_device_kind[slot] = k;
+    /* A different plug: nothing of the old device's state carries over. */
+    sio_mouse_clear_input(slot);
+    guncon_reset(slot);
+    pad_in_config[slot] = 0;
+    pad_type_req[slot] = -1;
+    analog_mode_locked[slot] = 0;
+    memset(pad_rumble_map[slot], 0xFF, sizeof(pad_rumble_map[slot]));
+    pad_rumble_small[slot] = 0;
+    pad_rumble_large[slot] = 0;
+}
+
+int sio_get_port_device(int slot) {
+    return (slot >= 0 && slot < PSX_MAX_PLAYERS) ? pad_device_kind[slot]
+                                                 : SIO_DEVICE_PAD;
+}
+
+static int16_t mouse_clamp_pending(long long v) {
+    if (v > SIO_MOUSE_ACCUM_MAX) v = SIO_MOUSE_ACCUM_MAX;
+    if (v < -SIO_MOUSE_ACCUM_MAX) v = -SIO_MOUSE_ACCUM_MAX;
+    return (int16_t)v;
+}
+
+void sio_mouse_add_motion(int slot, int dx, int dy) {
+    if (!slot_is_mouse(slot)) return;
+    mouse_motion[slot][0] = mouse_clamp_pending((long long)mouse_motion[slot][0] + dx);
+    mouse_motion[slot][1] = mouse_clamp_pending((long long)mouse_motion[slot][1] + dy);
+}
+
+void sio_set_mouse_buttons(int slot, int left, int right) {
+    if (!slot_is_mouse(slot)) return;
+    mouse_buttons[slot] = (uint8_t)((left ? 1u : 0u) | (right ? 2u : 0u));
+}
+
+void sio_mouse_latch_press(int slot, int left, int right) {
+    if (!slot_is_mouse(slot) || !(pad_connected & (1u << slot))) return;
+    const uint64_t now = psx_get_cycle_count();
+    if (left) {
+        mouse_pressed[slot] |= 1u;
+        mouse_press_cycle[slot][0] = now;
+    }
+    if (right) {
+        mouse_pressed[slot] |= 2u;
+        mouse_press_cycle[slot][1] = now;
+    }
+}
+
+void sio_mouse_clear_motion(int slot) {
+    if (slot < 0 || slot >= PSX_MAX_PLAYERS) return;
+    mouse_motion[slot][0] = mouse_motion[slot][1] = 0;
+}
+
+void sio_mouse_clear_input(int slot) {
+    if (slot < 0 || slot >= PSX_MAX_PLAYERS) return;
+    sio_mouse_clear_motion(slot);
+    mouse_buttons[slot] = mouse_pressed[slot] = 0;
+    memset(mouse_press_cycle[slot], 0, sizeof mouse_press_cycle[slot]);
 }
 
 /* ── LEGACY pad-config compatibility (Tomba "Hybrid" controller) ─────────────
@@ -1294,6 +1555,15 @@ static void pad_process_byte(uint8_t tx_byte) {
      * mid-transaction. A request raised during config stays pending until exit. */
     if (pad_state == PAD_IDLE) {
         for (int s = 0; s < PSX_MAX_PLAYERS; s++) {
+            if (pad_type_req[s] == -2) {
+                /* A game lock consumes the press, including a lock acquired
+                 * after it was queued. Never replay it after unlocking. */
+                if (analog_mode_locked[s]) pad_type_req[s] = -1;
+                else {
+                    pad_commit_type(s, pad_analog[s] ^ 1u);
+                    pad_type_req[s] = -1;
+                }
+            }
             /* A game-LOCKED analog mode (0x44 ..03) ignores the physical analog
              * button — and our hybrid auto-flip IS that button — so a locked slot
              * holds the pending host request instead of applying it. A device
@@ -1381,12 +1651,46 @@ static void pad_process_byte(uint8_t tx_byte) {
             sio_rx_data = 0xFF;
             break;
         }
+        if (slot_is_guncon(lp)) {
+            if (tx_byte == 0x42) {
+                pad_response[0]=0x63; pad_response[1]=0x5a;
+                memcpy(pad_response+2,guncon_data[lp],6);
+                pad_response_len=8; pad_state=PAD_SEND_RESPONSE;
+                sio_rx_data=pad_response[0]; sio_stat |= SIO_STAT_ACK;
+            } else {
+                sio_rx_data=0xff; pad_state=PAD_IDLE;
+                pad_response_len=0; pad_response_idx=0; pad_current_cmd=0;
+            }
+            break;
+        }
+        if (slot_is_mouse(lp)) {
+            /* PS1 Mouse: it answers only the 42h read, with 12h 5Ah and four
+             * data bytes. It has no config mode; any other command gets hi-z
+             * and no /ACK, like a plain digital pad (explicit unsupported-command policy). */
+            if (tx_byte == 0x42) {
+                pad_response[0] = 0x12;
+                pad_response[1] = 0x5A;
+                mouse_fill_data(lp, &pad_response[2]);
+                pad_response_len = 6;
+                pad_state = PAD_SEND_RESPONSE;
+                sio_rx_data = pad_response[0];
+                sio_stat |= SIO_STAT_ACK;
+            } else {
+                pad_state = PAD_IDLE;
+                pad_response_len = 0;
+                pad_response_idx = 0;
+                pad_current_cmd = 0;
+                sio_rx_data = 0xFF;
+            }
+            break;
+        }
         /* Controller ID reported as the first response byte. Real hardware
          * reports the config ID (0xF3) ONLY while in config mode; otherwise the
          * normal mode ID (0x41 digital / 0x73 DualShock / 0xE3 JogCon). */
         const uint8_t cur_id = pad_protocol_id(lp);
         /* A plain digital controller (SCPH-1080) answers ONLY the 0x42 poll; it
-         * ignores every config-mode command (returns hi-z, no ACK). A driver
+         * rejects config commands without ACK or further reply; the ID has
+         * already shifted out during the command byte. A driver
          * that probes with 0x43 to detect a DualShock then classifies it as
          * digital-only and just polls. Gate all config branches on this so a
          * digital-mode pad behaves like real hardware (see pad_supports_config). */
@@ -1394,7 +1698,7 @@ static void pad_process_byte(uint8_t tx_byte) {
         if (pad_analog[lp] == SIO_PAD_NEGCON) {
             /* NeGcon answers only the 0x42 poll. Its ID byte goes out with any
              * command, but for anything else it does not ACK and the
-             * transaction ends (Mednafen negcon.cpp phase 1). */
+             * transaction ends, as on the Mednafen reference. */
             pad_fill_negcon_poll(lp, pad_response);
             sio_rx_data = pad_response[0];
             if (tx_byte == 0x42) {
@@ -1512,7 +1816,8 @@ static void pad_process_byte(uint8_t tx_byte) {
              * responses; only valid while in config mode (a digital pad ignores
              * them, handled by the else branch below). */
             static const uint8_t r_def[8] = { 0xF3,0x5A,0x00,0x00,0x00,0x00,0x00,0x00 };
-            static const uint8_t r_45[8]  = { 0xF3,0x5A,0x03,0x02,0x01,0x02,0x01,0x00 };
+            /* 0x45 "query model": type 01 (DualShock), 02, analog flag, 02 01 00. */
+            static const uint8_t r_45[8]  = { 0xF3,0x5A,0x01,0x02,0x00,0x02,0x01,0x00 };
             static const uint8_t r_46[8]  = { 0xF3,0x5A,0x00,0x00,0x01,0x02,0x00,0x0A };
             static const uint8_t r_47[8]  = { 0xF3,0x5A,0x00,0x00,0x02,0x00,0x01,0x00 };
             static const uint8_t r_4c[8]  = { 0xF3,0x5A,0x00,0x00,0x00,0x04,0x00,0x00 };
@@ -1534,7 +1839,8 @@ static void pad_process_byte(uint8_t tx_byte) {
                         { 0xF3, 0x5A, 0x01, 0x02, 0x01, 0x01, 0x01, 0x00 };
                     memcpy(pad_response, jogcon_45, sizeof(jogcon_45));
                 } else {
-                    pad_response[3] = pad_analog[lp] ? 0x01 : 0x00;
+                    /* The analog flag is the fifth byte; [3] is the constant 02. */
+                    pad_response[4] = pad_analog[lp] ? 0x01 : 0x00;
                 }
             }
             /* JogCon config commands are not the DualShock's canned tables:
@@ -1564,14 +1870,31 @@ static void pad_process_byte(uint8_t tx_byte) {
             pad_state = PAD_SEND_RESPONSE;
             sio_rx_data = pad_response[0];
             sio_stat |= SIO_STAT_ACK;
-        } else {
-            /* Unknown command, or a config command issued OUTSIDE config mode:
-             * a real pad does not respond — return hi-z and end the transaction. */
+        } else if (ds && !g_pad_legacy_cfg && pad_analog[lp] != SIO_PAD_JOGCON &&
+                   (tx_byte == 0x44 || tx_byte == 0x45 || tx_byte == 0x46 ||
+                    tx_byte == 0x47 || tx_byte == 0x4C || tx_byte == 0x4D)) {
+            /* A DualShock config command OUTSIDE config mode: the pad answers
+             * the command byte with its ID, then gives no /ACK, so the
+             * transaction ends (FF 41 in digital mode). 48h-4Bh and 4Fh keep
+             * the hi-z answer below. */
             pad_state = PAD_IDLE;
             pad_response_len = 0;
             pad_response_idx = 0;
             pad_current_cmd = 0;
-            sio_rx_data = 0xFF;
+            sio_rx_data = cur_id;
+        } else {
+            /* Unsupported command: end the transaction without ACK. A plain
+             * digital pad still returns the ID shifted during this byte. */
+            pad_state = PAD_IDLE;
+            pad_response_len = 0;
+            pad_response_idx = 0;
+            pad_current_cmd = 0;
+            /* A plain digital pad has already shifted its ID while receiving
+             * the command. Unsupported commands terminate without ACK, but
+             * cannot replace that byte with hi-z. Config-capable devices and
+             * multitap transactions retain their own command behavior. */
+            sio_rx_data = (!ds && pad_analog[lp] == SIO_PAD_DIGITAL &&
+                           !selected_is_mtap_port()) ? cur_id : 0xFF;
         }
         }
         break;
@@ -1606,6 +1929,21 @@ static void pad_process_byte(uint8_t tx_byte) {
                         if (tx_byte == 0x00) pad_response[5] = 0x04;
                         else if (tx_byte == 0x01) pad_response[4] = 0x03;
                     }
+                } else if (!g_pad_legacy_cfg && pad_response_idx == 2 &&
+                           tx_byte != 0x00 &&
+                           (pad_current_cmd == 0x46 || pad_current_cmd == 0x47 ||
+                            pad_current_cmd == 0x4C)) {
+                    /* DualShock 0x46, 0x47 and 0x4C choose their reply by the
+                     * data byte that arrives with response index 2. The canned
+                     * tables hold the 00 variant; 46 01 and 4C 01 have their own
+                     * reply, and any other byte answers zeros. */
+                    static const uint8_t ds_46_01[5] = { 0x00,0x01,0x01,0x01,0x14 };
+                    static const uint8_t ds_4c_01[5] = { 0x00,0x00,0x07,0x00,0x00 };
+                    static const uint8_t ds_zero[5]  = { 0x00,0x00,0x00,0x00,0x00 };
+                    const uint8_t *v = ds_zero;
+                    if (tx_byte == 0x01 && pad_current_cmd == 0x46) v = ds_46_01;
+                    else if (tx_byte == 0x01 && pad_current_cmd == 0x4C) v = ds_4c_01;
+                    memcpy(&pad_response[3], v, 5);
                 }
                 /* The six data bytes after 0x42's leading 0x00 occupy response
                  * indexes 2..7. Route each through the map negotiated by 0x4D. */
@@ -1615,6 +1953,7 @@ static void pad_process_byte(uint8_t tx_byte) {
                     const uint8_t motor = pad_rumble_map[rs][map_index];
                     if (pad_analog[rs] == SIO_PAD_JOGCON && motor == 0x00) {
                         pad_jogcon_motor_command[rs] = (uint8_t)(tx_byte >> 4);
+                        pad_jogcon_motor_strength[rs] = (uint8_t)(tx_byte & 0x0Fu);
                     } else if (motor == 0x00)
                         pad_rumble_small[rs] = tx_byte;
                     else if (motor == 0x01)
@@ -1793,8 +2132,9 @@ static void mc_process_byte(uint8_t tx_byte) {
         } else {
             mc_data_idx = 0;
             mc_state = MC_WRITE_LSB_ECHO;
-            /* Hardware/Beetle echo the high address byte on the address-LSB
-             * transfer (zero for all 1Mbit card sectors), then echo the low
+            /* Hardware echoes the high address byte on the address-LSB
+             * transfer (PSX-SPX controllersandmemorycards, "Writing Data to Memory
+             * Card": reply "pre"; zero for all 1Mbit card sectors), then echo the low
              * address byte while receiving the first payload byte.  Some BIOS
              * card-write paths validate this handshake before they schedule the
              * follow-up directory reads. */
@@ -1890,9 +2230,13 @@ static void mc_process_byte(uint8_t tx_byte) {
         sio_stat |= SIO_STAT_ACK;
 
         if (tx_byte == expected && mc_sector < MEMCARD_SECTORS) {
-            memcard_write_sector(mc_slot, mc_sector, mc_data);
-            memcard_flush(mc_slot);
-            mc_checksum = 0x47; /* Good */
+            if (memcard_write_sector(mc_slot, mc_sector, mc_data) == 0) {
+                memcard_flush(mc_slot);
+                mc_checksum = memcard_last_flush_result(mc_slot) == 0
+                    ? 0x47 : 0x4E; /* Good / write failed */
+            } else {
+                mc_checksum = 0x4E;
+            }
         } else if (mc_sector >= MEMCARD_SECTORS) {
             mc_checksum = 0xFF; /* Bad sector */
         } else {
@@ -2155,6 +2499,15 @@ uint32_t sio_read(uint32_t addr) {
     case 0x1F80104E: /* SIO_BAUD */
         return sio_baud;
 
+    case 0x1F801058: /* SIO1_MODE */
+        return sio1_mode;
+
+    case 0x1F80105A: /* SIO1_CTRL */
+        return sio1_ctrl;
+
+    case 0x1F80105E: /* SIO1_BAUD */
+        return sio1_baud;
+
     default:
         return 0;
     }
@@ -2172,6 +2525,7 @@ uint32_t sio_read(uint32_t addr) {
 uint16_t sio_peek_stat(void) { return sio_stat; }
 uint16_t sio_peek_ctrl(void) { return sio_ctrl; }
 uint8_t  sio_peek_rx_data(void) { return sio_rx_data; }
+int      sio_peek_ack_visible_reads(void) { return (int)sio_ack_visible_reads; }
 
 void sio_write(uint32_t addr, uint32_t value) {
     sio_debug_poll_maybe();
@@ -2504,6 +2858,18 @@ void sio_write(uint32_t addr, uint32_t value) {
         sr_record(SR_EVT_BAUD_WRITE, (uint8_t)(value & 0xFF), (uint8_t)((value >> 8) & 0xFF));
         break;
 
+    case 0x1F801058: /* SIO1_MODE */
+        sio1_mode = (uint16_t)value;
+        break;
+
+    case 0x1F80105A: /* SIO1_CTRL: ACK (bit 4) and RESET (bit 6) are strobes */
+        sio1_ctrl = (uint16_t)value & (uint16_t)~(SIO_CTRL_ACK | SIO_CTRL_RESET);
+        break;
+
+    case 0x1F80105E: /* SIO1_BAUD */
+        sio1_baud = (uint16_t)value;
+        break;
+
     default:
         break;
     }
@@ -2666,8 +3032,16 @@ static void sio_fire_ack_irq(void) {
     }
 
     /* The device IRQ latch is independent of INTC acknowledgement. Do not
-     * queue an ACK for replay when the guest later clears I_STAT.7. */
+     * queue an ACK for replay when the guest later clears I_STAT.7. I_STAT
+     * bit 7 is raised only on the 0->1 edge of JOY_STAT bit 9: while the latch
+     * is still set, a new /ACK does not re-raise IRQ7, even if the guest has
+     * cleared I_STAT bit 7. */
     sio_pending_ack_irq_en = 0;
+    if (sio_stat & SIO_STAT_IRQ) {
+        if (!sio_shift_active && !sio_tx_buffered && !sio_pending_ack)
+            g_sio_timing_active = 0;
+        return;
+    }
     sio_stat |= SIO_STAT_IRQ;
 
     uint32_t i_stat_before = i_stat;
@@ -2837,11 +3211,14 @@ void sio_tick(int cycles) {
             sio_irq_pending = 0;
             sio_stat |= SIO_STAT_ACK;
             sio_ack_visible_reads = 2;
-            sio_stat |= SIO_STAT_IRQ;
             /* Restore TX_RDY — the byte transfer is complete.
              * This unblocks the BIOS pad polling loop that spins
              * on TX_RDY before writing the next byte. */
             sio_stat |= SIO_STAT_TX_RDY | SIO_STAT_TX_EMPTY;
+            /* IRQ7 only on the 0->1 edge of JOY_STAT bit 9; see
+             * sio_fire_ack_irq. */
+            if (sio_stat & SIO_STAT_IRQ) return;
+            sio_stat |= SIO_STAT_IRQ;
             uint32_t i_stat_before = i_stat;
             psx_irq_raise(IRQ_SIO0, 1); /* SIO shift IRQ */
             event_ring_record_aux(EV_DEQ, (uint8_t)SRC_SIO, 1u); /* SIO shift IRQ fired */
@@ -2928,7 +3305,9 @@ static int sio_r_mcslot(PstR *r, McSlotState *s) {
 static int sio_snap_emit_regs(PstW *w) {
     return pst_w_u8(w, sio_tx_data) && pst_w_u8(w, sio_rx_data) &&
            pst_w_u16(w, sio_stat) && pst_w_u16(w, sio_mode) &&
-           pst_w_u16(w, sio_ctrl) && pst_w_u16(w, sio_baud);
+           pst_w_u16(w, sio_ctrl) && pst_w_u16(w, sio_baud) &&
+           pst_w_u16(w, sio1_mode) && pst_w_u16(w, sio1_ctrl) &&
+           pst_w_u16(w, sio1_baud);
 }
 
 static int sio_snap_emit_pads(PstW *w) {
@@ -3020,6 +3399,21 @@ static void sio_pad_mode_legacy_defaults(void) {
     }
 }
 
+/* Unread peripheral input is state: a completed mouse poll consumes motion. */
+static int sio_snap_emit_peripherals(PstW *w) {
+    if (!pst_w_bytes(w, pad_device_kind, sizeof(pad_device_kind)) ||
+        !pst_w_bytes(w, mouse_buttons, sizeof(mouse_buttons)) ||
+        !pst_w_bytes(w, guncon_data, sizeof(guncon_data))) return 0;
+    for (int s = 0; s < PSX_MAX_PLAYERS; ++s) {
+        if (!pst_w_u8(w, mouse_pressed[s]) ||
+            !pst_w_u64(w, mouse_press_cycle[s][0]) ||
+            !pst_w_u64(w, mouse_press_cycle[s][1])) return 0;
+        for (int axis = 0; axis < 2; ++axis)
+            if (!pst_w_i16(w, mouse_motion[s][axis])) return 0;
+    }
+    return pst_w_bytes(w, pad_response + 8, sizeof(pad_response) - 8);
+}
+
 static int sio_snap_emit_fsm(PstW *w) {
     return sio_snap_emit_fsm_pace(w) && sio_snap_emit_fsm_meta(w);
 }
@@ -3027,12 +3421,13 @@ static int sio_snap_emit_fsm(PstW *w) {
 static int sio_snap_emit(PstW *w) {
     return sio_snap_emit_regs(w) && sio_snap_emit_pads(w) &&
            sio_snap_emit_mc(w) && sio_snap_emit_fsm(w) && sio_snap_emit_rumble(w) &&
-           sio_snap_emit_jogcon(w) && sio_snap_emit_pad_mode(w);
+           sio_snap_emit_jogcon(w) && sio_snap_emit_pad_mode(w) &&
+           sio_snap_emit_peripherals(w);
 }
 
 /* Cumulative section end offsets in the snapshot wire:
  * out[0]=regs, out[1]=pads, out[2]=memcard, out[3]=fsm_pace (netplay),
- * out[4]=full including fsm metadata, rumble, JogCon and pad-mode state. */
+ * out[4]=full including fsm metadata, rumble, JogCon, pad-mode and peripherals. */
 void sio_snapshot_section_ends(uint32_t out[5]) {
     PstW w;
     pst_w_init(&w, NULL, 0);
@@ -3048,16 +3443,32 @@ void sio_snapshot_section_ends(uint32_t out[5]) {
     (void)sio_snap_emit_rumble(&w);
     (void)sio_snap_emit_jogcon(&w);
     (void)sio_snap_emit_pad_mode(&w);
+    (void)sio_snap_emit_peripherals(&w);
     out[4] = (uint32_t)w.written;
 }
 
+uint32_t sio_snapshot_bytes(void);
+
 static int sio_snap_parse(PstR *r) {
+    const int full_response = (size_t)(r->end - r->p) == sio_snapshot_bytes();
+    /* A real state load invalidates input history; restoring a render-only
+     * checkpoint must not discard host presses captured by normal polling. */
+    if (!g_psx_render_pass_active)
+        for(int slot=0;slot<PSX_MAX_PLAYERS;++slot)
+            digital_pad_history_reset(&pad_input_history[slot],pad_buttons[slot]);
+    memset(mouse_motion, 0, sizeof(mouse_motion));
+    memset(mouse_buttons, 0, sizeof(mouse_buttons));
+    memset(mouse_pressed, 0, sizeof(mouse_pressed));
+    memset(mouse_press_cycle, 0, sizeof(mouse_press_cycle));
+    for (int s = 0; s < PSX_MAX_PLAYERS; ++s) guncon_reset(s);
     uint32_t u;
     int32_t i;
     int16_t tr;
     if (!pst_r_u8(r, &sio_tx_data) || !pst_r_u8(r, &sio_rx_data) ||
         !pst_r_u16(r, &sio_stat) || !pst_r_u16(r, &sio_mode) ||
-        !pst_r_u16(r, &sio_ctrl) || !pst_r_u16(r, &sio_baud))
+        !pst_r_u16(r, &sio_ctrl) || !pst_r_u16(r, &sio_baud) ||
+        !pst_r_u16(r, &sio1_mode) || !pst_r_u16(r, &sio1_ctrl) ||
+        !pst_r_u16(r, &sio1_baud))
         return 0;
     if (!pst_r_bytes(r, pad_analog, PSX_MAX_PLAYERS) || !pst_r_u8(r, &pad_connected) ||
         !pst_r_u32(r, &u) || !pst_r_i32(r, &i) ||
@@ -3068,9 +3479,10 @@ static int sio_snap_parse(PstR *r) {
     pad_state = (PadState)u;
     selected_slot = (int)i;
     pad_active_logical = pad_logical_for_port(selected_slot);
-    /* Multitap bulk responses are 34 bytes; snap only stores 8. Abort an
-     * in-flight bulk restore rather than feed a truncated frame. */
-    if (pad_response_len > 8) {
+    /* Older snapshots have only eight response bytes; abort a longer
+     * legacy transfer rather than feed a truncated GunCon/multitap frame. */
+    if (pad_response_len > sizeof(pad_response) ||
+        (!full_response && pad_response_len > 8)) {
         pad_state = PAD_IDLE;
         pad_response_len = 0;
         pad_response_idx = 0;
@@ -3139,6 +3551,7 @@ static int sio_snap_parse(PstR *r) {
         memset(pad_rumble_large, 0, sizeof(pad_rumble_large));
         memset(pad_jogcon_last_steering, 0, sizeof(pad_jogcon_last_steering));
         memset(pad_jogcon_motor_command, 0, sizeof(pad_jogcon_motor_command));
+        memset(pad_jogcon_motor_strength, 0, sizeof(pad_jogcon_motor_strength));
         for (int s = 0; s < PSX_MAX_PLAYERS; s++) {
             pad_rumble_map[s][0] = 0x00;
             pad_rumble_map[s][1] = 0x01;
@@ -3155,6 +3568,7 @@ static int sio_snap_parse(PstR *r) {
     if (r->p == r->end) {
         memset(pad_jogcon_last_steering, 0, sizeof(pad_jogcon_last_steering));
         memset(pad_jogcon_motor_command, 0, sizeof(pad_jogcon_motor_command));
+        memset(pad_jogcon_motor_strength, 0, sizeof(pad_jogcon_motor_strength));
         sio_pad_mode_legacy_defaults();
         return 1;
     }
@@ -3176,6 +3590,20 @@ static int sio_snap_parse(PstR *r) {
         if (pad_analog_device[s] != SIO_PAD_JOGCON)
             pad_analog_device[s] = SIO_PAD_DUALSHOCK;
     }
+    if (r->p == r->end) return 1; /* Pre-peripheral snapshot. */
+    if (!pst_r_bytes(r, pad_device_kind, sizeof(pad_device_kind)) ||
+        !pst_r_bytes(r, mouse_buttons, sizeof(mouse_buttons)) ||
+        !pst_r_bytes(r, guncon_data, sizeof(guncon_data))) return 0;
+    for (int s = 0; s < PSX_MAX_PLAYERS; ++s) {
+        if (pad_device_kind[s] != SIO_DEVICE_MOUSE &&
+            pad_device_kind[s] != SIO_DEVICE_GUNCON) pad_device_kind[s] = SIO_DEVICE_PAD;
+        if (!pst_r_u8(r, &mouse_pressed[s]) ||
+            !pst_r_u64(r, &mouse_press_cycle[s][0]) ||
+            !pst_r_u64(r, &mouse_press_cycle[s][1])) return 0;
+        for (int axis = 0; axis < 2; ++axis)
+            if (!pst_r_i16(r, &mouse_motion[s][axis])) return 0;
+    }
+    if (!pst_r_bytes(r, pad_response + 8, sizeof(pad_response) - 8)) return 0;
     if (r->p != r->end) return 0;
     return 1;
 }
@@ -3198,7 +3626,11 @@ void sio_snapshot_write(uint8_t *p) {
  * cannot fail sio_snapshot_read (the parser only reads fixed-width fields, and
  * both accepted lengths end exactly where one of its two layouts ends). */
 int sio_snapshot_validate(const uint8_t *p, uint32_t len) {
-    const uint32_t current = sio_snapshot_bytes();
+    const uint32_t peripheral_bytes = (uint32_t)(sizeof(pad_device_kind) +
+        sizeof(mouse_buttons) + sizeof(guncon_data) + sizeof(mouse_motion) +
+        sizeof(mouse_pressed) + sizeof(mouse_press_cycle) +
+        sizeof(pad_response) - 8);
+    const uint32_t current = sio_snapshot_bytes() - peripheral_bytes;
     const uint32_t rumble_bytes = (uint32_t)(sizeof(pad_rumble_map) +
                                   sizeof(pad_rumble_small) +
                                   sizeof(pad_rumble_large));
@@ -3206,7 +3638,7 @@ int sio_snapshot_validate(const uint8_t *p, uint32_t len) {
                                   sizeof(pad_jogcon_motor_command));
     const uint32_t mode_bytes = (uint32_t)(sizeof(analog_mode_locked) +
                                 sizeof(pad_analog_device));
-    return p && (len == current ||
+    return p && (len == current + peripheral_bytes || len == current ||
                  (len < current && len + mode_bytes == current) ||
                  (len < current && len + mode_bytes + jogcon_bytes == current) ||
                  (len < current &&

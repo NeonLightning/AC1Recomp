@@ -12,7 +12,8 @@ import sys
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOOLS = ("psxrecomp", "psxrecomp-toml", "psxrecomp-game", "psxrecomp-bios")
+TOOLS = ("psxrecomp", "psxrecomp-toml", "psxrecomp-game", "psxrecomp-bios",
+         "psxrecomp-analyze")
 
 
 def run(command: list[str]) -> None:
@@ -113,6 +114,10 @@ def main() -> int:
         "*.exe", "*.obj", "*.pdb", "*.lib")
     shutil.copytree(ROOT / "runtime", framework / "runtime", ignore=source_ignore)
     shutil.copytree(ROOT / "recompiler", framework / "recompiler", ignore=source_ignore)
+    # This policy source is a canonical codegen-hash input and a dependency of
+    # the runtime's hash target, even when a generated project uses no overlays.
+    (framework / "tools").mkdir()
+    shutil.copy2(ROOT / "tools" / "compile_overlays.py", framework / "tools")
     bios_profiles = {
         "OpenBIOS.toml": ROOT / "bios" / "OpenBIOS.toml",
         "SCPH1001.toml": ROOT / "bios" / "SCPH1001.toml",
@@ -128,9 +133,11 @@ def main() -> int:
     shutil.copy2(ROOT / "bios" / "OpenBIOS.LICENSE", framework / "bios")
     shutil.copy2(ROOT / ".gitignore", framework)
     shutil.copy2(ROOT / "LICENSE", framework)
+    shutil.copy2(ROOT / "PERMISSIONS.md", framework)
     shutil.copy2(ROOT / "THIRD_PARTY_ATTRIBUTION.md", framework)
     shutil.copy2(ROOT / "README.md", stage)
     shutil.copy2(ROOT / "LICENSE", stage)
+    shutil.copy2(ROOT / "PERMISSIONS.md", stage)
     shutil.copy2(ROOT / "THIRD_PARTY_ATTRIBUTION.md", stage)
 
     shutil.make_archive(str(archive.with_suffix("")), "zip", dist_dir, package)

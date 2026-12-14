@@ -53,7 +53,6 @@ void vk_renderer_restage_vram_after_savestate(void);
  * frames; unsupported modes fall back to FIFO (always available). */
 void vk_renderer_set_present_mode(int mode);
 void vk_renderer_set_display_aspect(int num, int den);
-void vk_renderer_notify_window_resize(void);
 
 #ifdef __cplusplus
 }

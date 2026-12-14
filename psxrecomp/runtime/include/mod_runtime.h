@@ -24,7 +24,8 @@ bool mod_runtime_commit(const std::filesystem::path& disc_path = {},
                         bool save_selection = true);
 /* Prepare a preboot launcher selection; the audited runtime retains a ticket. */
 bool mod_runtime_prepare_for_launcher(const std::filesystem::path& disc_path,
-                                      std::string* error = nullptr);
+                                      std::string* error = nullptr,
+                                      const ModPrepareProgress& progress = {});
 
 /* Audited preboot only: load and verify a plan using existing receipts.
  * A miss never invokes a media converter or computes a disc digest. */
@@ -71,9 +72,23 @@ bool mod_runtime_netplay_view_active();
 /* 1 while that plan holds a [[plugin]] netplay = "input" (a pad transform
  * applied to this player's own pad at netplay staging). */
 bool mod_runtime_netplay_input_active();
+/* Limit the existing lobby mod picker to a trusted title's loader feature. */
+void mod_runtime_set_netplay_lobby_view(bool active);
+/* Native loader offers must identify the actual selected disc, including
+ * before the first offline commit. Same-path replacements are remeasured. */
+std::string mod_runtime_plan_fingerprint_portable(const std::filesystem::path& disc_path,
+                                                 std::string* error = nullptr);
 /* "package/feature" keys of `plan` that qualify as own-view features. */
 std::vector<std::string> mod_runtime_netplay_view_features(const ModResolution& plan);
+/* 1 when the selected package's feature is host-only (ModFeature::host_only):
+ * it is the player's own in every netplay mode, so a lobby plan never
+ * publishes it and a host's plan never switches it. */
+bool mod_runtime_feature_host_only(const std::string& package_id,
+                                   const std::string& feature_id);
 const std::string& mod_runtime_fingerprint();
+/* Empty scope preserves existing slots. Isolated packages require a committed,
+ * verified content plan; resource preparation/preview alone establishes none. */
+bool mod_runtime_savestate_scope(std::string& scope, std::string* error = nullptr);
 /* Host diagnostics may copy the persisted offline selection from this root. */
 const std::filesystem::path& mod_runtime_root();
 const std::filesystem::path& mod_runtime_effective_disc_path();
@@ -104,15 +119,35 @@ void mod_runtime_on_dispatch(uint32_t target);
  * application. Reapply the already-validated main-EXE plan so the current
  * enabled mod selection remains authoritative after the restore. */
 void mod_runtime_on_savestate_loaded(void);
+/* Host-only heartbeat during long plugin disc reads; NULL clears it. */
+void mod_runtime_set_progress_hook(void (*hook)(void));
+/* Snapshot providers use the committed simulation plan, never pending UI
+ * selections or netplay local-view-only packages. Emulation-thread only. */
+int mod_runtime_snapshot_package_active(const char *package_id);
 /* Invokes activation callbacks for the committed plan. Call after the final
  * launcher commit and before renderer/window initialization. */
 void mod_runtime_activate_plugins(void);
+/* A trusted setter just forced driver vsync off (psx_mod_set_frame_interpolation,
+ * psx_mod_set_native_vblank_rate). From inside a plugin callback this records
+ * the plugin's feature, so the launcher's mod provider reports it as forcing
+ * vsync off for the rest of the process even when its manifest does not say
+ * vsync = "off" -- and names the undeclared feature once on stdout. */
+void mod_runtime_note_vsync_forced_off(void);
+/* NULL on success; a non-NULL arming failure requires refusing this launch. */
+const char* mod_runtime_activation_error(void);
 void mod_runtime_on_vblank(void);
+/* Host VBlank query for the active title's optional disc-request provider. */
+int mod_runtime_disc_request(int *ready);
+/* Host-side disc reads for plugins (psx_mod_read_disc_file and friends) follow
+ * the image the guest drive has mounted. `path` returns the mounted image's
+ * path, `index` its 1-based roster position. NULL restores the boot disc. */
+void mod_runtime_set_mounted_disc_resolver(const char* (*path)(void), int (*index)(void));
 /* Host-only callback continuation. Exception/render landings restore the live
  * outer callback; scheduler escapes restore an empty context after abandoning
  * all callbacks. Never serialize this into guest saves. */
 typedef struct ModFunctionEntryContext {
     uint32_t depth;
+    uint32_t replacement_depth;
     const void *plugin;
     struct CPUState *cpu;
     int finished;

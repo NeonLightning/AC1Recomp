@@ -88,6 +88,8 @@ static void add_bind(HostKeymapAction action, int keycode, int scancode, int mod
 }
 
 static void apply_defaults(void) {
+    if (want_default(HOST_KEYMAP_ANALOG_MODE))
+        add_bind(HOST_KEYMAP_ANALOG_MODE, (int)SDLK_F3, (int)SDL_SCANCODE_F3, 0);
     if (want_default(HOST_KEYMAP_FULLSCREEN)) {
         add_bind(HOST_KEYMAP_FULLSCREEN, (int)SDLK_RETURN, (int)SDL_SCANCODE_RETURN, KMOD_ALT);
         add_bind(HOST_KEYMAP_FULLSCREEN, (int)SDLK_f, (int)SDL_SCANCODE_F, KMOD_CTRL);
@@ -106,16 +108,26 @@ static void apply_defaults(void) {
 #endif
     if (want_default(HOST_KEYMAP_SAVE_STATE_MENU))
         add_bind(HOST_KEYMAP_SAVE_STATE_MENU, (int)SDLK_F7, (int)SDL_SCANCODE_F7, 0);
+    if (want_default(HOST_KEYMAP_QUICK_SAVE))
+        add_bind(HOST_KEYMAP_QUICK_SAVE, (int)SDLK_F5, (int)SDL_SCANCODE_F5, 0);
+    if (want_default(HOST_KEYMAP_QUICK_LOAD))
+        add_bind(HOST_KEYMAP_QUICK_LOAD, (int)SDLK_F5, (int)SDL_SCANCODE_F5, KMOD_SHIFT);
     if (want_default(HOST_KEYMAP_SCANLINES))
         add_bind(HOST_KEYMAP_SCANLINES, (int)SDLK_F6, (int)SDL_SCANCODE_F6, 0);
     if (want_default(HOST_KEYMAP_TURBO_TOGGLE))
         add_bind(HOST_KEYMAP_TURBO_TOGGLE, (int)SDLK_F9, (int)SDL_SCANCODE_F9, 0);
+    if (want_default(HOST_KEYMAP_MOUSE_CAPTURE))
+        add_bind(HOST_KEYMAP_MOUSE_CAPTURE, (int)SDLK_F10, (int)SDL_SCANCODE_F10, KMOD_CTRL);
+    if (want_default(HOST_KEYMAP_OPEN_LAUNCHER)) {
+        /* Primary matches recomp-ui's Hotkeys page; F10 is a convenience bind. */
+        add_bind(HOST_KEYMAP_OPEN_LAUNCHER, (int)SDLK_l, (int)SDL_SCANCODE_L, KMOD_CTRL);
+        add_bind(HOST_KEYMAP_OPEN_LAUNCHER, (int)SDLK_F10, (int)SDL_SCANCODE_F10, 0);
+    }
     if (want_default(HOST_KEYMAP_CAPTURE_MARK))
         add_bind(HOST_KEYMAP_CAPTURE_MARK, (int)SDLK_m, (int)SDL_SCANCODE_M, KMOD_CTRL);
-    if (want_default(HOST_KEYMAP_RESTART))
-        add_bind(HOST_KEYMAP_RESTART, (int)SDLK_r, (int)SDL_SCANCODE_R, KMOD_CTRL);
-    if (want_default(HOST_KEYMAP_MENU))
-        add_bind(HOST_KEYMAP_MENU, (int)SDLK_ESCAPE, (int)SDL_SCANCODE_ESCAPE, 0);
+    if (want_default(HOST_KEYMAP_SWAP_CONTROLLER_PORTS))
+        add_bind(HOST_KEYMAP_SWAP_CONTROLLER_PORTS, (int)SDLK_F6,
+                 (int)SDL_SCANCODE_F6, KMOD_CTRL);
 }
 
 /* Parse one "Ctrl+Alt+PageUp" token into key+mods. */
@@ -173,11 +185,16 @@ static HostKeymapAction action_for_key(const char *name) {
     if (ieq(name, "DisplayPerf")) return HOST_KEYMAP_DISPLAY_PERF;
     if (ieq(name, "Rewind")) return HOST_KEYMAP_REWIND;
     if (ieq(name, "SaveStateMenu")) return HOST_KEYMAP_SAVE_STATE_MENU;
+    if (ieq(name, "QuickSave")) return HOST_KEYMAP_QUICK_SAVE;
+    if (ieq(name, "QuickLoad")) return HOST_KEYMAP_QUICK_LOAD;
     if (ieq(name, "Scanlines")) return HOST_KEYMAP_SCANLINES;
     if (ieq(name, "TurboToggle")) return HOST_KEYMAP_TURBO_TOGGLE;
+    if (ieq(name, "AnalogMode")) return HOST_KEYMAP_ANALOG_MODE;
+    if (ieq(name, "OpenLauncher")) return HOST_KEYMAP_OPEN_LAUNCHER;
+    if (ieq(name, "MouseCapture")) return HOST_KEYMAP_MOUSE_CAPTURE;
     if (ieq(name, "CaptureMark")) return HOST_KEYMAP_CAPTURE_MARK;
-    if (ieq(name, "Reset")) return HOST_KEYMAP_RESTART;
-    if (ieq(name, "Menu")) return HOST_KEYMAP_MENU;
+    if (ieq(name, "SwapControllerPorts"))
+        return HOST_KEYMAP_SWAP_CONTROLLER_PORTS;
     return HOST_KEYMAP_ACTION_COUNT;
 }
 

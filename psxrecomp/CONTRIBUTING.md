@@ -161,6 +161,11 @@ cmake --build recompiler/build
 cd recompiler/build && ctest --output-on-failure
 ```
 
+On Windows, read [`docs/WINDOWS_TOOLCHAIN_TRAPS.md`](docs/WINDOWS_TOOLCHAIN_TRAPS.md)
+before the first build: the toolchain's `bin` folder must be first on `PATH` in
+every shell, or the test programs fail to load and the suite reports failures
+that are not in the code.
+
 38 tests, under five seconds, no BIOS dump or disc image required. See
 [`docs/TESTING.md`](docs/TESTING.md) for running individual tests, what the
 suite covers, and the three known-failing tests that are deliberately not
@@ -269,9 +274,12 @@ out when not needed. Avoid cleverness unless it's clearly justified.
 
 ## Licensing
 
-By contributing, you agree your contribution is licensed under the same license as
-the project. Do not submit code you don't have the right to contribute, and do not
-copy from incompatible licenses or proprietary sources.
+By contributing, you license your contribution under the project's
+[PolyForm Noncommercial License 1.0.0](LICENSE), grant the
+[additional permissions in `PERMISSIONS.md`](PERMISSIONS.md) for the rights you
+control in your contribution, and authorize Matthew Stanley to grant those same
+additional permissions for it. Do not submit code you don't have the right to
+contribute, and do not copy from incompatible licenses or proprietary sources.
 
 Runtime comments cite hardware facts to PSX-SPX, and emulators are used only as
 black-box references whose outputs we compare. See

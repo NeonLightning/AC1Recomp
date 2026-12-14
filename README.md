@@ -21,20 +21,29 @@ sudo apt-get install build-essential cmake ninja-build libsdl3-dev libfreetype-d
 
 ### Compiling
 
-The engine runtime and launcher UI are fully vendored in-tree. Configure and build with CMake and Ninja:
+Build and launch the optimized Linux version from the project root.
 
 ```bash
-# Configure release build with Vulkan support
-cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DPSX_ENABLE_VULKAN=ON
-
-# Compile all game executables
-cmake --build build-release --target psx-armored-core psx-project-phantasma psx-master-of-arena psx-launcher -j$(nproc)
+./build.sh linux
+./launch.sh
 ```
 
-The executables are `build-release/AC1`,
-`build-release/ArmoredCoreProjectPhantasma` and
-`build-release/ArmoredCoreMasterOfArena`. Run `./launch.sh` from the project
-root for the graphical launcher (game, disc and shared settings), or launch any executable directly.
+The launcher and all three games run from `build-linux/`. CMake and Ninja use
+`build/linux/`. Set `AC1RECOMP_BUILD_DIR` for a different runtime directory or
+`AC1RECOMP_WORK_DIR` for a different build tree. The default runtime keeps a
+locally trained AC1 executable while its recorded inputs match. A source change
+triggers normal staging of the newly compiled executable.
+
+For Windows, cross-compile with `./build.sh windows` and run `launch.bat`
+on Windows. The default Windows runtime is `build-windows/`.
+Running `./build.sh` with no argument builds both platforms.
+
+Game-derived C, extracted boot executables, and disc assets are intentionally
+not committed. On a fresh checkout the three executables are setup hosts: launch
+the combined launcher, choose a title and legal disc image, and use
+**Generate & rebuild**. The setup host writes the generated C under the local
+`games/*/generated/` directory and rebuilds the full game. Generated files stay
+ignored; only original runtime/UI code and project configuration are published.
 
 Armored Core uses the USA `SCUS-94182` disc.
 
@@ -47,33 +56,46 @@ disc images are not included in the repository.
 
 ### Creating an End-User Release Package
 
-Build and package the game as a standalone ZIP with:
+Use `scripts/build_release.sh` for the Linux runtime tarball or
+`scripts/build_windows.sh` for the Windows ZIP. Windows users can also run
+`scripts/build_windows.bat` from a MinGW environment with Bash.
+Both scripts force first-run setup hosts, even if you already generated game C.
+Windows uses `build/windows-setup` and Linux uses `build/appimage-setup`.
+The first argument optionally overrides the compiler work directory.
+Extract the whole archive into a writable directory, select your own disc
+and choose **Generate & rebuild**. Setup may download a compiler.
+Use `./build.sh` for private playable builds. Keep those folders off GitHub.
 
-```bash
-scripts/build_release.sh
-```
+GitHub Actions checks the tracked tree, build graph, setup hosts and archives.
+To publish from a previously private checkout with game data in its history,
+use `python3 scripts/setup_release.py export ../AC1Recomp-public` to make a
+new source directory without Git history. Review it before publishing. Release archives and their
+SHA-256 checksums go in `dist/`.
 
-The ZIP is written to `dist/` and contains the game executable and required
-runtime files, not CMake/Ninja metadata or compiler object files. To choose a
-build directory, artifact tag, or recompiler build directory:
+Run `scripts/build_clean.sh --dry-run` to preview removable work directories.
+The cleaner preserves the installed runtimes, trained builds, speed checkpoints,
+and finished releases.
 
-```bash
-scripts/build_release.sh build-release linux-x64 psxrecomp/recompiler/build
-```
+For the Linux first-run setup image run `scripts/build_appimage.sh`.
 
-To build a Linux x86_64 AppImage instead, run:
+The AppImage is written to `dist/armored-core-recomp-<version>-linux-x64-setup.AppImage`.
+It is a first-run setup build: the complete source/SDK is embedded, but generated
+game C and disc content are not. On first launch, select a legal disc and use
+**Generate & rebuild**; the rebuilt executables are retained for later launches.
 
-```bash
-scripts/build_appimage.sh
-```
+All writable state is structured below
+`${XDG_CONFIG_HOME:-~/.config}/ACRecomp/project-<version>-<build-id>/source`:
 
-The AppImage is written to `dist/armored-core-recomp-<version>-linux-x64.AppImage`.
-It downloads the pinned AppImage packaging tools on first use and caches them
-under `${XDG_CACHE_HOME:-~/.cache}/recomp-appimage-tools`. User settings, disc
-selection, memory cards, and saves live under `${XDG_DATA_HOME:-~/.local/share}/armored-core-recomp`;
-existing writable data is carried forward when the packaged runtime changes.
-The bundled OpenBIOS image and license are included; a retail PS1 BIOS dump is
-not included and must be supplied by the user if selected.
+- `games/<title>/generated/` — locally generated recompilation C
+- `games/<title>/disc/` — selected/copied disc inputs
+- `games/<title>/settings.toml` — per-title launcher settings
+- `settings.toml`, `config.ini`, `keybinds.ini`, `input.ini` — active runtime settings
+- `saves/`, `cache/`, and `build-release/` — saves, overlays, and rebuilt binaries
+
+Old AppImage sidecar/settings data outside this tree is intentionally ignored.
+The AppImage downloads the pinned packaging tools during creation and caches
+them under `${XDG_CACHE_HOME:-~/.cache}/recomp-appimage-tools`. The bundled
+OpenBIOS image and license are included; a retail PS1 BIOS dump is not included.
 
 ---
 

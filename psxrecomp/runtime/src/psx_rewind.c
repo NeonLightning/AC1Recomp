@@ -3,12 +3,15 @@
 #include "psx_rewind.h"
 
 #include "boot_state.h"
+#include "capture_ring.h"
 #include "cdrom.h"
 #include "gpu.h"
+#include "gpu_hd_textures.h"
 #include "host_keymap.h"
 #include "host_osd.h"
 #include "interrupts.h"
 #include "mdec.h"
+#include "mod_snapshot.h"
 #include "psx_cycles.h"
 #include "psx_netplay.h"
 #include "psx_netplay_rb.h"
@@ -23,8 +26,6 @@
 #include "retcomm_rbengine/snap_ring.h"
 #endif
 
-extern int psx_presentation_fast_forward(void);
-
 #define RW_THUMB_W     128
 #define RW_THUMB_H      96
 #define RW_MAX_DEPTH   200
@@ -36,6 +37,9 @@ extern int psx_presentation_fast_forward(void);
 #define RW_PANEL_W     640
 #define RW_PANEL_H     176
 #define RW_SLIDE_MS    180u
+/* Upload provenance only, never replacement pixels or high-resolution FBOs.
+ * Under exceptional pack fragmentation, retire the oldest complete points. */
+#define RW_HD_BUDGET   (32u * 1024u * 1024u)
 
 #if defined(PSX_HAS_RBENGINE_SNAP)
 /* Public-domain 8x8 ASCII 32..90 (subset of font8x8_basic). */
@@ -115,6 +119,7 @@ int psx_rewind_title_blocked(void)
 
 void psx_rewind_set_title_blocked(int blocked) { s_title_blocked = blocked ? 1 : 0; }
 uint32_t psx_rewind_snap_count(void) { return 0; }
+uint32_t psx_rewind_hd_residency_bytes(void) { return 0; }
 void psx_rewind_set_depth(uint32_t depth) { (void)depth; }
 void psx_rewind_set_interval(uint32_t interval) { (void)interval; }
 void psx_rewind_set_enabled(int enabled) { (void)enabled; }
@@ -124,6 +129,7 @@ void psx_rewind_configure(uint32_t bios_checksum, uint32_t entry_pc)
     (void)entry_pc;
 }
 void psx_rewind_shutdown(void) {}
+uint32_t psx_rewind_discard_history(void) { return 0; }
 int  psx_rewind_enabled(void) { return 0; }
 int  psx_rewind_is_open(void) { return 0; }
 int  psx_rewind_needs_present(void) { return 0; }
@@ -158,6 +164,8 @@ float psx_rewind_slide(void) { return 0.f; }
 typedef struct RwThumb {
     uint32_t tick;
     uint32_t px[RW_THUMB_W * RW_THUMB_H];
+    uint8_t *hd_residency;
+    size_t hd_size;
 } RwThumb;
 
 static int s_enabled = -1;
@@ -178,6 +186,8 @@ static RbeSnapRing *s_ring;
 static RwThumb *s_thumbs;
 static uint32_t *s_ticks;
 static uint32_t s_count;
+static size_t s_hd_bytes;
+uint32_t psx_rewind_hd_residency_bytes(void) { return (uint32_t)s_hd_bytes; }
 static int s_sel;
 
 static int s_open;
@@ -304,14 +314,18 @@ static int rewind_wanted(void)
     return s_enabled;
 }
 
-/* Same heuristic as netplay rb_fmv_media_active — denser snaps while media runs. */
+/* Denser snaps while a movie plays: a 24-bit display or recent MDEC output.
+ * An XA stream alone is not a movie. Many titles stream their in-game music
+ * as XA (R4's race soundtrack), and densifying there captures four times as
+ * often during gameplay. That shrinks the rewind window to a quarter of the
+ * user's pick, and every capture reads all of VRAM, which under the render
+ * thread waits for the queued high-resolution frames to finish on the GPU.
+ * Netplay rollback keeps its own heuristic (rb_fmv_media_active). */
 static int rewind_fmv_media_active(void)
 {
     if (gpu_display_is_depth24())
         return 1;
     if (mdec_recently_active(RW_FMV_MDEC_HYSTERESIS))
-        return 1;
-    if (cdrom_xa_stream_active())
         return 1;
     return 0;
 }
@@ -375,9 +389,36 @@ static void capture_thumb(uint32_t *dst)
     }
 }
 
+static void release_hd(RwThumb *thumb)
+{
+    s_hd_bytes -= thumb->hd_size;
+    free(thumb->hd_residency);
+    thumb->hd_residency = NULL;
+    thumb->hd_size = 0;
+}
+
+static void list_clear(void)
+{
+    uint32_t i;
+    for (i = 0; i < s_count; ++i) release_hd(&s_thumbs[i]);
+    s_count = 0;
+}
+
+static void list_drop_oldest(void)
+{
+    if (!s_count) return;
+    (void)rbe_snap_ring_drop_tick(s_ring, s_ticks[0]);
+    release_hd(&s_thumbs[0]);
+    memmove(s_ticks, s_ticks + 1, (s_count - 1u) * sizeof(s_ticks[0]));
+    memmove(s_thumbs, s_thumbs + 1, (s_count - 1u) * sizeof(s_thumbs[0]));
+    s_count--;
+    memset(&s_thumbs[s_count], 0, sizeof(s_thumbs[0]));
+    if (s_sel > 0) s_sel--;
+}
+
 static void list_drop_after(uint32_t tick)
 {
-    uint32_t i, n = 0;
+    uint32_t i, n = 0, old_count = s_count;
     for (i = 0; i < s_count; i++) {
         if (s_ticks[i] <= tick) {
             if (n != i) {
@@ -385,36 +426,42 @@ static void list_drop_after(uint32_t tick)
                 s_thumbs[n] = s_thumbs[i];
             }
             n++;
-        }
+        } else release_hd(&s_thumbs[i]);
     }
+    memset(s_thumbs + n, 0, (old_count - n) * sizeof(s_thumbs[0]));
     s_count = n;
     if (s_sel >= (int)s_count)
         s_sel = s_count ? (int)s_count - 1 : 0;
     s_panel_dirty = 1;
 }
 
-static void list_push(uint32_t tick, const uint32_t *thumb)
+static void list_push(uint32_t tick, const uint32_t *thumb, uint8_t *hd, size_t hd_size)
 {
     uint32_t i;
     for (i = 0; i < s_count; i++) {
         if (s_ticks[i] == tick) {
+            release_hd(&s_thumbs[i]);
             memcpy(s_thumbs[i].px, thumb, sizeof(s_thumbs[i].px));
             s_thumbs[i].tick = tick;
+            s_thumbs[i].hd_residency = hd;
+            s_thumbs[i].hd_size = hd_size;
+            s_hd_bytes += hd_size;
+            while (s_hd_bytes > RW_HD_BUDGET) list_drop_oldest();
             s_panel_dirty = 1;
             return;
         }
     }
     if (s_count >= s_depth) {
-        memmove(s_ticks, s_ticks + 1, (s_count - 1u) * sizeof(s_ticks[0]));
-        memmove(s_thumbs, s_thumbs + 1, (s_count - 1u) * sizeof(s_thumbs[0]));
-        s_count--;
-        if (s_sel > 0)
-            s_sel--;
+        list_drop_oldest();
     }
     s_ticks[s_count] = tick;
     s_thumbs[s_count].tick = tick;
     memcpy(s_thumbs[s_count].px, thumb, sizeof(s_thumbs[0].px));
+    s_thumbs[s_count].hd_residency = hd;
+    s_thumbs[s_count].hd_size = hd_size;
+    s_hd_bytes += hd_size;
     s_count++;
+    while (s_hd_bytes > RW_HD_BUDGET) list_drop_oldest();
     s_sel = (int)s_count - 1;
     s_panel_dirty = 1;
 }
@@ -449,6 +496,7 @@ void psx_rewind_configure(uint32_t bios_checksum, uint32_t entry_pc)
 
 void psx_rewind_shutdown(void)
 {
+    list_clear();
     if (s_ring)
         rbe_snap_ring_destroy(s_ring);
     free(s_thumbs);
@@ -463,6 +511,19 @@ void psx_rewind_shutdown(void)
     s_anim_dir = 0;
     s_load_pending = 0;
     s_capture_due = 0;
+}
+
+uint32_t psx_rewind_discard_history(void)
+{
+    uint32_t dropped = s_count;
+    if (!s_configured || !s_ring) return 0;
+    rbe_snap_ring_clear(s_ring);
+    list_clear();
+    s_sel = 0;
+    s_load_pending = 0;
+    s_last_capture_frame = 0xffffffffu;
+    s_panel_dirty = 1;
+    return dropped;
 }
 
 int psx_rewind_enabled(void)
@@ -488,9 +549,6 @@ int psx_rewind_needs_present(void)
 void psx_rewind_note_frame(void)
 {
     uint32_t iv;
-    /* Full-state captures every few frames are too costly while sped up. */
-    if (psx_presentation_fast_forward())
-        return;
     if (!psx_rewind_enabled() || s_open || psx_netplay_active() ||
         s_title_blocked)
         return;
@@ -503,9 +561,13 @@ void psx_rewind_note_frame(void)
 
 static int do_capture(CPUState *cpu, uint32_t resume_pc)
 {
+#if !PSX_NATIVE_CAPTURE_JOBS
     uint8_t *blob = NULL;
     size_t len = 0;
+#endif
     uint32_t thumb[RW_THUMB_W * RW_THUMB_H];
+    uint8_t *hd = NULL;
+    size_t hd_size = 0;
     CPUState snap;
     uint32_t tick = s_frame;
     uint32_t pc;
@@ -517,6 +579,10 @@ static int do_capture(CPUState *cpu, uint32_t resume_pc)
         return 0;
     snap = *cpu;
     snap.pc = pc;
+#if PSX_NATIVE_CAPTURE_JOBS
+    if (!psx_capture_ring_save(s_ring, tick, &snap, s_bios, s_entry))
+        return 0;
+#else
     if (!boot_state_save_buffer_raw(&snap, s_bios, s_entry, &blob, &len) ||
         !blob || !len)
         return 0;
@@ -524,8 +590,10 @@ static int do_capture(CPUState *cpu, uint32_t resume_pc)
         free(blob);
         return 0;
     }
+#endif
     capture_thumb(thumb);
-    list_push(tick, thumb);
+    (void)gpu_hd_textures_residency_save(&hd, &hd_size);
+    list_push(tick, thumb, hd, hd_size);
     s_last_capture_frame = s_frame;
     s_capture_due = 0;
     return 1;
@@ -535,6 +603,11 @@ static int do_load(CPUState *cpu, uint32_t tick)
 {
     size_t size = 0;
     const uint8_t *data;
+    uint8_t *rollback = NULL;
+    size_t rollback_size = 0;
+    uint8_t *rollback_hd = NULL;
+    size_t rollback_hd_size = 0;
+    int loaded;
 
     if (!cpu || !s_ring)
         return 0;
@@ -545,10 +618,25 @@ static int do_load(CPUState *cpu, uint32_t tick)
     data = rbe_snap_ring_peek(s_ring, tick, &size);
     if (!data || !size)
         return 0;
-    if (!boot_state_load_buffer(data, size, s_bios, s_entry, cpu))
+    /* Dispatchability depends on the restored RAM. Hold the live machine
+     * first so a rejected resume PC cannot leave a half-applied rewind, and
+     * keep diagnostic observers silent until the state is accepted. */
+    if (!boot_state_save_buffer_raw(cpu, s_bios, s_entry, &rollback, &rollback_size) ||
+        !rollback || !rollback_size) {
+        free(rollback);
         return 0;
-    if (!resume_pc_ok(cpu->pc))
-        return 0;
+    }
+    (void)gpu_hd_textures_residency_save(&rollback_hd, &rollback_hd_size);
+    loaded = boot_state_load_buffer_checked(data, size, s_bios, s_entry, cpu,
+                                            resume_pc_ok);
+    if (!loaded) {
+        (void)boot_state_load_buffer_quiet(rollback, rollback_size, s_bios, s_entry, cpu);
+        if (rollback_hd)
+            (void)gpu_hd_textures_residency_load(rollback_hd, rollback_hd_size);
+    }
+    free(rollback_hd);
+    free(rollback);
+    if (!loaded) return 0;
     rbe_snap_ring_drop_after(s_ring, tick);
     list_drop_after(tick);
     s_frame = tick;
@@ -557,6 +645,15 @@ static int do_load(CPUState *cpu, uint32_t tick)
     interrupts_resync_after_restore();
     cdrom_accelerate_after_savestate();
     psx_frontend_on_savestate_loaded();
+    /* The frontend's VRAM restage clears draw tracking. Restore only after
+     * it finishes; the existing API validates both pack and restored VRAM. */
+    for (uint32_t i = 0; i < s_count; ++i) {
+        if (s_ticks[i] == tick && s_thumbs[i].hd_residency) {
+            (void)gpu_hd_textures_residency_load(s_thumbs[i].hd_residency,
+                                               s_thumbs[i].hd_size);
+            break;
+        }
+    }
     host_osd_push("Rewind loaded", 1200);
     psx_scheduler_resume_at(cpu->pc);
     return 1; /* not reached on success */
@@ -566,7 +663,15 @@ void psx_rewind_poll(CPUState *cpu, uint32_t resume_pc)
 {
     if (!psx_rewind_enabled())
         return;
+    /* Keep capture/load requests staged until projected title callbacks have
+     * unwound; a guest PC cannot recreate their host C stacks. */
+    if (!psx_mod_snapshot_ready()) return;
     if (s_load_pending) {
+        /* Restoring a PC cannot resume a live host callback/adapter stack.
+         * Capture already uses this gate; loads must wait for it too, before
+         * consuming the selected tick or changing the rewind history. */
+        const uint32_t pc = rewind_resolve_resume_pc(cpu, resume_pc);
+        if (!psx_irq_resume_context_snapshot_safe_at(pc)) return;
         uint32_t tick = s_load_tick;
         s_load_pending = 0;
         s_open = 0;

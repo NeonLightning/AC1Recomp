@@ -50,9 +50,9 @@ assert "settings.toml [video] turbo_loads = true is " in MAIN
 assert 'f << "turbo_loads       = "' not in CONFIG_CPP
 
 # The in-game Settings apply path reads a launcher snapshot taken BEFORE mod
-# activation. Turbo loading remains mod-owned; Skip FMVs is a launcher setting.
+# activation, so it must not write either mod-owned global.
 assert "if (turbo_loads_offered)  g_turbo_loads_enabled = ls.turbo_loads ? 1 : 0;" in MAIN
-assert "g_auto_skip_fmv = ls.auto_skip_fmv ? 1 : 0;" in MAIN
+assert "if (skip_fmv_offered)     g_auto_skip_fmv = ls.auto_skip_fmv ? 1 : 0;" in MAIN
 
 # These run inside main.cpp's start_mod_session(), which every session start
 # (first boot and lobby rematch) calls, hence the lambda-body indentation.
@@ -75,7 +75,9 @@ assert (
     < MAIN.index(apply)
 )
 
-assert "release_run = g_turbo_load_release_frames;" in MAIN
+# The Fast Loading gate holds for the configured release frames.
+assert "turbo_loads_gate_step(&s_turbo_gate, data_read, load_hold," in MAIN
+assert "g_turbo_load_release_frames);" in MAIN
 assert ("g_frame_period_ms / (double)g_turbo_load_wall_multiplier" in MAIN or "present_effective_frame_period_ms() / (double)g_turbo_load_wall_multiplier" in MAIN)
 assert "if (!manual_turbo_active && !turbo_load_paced && present_should_wall_pace())" in MAIN
 assert "if (g_mod_disc_speed_divisor >= 0)" in MAIN

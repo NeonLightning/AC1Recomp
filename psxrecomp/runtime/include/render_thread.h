@@ -85,6 +85,8 @@ int  rt_on_render_thread(void);
  * rt_* call. op 0 is reserved. */
 void *rt_cmd_begin(uint16_t op, uint16_t flags, uint32_t payload_bytes);
 void  rt_cmd_commit(void);
+/* Wake the consumer for committed work without draining or adding a frame. */
+void rt_kick(void);
 
 /* Close a guest frame: enqueue a frame marker, then block while more than
  * max_frames closed frames are unconsumed. */
@@ -93,6 +95,8 @@ void rt_frame_end(void);
 /* Render-thread query while executing: how many complete frames are queued
  * after the frame whose record is being executed (0 = it is the newest). */
 int  rt_frames_ahead(void);
+/* Render owner: committed native records have priority over optional work. */
+int  rt_has_pending_records(void);
 /* Render-thread query: the consumer's running idle total (waiting for
  * records, or parked while the emulation thread holds the context). */
 uint64_t rt_render_idle_ns(void);

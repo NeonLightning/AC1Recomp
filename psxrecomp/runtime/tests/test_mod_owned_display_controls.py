@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guard the fixed AC1 display settings and per-session mod overrides."""
+"""Guard PSX display enhancements as trusted-mod-only features."""
 
 import re
 from pathlib import Path
@@ -11,23 +11,27 @@ HEADER = (ROOT / "runtime" / "include" / "mod_plugins.h").read_text(
     encoding="utf-8"
 )
 
-restart = MAIN[MAIN.index("static void psx_restart_game(void) {"):]
-restart = restart[:restart.index("\n}")]
-assert 'args.push_back("--no-launcher");' in restart
-assert 'g_saved_argv[i] != "--launcher"' in restart
-
-assert "gi->has_skip_fmv = 1;" in MAIN
-assert "gi->has_frame_interp = 1;" in MAIN
-assert "settings.has_auto_skip_fmv = true;" in MAIN
-assert "seed.has_frame_interpolation = true;" in MAIN
-assert "video_offer_frame_interpolation" not in MAIN
-assert "video_offer_skip_fmv" not in MAIN
-
-for title_gated_capability in (
-    "gi->widescreen_supported = ws_offered_b ? 1 : 0;",
-    "gi->aspect_mask = ws_offered_b ? (2 | (ws_ultrawide_offered_b ? 4 : 0)) : 0;",
+for declaration in (
+    "constexpr bool ws_offered = false;",
+    "constexpr bool ws_ultrawide_offered = false;",
+    "constexpr bool frame_interpolation_offered = false;",
+    "constexpr bool skip_fmv_offered = false;",
 ):
-    assert title_gated_capability in MAIN
+    assert declaration in MAIN, f"PSX launcher capability must default off: {declaration}"
+
+for legacy_route in (
+    "ws_offered = gc.ws_offered;",
+    "ws_ultrawide_offered = gc.ws_ultrawide_offered;",
+    "frame_interpolation_offered =\n                gc.runtime.video_offer_frame_interpolation;",
+    "skip_fmv_offered = gc.runtime.video_offer_skip_fmv;",
+):
+    assert legacy_route not in MAIN, f"legacy offer flag still controls UI: {legacy_route}"
+
+for hidden_capability in (
+    "gi->widescreen_supported = 0;",
+    "gi->aspect_mask = 0;",
+):
+    assert hidden_capability in MAIN
 
 for trusted_api in (
     "psx_mod_set_fixed_display_aspect",
@@ -37,7 +41,7 @@ for trusted_api in (
 ):
     assert trusted_api in HEADER, f"missing trusted mod API: {trusted_api}"
 
-assert "if (us.has_auto_skip_fmv)  g_auto_skip_fmv" in MAIN
+assert MAIN.index("g_auto_skip_fmv = 0;") < MAIN.index("mod_runtime_activate_plugins();")
 
 # Session hygiene: mod-owned presentation state must not outlive the session
 # that set it. The one in-process second session is the lobby rematch after a
@@ -70,8 +74,10 @@ assert re.findall(r"^static PSXModSessionBaseline g_mod_owned_baseline;$",
 assert MAIN.index("static PSXModSessionBaseline g_mod_owned_baseline;") < helper_start
 assert MAIN.count("PSXModSessionBaseline") == 1, \
     "no other session baseline may exist (every call would be a first call)"
-assert MAIN.count("g_mod_owned_baseline") == 2, \
-    "only reset_mod_owned_presentation() may use the session baseline"
+assert MAIN.count("g_mod_owned_baseline") == 5, \
+    "only reset, the VSync preference reader and launcher VSync Apply may use the baseline"
+assert MAIN.count("g_mod_owned_baseline.values.video_vsync = g_video_vsync;") == 1
+assert "ls.vsync = psx_vsync_to_launcher(launcher_vsync_preference());" in MAIN
 
 # The call: the persistent baseline, and the native-pacing flag as it stands
 # (a plugin's psx_mod_set_native_vblank_rate owns the frame periods only then).
@@ -96,8 +102,7 @@ COPIES = (
     ("frame_period_ms", "g_frame_period_ms"),
 )
 before = c_statements(helper[len(HELPER_SIG):call_at])
-expected = ["psx_mod_internal_resolution_reset();", "psx_local_mouse_clear();",
-            "PSXModSessionScalars live;"] + [
+expected = ["psx_local_mouse_clear();", "PSXModSessionScalars live;"] + [
     f"live.{f} = {g};" for f, g in COPIES
 ]
 assert sorted(before) == sorted(expected), \
@@ -228,4 +233,4 @@ assert MAIN.rfind("case 1:  g_video_aspect_num = 16; g_video_aspect_den = 9; bre
                   0, rematch_start) > MAIN.index("soft_return_lobby:"), \
     "the launcher's aspect must be applied before the rematch re-clamp"
 
-print("PSX display controls guard passed")
+print("mod-owned PSX display controls guard passed")

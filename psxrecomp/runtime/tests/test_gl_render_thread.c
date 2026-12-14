@@ -30,6 +30,8 @@
  * surface), and with the thread on its record/acquire counters.
  * Original source-owned scene; no retail payload. */
 #include "gpu_gl_renderer.c"
+#include "gl_postfx_projection_fixture.h"
+#include "gl_fmv_fixture.h"
 #include "gpu_hd_texture_stubs.inc"
 #include "mod_texture_banks.c"
 #include "gl_batch_policy_lle.c"
@@ -49,6 +51,8 @@ void gpu_hd_textures_begin_copy(int sx,int sy,int dx,int dy,int w,int h){
     (void)sx;(void)sy;(void)dx;(void)dy;(void)w;(void)h;}
 void gpu_hd_textures_end_copy(void){}
 uint32_t psx_mod_gpu_dma_memory_alloc(uint32_t n,uint32_t a){(void)n;(void)a;return 0;}
+/* mod_texture_banks.c refuses inside a netplay host-output hook (mod_runtime.cpp); none here. */
+int psx_mod_host_output_scope(void){return 0;}
 uint32_t psx_mod_read_word(uint32_t a){(void)a;return 0;}
 int g_psx_vram_dirty_tracking=0;
 uint64_t s_frame_count=0;
@@ -83,6 +87,11 @@ void host_osd_present_done(void){}
 int psx_rewind_overlay_image(const uint32_t **p,int *w,int *h){*p=NULL;*w=*h=0;return 0;}
 float psx_rewind_slide(void){return 0.0f;}
 int psx_savestate_menu_overlay_image(const uint32_t **p,int *w,int *h){*p=NULL;*w=*h=0;return 0;}
+int psx_host_menu_overlay_image(const uint32_t **p,int *w,int *h){*p=NULL;*w=*h=0;return 0;}
+void psx_video_telemetry_compose(int r,int s,int sw,int sh,int dw,int dh,int vw,int vh){
+    (void)r;(void)s;(void)sw;(void)sh;(void)dw;(void)dh;(void)vw;(void)vh;
+}
+void psx_video_telemetry_present(int result){(void)result;}
 int present_shot_take(char *out,int n){(void)out;(void)n;return 0;}
 void present_shot_done(int ok){(void)ok;}
 void psx_host_sleep_ms(uint32_t ms){(void)ms;}
@@ -95,6 +104,11 @@ int psx_present_vsync_owns_cadence(void){
     return 0;
 }
 void latency_ring_mark(LatencyStage s){(void)s;}
+static _Thread_local uint64_t test_latency_frame = UINT64_MAX;
+uint64_t latency_ring_current_frame(void) { return test_latency_frame; }
+void latency_ring_replay_frame(uint64_t frame) { test_latency_frame = frame; }
+uint64_t psx_get_cycle_count(void) { return psx_cycle_count; }
+int gpu_ws_display_width(void) { return 320; }
 void gpu_timeline_note(uint8_t k,uint32_t a,uint32_t b){(void)k;(void)a;(void)b;}
 
 static uint16_t vram[1024*512];
@@ -102,6 +116,28 @@ static int checks, failures;
 static void check(int ok, const char *label) {
     checks++;
     if (!ok) { fprintf(stderr, "FAIL %s\n", label); failures++; }
+}
+/* Force the real allocation-failure branch without exhausting VRAM. The
+ * fixture includes the backend, so no production fault-injection API is needed. */
+static void (APIENTRY *saved_renderbuffer_storage)(GLenum, GLenum, GLsizei, GLsizei);
+static void APIENTRY refuse_renderbuffer_storage(GLenum target, GLenum format,
+                                                  GLsizei w, GLsizei h) {
+    (void)format;
+    saved_renderbuffer_storage(target, 0 /* invalid format */, w, h);
+}
+static void test_live_resolution(int original_scale) {
+    check(gl_renderer_set_internal_scale_live(2) == 2, "live scale A applied");
+    check(gl_renderer_set_internal_scale_live(1) == 1, "live A to B applied");
+    gl_renderer_render_thread_sync("fixture_allocation_refusal");
+    saved_renderbuffer_storage = p_glRenderbufferStorage;
+    p_glRenderbufferStorage = refuse_renderbuffer_storage;
+    check(gl_renderer_set_internal_scale_live(2) == 0, "live B to A allocation refused");
+    p_glRenderbufferStorage = saved_renderbuffer_storage;
+    check(s_hr_scale == 1 && s_req_scale == 1 && s_alloc_scale == 1,
+          "refusal preserves applied scale and ceiling");
+    check(!s_dyn_pending, "refused live request cannot apply later");
+    check(gl_renderer_set_internal_scale_live(original_scale) == original_scale,
+          "live resolution recovers after refusal");
 }
 static uint64_t fnv(const void *pp, size_t n, uint64_t h) {
     const uint8_t *p = (const uint8_t *)pp;
@@ -163,6 +199,12 @@ static void frame(int f, int buf_x) {
     mask_bits(0, 0);
     /* Many primitives with tags that change per primitive. */
     for (int i = 0; i < 600; i++) {
+        /* GP0 display lists can repeat the same clip/offset before drawing.
+         * These must preserve pixels without ending the current GL batch. */
+        if (i % 7 == 0) {
+            gr_set_draw_area(buf_x, 0, buf_x + FRAME_W - 1, FRAME_H - 1);
+            gr_set_draw_offset(buf_x, 0);
+        }
         g_prim_id = f * 1000 + i;
         if (i == 300) g_bg_full = (f & 1);          /* stream latch flips mid-frame */
         int x = buf_x + (int)(rnd() % 420) - 50, y = (int)(rnd() % 240);
@@ -276,6 +318,9 @@ int main(int argc, char **argv) {
         check(gl_renderer_render_thread_start(2) == 1, "render thread started");
         check(gl_renderer_render_thread_active(), "render thread active");
     }
+    test_live_resolution(scale);
+    GlDynresStats live_baseline;
+    gl_renderer_dynres_stats(&live_baseline);
     if (dynres) {
         check(gl_renderer_dynamic_resolution_ceiling() == scale, "dynres ceiling");
         if (threaded) gl_renderer_render_thread_measure(1);
@@ -302,8 +347,9 @@ int main(int argc, char **argv) {
         gl_renderer_render_thread_sync("test");
         GlDynresStats ds;
         gl_renderer_dynres_stats(&ds);
-        printf("dyn_steps=%llu asked=%d\n", (unsigned long long)ds.steps, nsteps);
-        check(ds.steps == (uint64_t)nsteps && ds.level == scale, "every step applied");
+        const uint64_t scripted_steps = ds.steps - live_baseline.steps;
+        printf("dyn_steps=%llu asked=%d\n", (unsigned long long)scripted_steps, nsteps);
+        check(scripted_steps == (uint64_t)nsteps && ds.level == scale, "every step applied");
         if (threaded) {
             GlRthCosts co;
             gl_renderer_render_thread_costs(&co);
@@ -348,7 +394,51 @@ int main(int argc, char **argv) {
         check(st.acquires >= 2 && st.acquires <= (uint64_t)frames + 4, "acquires bounded");
         check(st.bytes > ((uint64_t)32 << 20), "ring wrapped (more than its size recorded)");
     }
+    /* F7 grabs the context mid-frame. The menu must clear only the window,
+     * even if the guest draw framebuffer is still bound. */
+    gl_renderer_render_thread_sync("pause overlay");
+    hold_capture_drawable();
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_hr_fbo);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(1.f, 0.f, 0.f, 1.f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    check(gl_renderer_present_hold_last(), "pause background presented");
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_hr_fbo);
+    uint8_t pixel[4] = {0};
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    check(pixel[0] == 255, "pause overlay preserves the guest render target");
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+    gl_renderer_invalidate_present();
+    check(!gl_renderer_present_hold_last(), "menu close discards the frozen frame");
+
+    /* Native HD raster readback must preserve exact command order and the
+     * guest mirror without moving the GL context to the producer. Exercise
+     * full snapshots and transfers wrapping both VRAM axes. */
+    gl_renderer_set_hd_texture_mode(1);
+    gl_renderer_render_thread_frame_boundary();
+    gr_fill_rect(0, 0, 1024, 512, 31);
+    RtStats read_before, read_after;
+    rt_get_stats(&read_before);
+    gr_vram_transfer_out(0, 0, 1024, 512, native);
+    rt_get_stats(&read_after);
+    check(native[0] == 31 && native[1024 * 512 - 1] == 31,
+          "HD snapshot observes queued native fill");
+    check(memcmp(native, vram, sizeof native) == 0, "HD snapshot publishes guest mirror");
+    if (threaded) check(!rt_held() && read_after.acquires == read_before.acquires,
+                        "HD snapshot retains render context ownership");
+    gr_fill_rect(0, 0, 1024, 512, 0x03e0);
+    uint16_t wrapped[16];
+    gr_vram_transfer_out(1022, 510, 4, 4, wrapped);
+    int wrap_ok = 1;
+    for (int i = 0; i < 16; ++i) if (wrapped[i] != 0x03e0) wrap_ok = 0;
+    check(wrap_ok, "HD wrapped transfer observes following fill");
+    check(native[0] == 31, "later draws do not mutate returned snapshot");
+    gl_renderer_render_thread_sync("fixture_final_check");
     check(glGetError() == GL_NO_ERROR, "GL error");
+    uint64_t batch_diag[9];
+    gl_renderer_batch_diag(batch_diag);
+    printf("gl_batches=%llu\n", (unsigned long long)batch_diag[0]);
     printf("rb=%016llx\n", (unsigned long long)rb_digest);
     printf("digest=%016llx\n", (unsigned long long)digest);
     printf("hires=%016llx\n", (unsigned long long)hires);

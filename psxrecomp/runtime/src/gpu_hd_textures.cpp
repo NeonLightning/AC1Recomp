@@ -1,3 +1,4 @@
+#include "psx_path_utf8.h"
 #include "gpu_hd_textures.h"
 #include "gpu_gl_renderer.h"
 #include "hd_texture_pack.h"
@@ -7,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <vector>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -25,6 +27,11 @@ constexpr size_t kCompositionBudget = 64u * 1024u * 1024u;
 constexpr size_t kCompositionCount = 256;
 constexpr uint32_t kCompositionDimension = 8192;
 constexpr size_t kMaxParts = 64;
+/* Elective full preload of an installed pack: at most this much decoded RGBA
+ * pinned across both formats, decoded by at most this many threads. Anything
+ * beyond decodes on demand under the normal budget. */
+constexpr size_t kPreloadMaxBytes = size_t{512} * 1024u * 1024u;
+constexpr unsigned kPreloadThreads = 4;
 struct Composition {
     std::vector<uint64_t> signature;
     std::vector<uint8_t> rgba;
@@ -74,7 +81,7 @@ bool is_beetle_root(const std::filesystem::path& root) {
     std::error_code error;
     if (std::filesystem::exists(root / "Hashes.ini", error)) return true;
     if (std::filesystem::exists(root.parent_path() / "Hashes.ini", error)) return true;
-    const auto name = root.filename().u8string();
+    const auto name = psx_path::utf8(root.filename());
     const std::string suffix = "-texture-replacements";
     return name.size() >= suffix.size() &&
            name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
@@ -284,11 +291,37 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
         }
         if (!next->beetle) {
             auto directory = std::filesystem::u8path(root);
-            if (directory.filename().u8string() == "replacements") directory = directory.parent_path();
+            if (psx_path::utf8(directory.filename()) == "replacements") directory = directory.parent_path();
             std::filesystem::create_directories(directory / "replacements");
             std::filesystem::create_directories(directory / "dumps");
         }
         if (!duck_texture_pack_create(root, &next->duck, error, capacity)) return 0;
+        if (next->replacements) {
+            /* Replacements decoded and resident before the game draws, within
+             * kPreloadMaxBytes; the rest stays on the budgeted async path. */
+            const auto t0 = std::chrono::steady_clock::now();
+            HdTexturePreloadResult dr{}, br{};
+            const int dstatus = duck_texture_pack_preload(next->duck, kPreloadMaxBytes,
+                                                          kPreloadThreads, &dr);
+            int bstatus = 1;
+            if (next->beetle) {
+                const size_t left = dr.bytes < kPreloadMaxBytes ? kPreloadMaxBytes - dr.bytes : 0;
+                bstatus = hd_texture_pack_preload(next->beetle, left, kPreloadThreads, &br);
+            }
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            const int requested = dr.requested + br.requested;
+            if (requested > 0 || dstatus < 0 || bstatus < 0)
+                std::fprintf(stdout, "psxrecomp: texture pack: preloaded %d/%d images (%.1f MiB) in %lld ms"
+                             "%s; %d over the %u MiB preload cap, %d failed (%d worker errors);"
+                             " the rest decode on demand\n",
+                             dr.loaded + br.loaded, requested, (dr.bytes + br.bytes) / 1048576.0,
+                             static_cast<long long>(ms),
+                             (dstatus < 0 || bstatus < 0) ? " (preload error)" :
+                             (dstatus == 1 && bstatus == 1) ? " (complete)" : " (partial)",
+                             dr.over_budget + br.over_budget, static_cast<unsigned>(kPreloadMaxBytes / (1024u * 1024u)),
+                             dr.failed + br.failed, dr.worker_errors + br.worker_errors);
+        }
         /* Quiesce renderer users (GL render thread: dump_draw appends to the
          * old session's sources) before flushing its dumps or reading its
          * residency; the cache is rebuilt from the new session. */
@@ -395,6 +428,10 @@ extern "C" void gpu_hd_textures_get_diag(GpuHdTextureDiag* out) {
     if (session->diagnostics.empty() || session->diagnostics.back() != diagnostic)
         session->diagnostics.push_back(std::move(diagnostic));
     out->diagnostic = session->diagnostics.back().c_str();
+}
+extern "C" int gpu_hd_textures_debug_uploads_at(int x, int y, char* out, size_t cap) {
+    if (out && cap) out[0] = '\0';
+    return session ? hd_texture_pack_debug_uploads_at(session->beetle, (unsigned)x, (unsigned)y, out, cap) : 0;
 }
 extern "C" void gpu_hd_textures_note_applied(void) { if (session) ++session->diag.applied_draws; }
 extern "C" void gpu_hd_textures_note_gl_cache(int eviction) {
@@ -540,24 +577,33 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
     if (!make_query(tp, cx, cy, limits, window, query)) return 0;
     dump_query(query, semi);
     if (!session->replacements) return 0;
-    auto lease = std::unique_ptr<Lease>(new (std::nothrow) Lease);
-    if (!lease) return 0;
+    /* The lease is made only for a draw that matched: most textured draws
+     * (world geometry) miss, thousands per frame on the render thread. */
+    std::unique_ptr<Lease> lease;
     if (session->beetle) {
         HdTextureMatch match{};
         if (hd_texture_pack_match(session->beetle, &query, &match) != HD_TEXTURE_LOOKUP_FOUND) return 0;
         ++session->diag.matched_draws;
-        hd_texture_pack_request_decode(session->beetle, match.entry.texture_hash, match.entry.palette_hash);
-        if (hd_texture_pack_acquire_decoded(session->beetle, match.entry.texture_hash,
-                                          match.entry.palette_hash, &lease->beetle) != HD_TEXTURE_LOOKUP_FOUND) return 0;
         const unsigned pixels_per_word = 4u >> query.depth;
-        image->rgba = lease->beetle.rgba; image->width = lease->beetle.width;
-        image->height = lease->beetle.height; image->stride = lease->beetle.stride;
+        const uint64_t key = (static_cast<uint64_t>(match.entry.texture_hash) << 32) | match.entry.palette_hash;
+        // A resident GL texture needs neither a decoder lock nor a CPU image lease.
+        if (allow_gl_cache && gl_renderer_hd_texture_cached(key, generation, &image->width, &image->height)) {
+            image->stride = image->width * 4u;
+        } else {
+            lease.reset(new (std::nothrow) Lease);
+            if (!lease) return 0;
+            hd_texture_pack_request_decode(session->beetle, match.entry.texture_hash, match.entry.palette_hash);
+            if (hd_texture_pack_acquire_decoded(session->beetle, match.entry.texture_hash,
+                                              match.entry.palette_hash, &lease->beetle) != HD_TEXTURE_LOOKUP_FOUND) return 0;
+            image->rgba = lease->beetle.rgba; image->width = lease->beetle.width;
+            image->height = lease->beetle.height; image->stride = lease->beetle.stride;
+        }
         image->source_width = match.upload_width_words * pixels_per_word;
         image->source_height = match.upload_height;
         image->origin_u = query.u_first - (match.source_word_x * pixels_per_word + (query.u_first % pixels_per_word));
         image->origin_v = query.v_first - match.source_y;
-        image->cache_key = (static_cast<uint64_t>(match.entry.texture_hash) << 32) | match.entry.palette_hash;
-        image->alpha_mode = 1;
+        image->cache_key = key;
+        image->alpha_mode = match.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED ? 5 : 1;
     } else {
         try {
             std::array<DuckTextureMatch,kMaxParts> matches{}; size_t count = 0;
@@ -572,6 +618,8 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
                         &image->width, &image->height)) {
                     image->stride = image->width * 4u;
                 } else {
+                    lease.reset(new (std::nothrow) Lease);
+                    if (!lease) return 0;
                     duck_texture_pack_request_decode(session->duck, match.entry_id);
                     if (duck_texture_pack_acquire_decoded(session->duck, match.entry_id, &lease->duck) != HD_TEXTURE_LOOKUP_FOUND) return 0;
                     image->rgba = lease->duck.rgba; image->width = lease->duck.width;
@@ -588,6 +636,8 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
                 /* An immutable, complete composition already owns all source
                  * pixels. Reuse it even after those decoded PNGs are evicted.
                  * Partial compositions still check for newly ready parts. */
+                lease.reset(new (std::nothrow) Lease);
+                if (!lease) return 0;
                 lease->composition = find_composition(signature, full_mask);
                 if (!lease->composition) {
                     DecodedParts decoded; size_t ready = 0;

@@ -26,10 +26,14 @@ int gl_renderer_select_texture_bank(uint16_t id);
 /* Retain texture indices while sampling current guest CLUTs (fades/animation). */
 int gl_renderer_select_texture_bank_live_clut(uint16_t id);
 int gl_renderer_texture_banks_supported(void);
+/* Emulation/GL owning thread: drain draws and invalidate an owned ID range. */
+void gl_renderer_forget_texture_bank_range(uint16_t first, uint32_t count);
 /* HD texture presentation uses an independent native SW VRAM authority.
  * Both entry points drain pending draws before changing or deleting textures. */
 void gl_renderer_set_hd_texture_mode(int enabled);
 void gl_renderer_clear_hd_texture_cache(void);
+/* Drain the presenter before reading its HD movie diagnostics. */
+int gl_renderer_fmv_hd_debug_json(char *out, size_t capacity);
 /* Only on the renderer thread, before the immediately following HD draw. */
 int gl_renderer_hd_texture_cached(uint64_t key, uint64_t generation,
                                  uint32_t* width, uint32_t* height);
@@ -38,6 +42,7 @@ int gl_renderer_hd_texture_cached(uint64_t key, uint64_t generation,
  * Safe before or after context creation; applies live when a context exists. */
 void gl_renderer_set_swap_interval(int interval);
 int gl_renderer_get_swap_interval(void); /* Actual driver interval, -2 if unavailable. */
+void gl_renderer_swap_timing_json(char *out, int cap); /* Opt-in CPU completion gaps. */
 
 /* Presentation-only temporal blending. High-refresh sub-presents blend the two
  * most recent stable display images on the owning render thread/context; this
@@ -69,11 +74,8 @@ uint32_t gl_renderer_pass_plan(uint32_t period_vblanks,
                                uint32_t shown_after_vblanks,
                                uint32_t *alpha_q16, uint32_t max,
                                uint32_t *wanted);
-/* Open the VRAM transaction for rect; open_gen first captures the game's own
- * image of it as a new generation. reuse_backup: the caller guarantees that
- * no guest code ran since the previous pass ended (its restore left VRAM as
- * backed up), so the backup of that pass is reused when it covers the same
- * rect at the same scale. Returns 0 when refused (nothing changed). */
+/* Retired temporal replay ABI: always refuses without changing the renderer.
+ * Stereo and own-view transactions have separate entry points below. */
 int      gl_renderer_pass_begin(int x, int y, int w, int h, int open_gen,
                                 uint32_t period_vblanks, int reuse_backup);
 /* Snapshot at the last begin attempt, never reconstructed by a TCP query.
@@ -88,10 +90,9 @@ typedef struct GLRenderPassBeginDiag {
     int generation_x, generation_y, generation_w, generation_h;
 } GLRenderPassBeginDiag;
 void gl_renderer_pass_begin_diag(GLRenderPassBeginDiag *out);
-/* Generations opened from now on are for a frame already on screen (1) or
- * for the next flip (0, default); render_pass_gen_flip_matches. */
+/* Retired temporal compatibility control; ignored. */
 void     gl_renderer_pass_set_flip_shown(int shown);
-/* Capture the drawn rect at alpha_q16 (keep) and roll the rect back. */
+/* Retired temporal compatibility call; ignored. */
 void     gl_renderer_pass_end(uint32_t alpha_q16, int keep);
 uint32_t gl_renderer_pass_leaks(void);
 int      gl_renderer_pass_verify_vram(void);
@@ -134,12 +135,26 @@ int gl_renderer_local_view_end(int keep);
 /* Stereo shares the VRAM transaction, not the temporal generation/schedule. */
 uint32_t gl_renderer_stereo_unavailable(void);
 int gl_renderer_stereo_begin(int x, int y, int w, int h, int reuse_backup);
+int gl_renderer_local_pair_begin(int x, int y, int w, int h, int reuse_backup);
+uint32_t gl_renderer_local_pair_unavailable(void);
 int gl_renderer_stereo_end(uint32_t eye, int keep);
 void gl_renderer_stereo_stage_reset(void);
+/* One bounded pending local pair. Parking swaps owned image handles, without
+ * copying pixels or changing the displayed pair. The returned lease is consumed
+ * once at the original native commit boundary; reset/context/scale changes and
+ * another published pair invalidate it. No guest drawing occurs at commit. */
+uint64_t gl_renderer_stereo_stage_park(void);
+int gl_renderer_stereo_parked_publish(uint64_t lease,uint64_t pair_id,
+    uint64_t guest_cycle,const int32_t view[2][3]);
+void gl_renderer_stereo_parked_cancel(uint64_t lease);
+int gl_renderer_stereo_stage_readback_pair(uint32_t width,uint32_t height,uint8_t *rgba);
 int gl_renderer_stereo_publish(uint64_t pair_id, uint64_t guest_cycle,
                                 const int32_t eye_view[2][3]);
 void gl_renderer_stereo_reset(void);
 int gl_renderer_stereo_set_presentation(uint32_t mode);
+int gl_renderer_local_pair_set_presentation(int enabled);
+/* Stable presentation layout query; no context acquisition or guest state. */
+int gl_renderer_local_pair_presentation_active(void);
 void gl_renderer_stereo_dump_arm(const char *dir, int pairs);
 /* Bounded metadata for explicitly requested PNG evidence, queried over TCP. */
 typedef struct GLRenderStereoCapture {
@@ -163,6 +178,9 @@ void gl_renderer_interpolation_diag(int *enabled, int *suspended,
 /* Cumulative CPU-upload diagnostics: calls, rects, pixels, conversion ticks,
  * texture-upload ticks, FBO-draw ticks. Active only with PSX_RUNTIME_PERF_DIAG. */
 void gl_renderer_runtime_diag(uint64_t out[6]);
+/* Cumulative scene primitive counters (pre double-draw): all submitted, and of
+ * those textured. Callers take deltas; the counters are never reset here. */
+void gl_renderer_scene_prim_counts(uint64_t *prims, uint64_t *textured);
 
 /* Present an ARGB8888 image (BGRA byte order) as a letterboxed quad + swap.
  * Used for 24-bit (FMV) frames and the PSX_GL_FORCE_CPU_PRESENT diagnostic.
@@ -172,7 +190,10 @@ void gl_renderer_runtime_diag(uint64_t out[6]);
  * (left-aligned in the letterbox; the rest stays cleared black). Used to hide
  * a trailing depth24 margin without changing CRTC width / stretching. */
 void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linear,
-                         int force_4_3, int content_w);
+                         int force_4_3, int content_w, uint64_t guest_cycle,
+                         uint64_t guest_frame, uint64_t guest_epoch,
+                         uint64_t stream_generation, int stream_lba, int delivered_lba,
+                         uint32_t decode_serial);
 
 /* Bezel art shown in the letterbox/pillarbox margins. Takes RGBA8 pixels; the
  * caller owns them and may free them on return. Passing NULL clears it.
@@ -184,6 +205,30 @@ int  gl_renderer_has_bezel(void);
  * filtered and guest VRAM is never touched. Takes effect at the next present;
  * safe to call from any thread. */
 enum { GL_POST_AA_OFF = 0, GL_POST_AA_FXAA = 1, GL_POST_AA_FXAA_HQ = 2 };
+/* Post-effect pipeline (gl_postfx.inc, docs/POST_EFFECTS.md). All elective,
+ * off by default; safe from any thread, effective at the next present.
+ * Bloom ([video] bloom, 0 = off .. 2; PSX_BLOOM overrides) is the built-in
+ * "bloom" chain: glow from 3D and additive primitives only, never the HUD. */
+void  gl_renderer_set_bloom(float strength);
+float gl_renderer_get_bloom(void);
+/* [video] post_shader: a .pfx chain file run after bloom and before AA
+ * ("" = none; PSX_POST_SHADER overrides). A preset that fails to load or
+ * compile is logged and skipped. */
+void  gl_renderer_set_post_shader(const char *path);
+int   gl_renderer_post_shader_loaded(void);
+/* Debug: path, last load outcome and live uniforms of the user chain (JSON members). */
+int   gl_renderer_post_shader_debug(char *out, int cap);
+typedef struct {
+    float strength, threshold;
+    uint64_t passes, us_n;
+    double us_mean;     /* glFinish-bracketed pass cost on real frames while timing, then reset */
+    double gen_us_mean; /* the same on Smooth motion generated frames */
+    uint64_t gen_us_n;
+    uint64_t reused;    /* passes generated frames took from the last real frame */
+} GlBloomInfo;
+/* Debug: negative arguments keep the current value. */
+void  gl_renderer_bloom_debug(float strength, float threshold, int time,
+                              GlBloomInfo *out);
 int  gl_renderer_set_post_aa(int mode);
 int  gl_renderer_post_aa(void);
 uint64_t gl_renderer_post_aa_passes(void);
@@ -306,6 +351,12 @@ int  gl_renderer_anisotropy(void);
  * uploads and untextured primitives already are). On by default. */
 void gl_renderer_set_accurate_blending(int on);
 int  gl_renderer_accurate_blending(void);
+/* [video] dithering: 1 (default) PS1 dither pattern on the native VRAM grid
+ * (guest VRAM identical at every internal scale), 2 elective pattern per
+ * internal-resolution pixel, 0 off (true colour). Applies to eligible
+ * primitives (Gouraud, texture-modulated polygons) while GP0(E1h) bit 9 is set. */
+void gl_renderer_set_dithering(int mode);
+int  gl_renderer_dithering(void);
 int  gl_renderer_get_pgxp_depth(void);
 void gl_renderer_set_pgxp_color_perspective(int on);
 int  gl_renderer_get_pgxp_color_perspective(void);
@@ -366,6 +417,14 @@ int  gl_renderer_request_internal_scale(int scale);
  * 0 when refused or deferred (inside a render pass; it then applies after
  * the next present). Never call it inside a render pass. */
 int  gl_renderer_step_internal_scale_now(int scale);
+/* Live Internal resolution / Supersampling change: the scale to step to at
+ * a context-owned sync point (the new ceiling). Returns the scale applied, 0 when
+ * the backend cannot change it live. */
+int  gl_renderer_set_internal_scale_live(int scale);
+/* 1 when gl_renderer_set_internal_scale_live can apply on this session (no
+ * windowed high-resolution mode, no CPU-authoritative dual rendering, a live
+ * raster context). 0 means a resolution change needs a relaunch. */
+int  gl_renderer_internal_scale_live_capable(void);
 typedef struct GlDynresStats {
     int      level, ceiling, pending;   /* pending: requested level, 0 = none */
     uint64_t steps, deferred, refused;
@@ -378,20 +437,10 @@ typedef struct GlDynresStats {
     uint64_t hr_reallocs, wide_reallocs; /* surfaces reallocated at a step */
 } GlDynresStats;
 void gl_renderer_dynres_stats(GlDynresStats *out);
-/* Frame generation ([video] frame_generation, docs/FRAME_GENERATION.md):
- * in-between frames drawn by the render thread from the last two game
- * frames' draw lists when it has time to spare. Off by default; with it off
- * nothing changes. set: a sync point. configure: the display's refresh and
- * the guest's frame rate (any thread). hold: pause generation for `secs`
- * (not a breaker trip), e.g. while dynamic resolution is over budget.
- * json: the debug server's {"cmd":"frame_gen"} fields (no sync point). */
+/* Retired frame-generation ABI: setters ignore requests, enabled/generated
+ * queries report zero, real_share is 1. Old settings cannot activate it.
+ * The independent replacement uses presentation_scene.h. */
 void gl_renderer_set_frame_generation(int on);
-/* The sources of the next triangle's vertices (gte_fg_source_lookup: id,
- * camera-space x/y/z, projection distance H; id 0 = none) and the integer
- * positions it will be drawn at; recorded for frame generation only, never
- * drawn. */
-void gl_renderer_fg_source(const uint32_t id[3], const int32_t pc[9], const int32_t h[3],
-                           const int32_t x[3], const int32_t y[3]);
 int  gl_renderer_frame_generation(void);
 void gl_renderer_frame_gen_configure(double refresh_hz, double guest_hz);
 double gl_renderer_frame_gen_real_share(void);
@@ -499,6 +548,7 @@ enum {
     GL_PRES_BLANK = 3,   /* display-disabled black present                     */
     GL_PRES_INTERP = 4,  /* host-refresh interpolation sub-present              */
     GL_PRES_STEREO = 5,  /* simultaneous left/right side-by-side pair           */
+    GL_PRES_GEOMETRY = 6, /* private source-geometry presentation               */
 };
 
 typedef struct {
@@ -528,6 +578,13 @@ int gl_renderer_pres_get(uint64_t seq, GlPresEvent *out);
  * sets/frame avg, [17]=wide FBO creations/frame avg. GPU phases are true
  * GL_TIME_ELAPSED times (CPU-overhead independent). Returns the count. */
 int gl_renderer_perf_aggregate(int wide_filter, double out[18]);
+
+/* Newest completed asynchronous GPU timer sample (GL_TIME_ELAPSED), with the
+ * guest frame it bracketed. Used by the frame trace to record GPU work that is
+ * retrieved later than the CPU frame it belongs to. Returns 0 when no sample is
+ * available (timers disabled/unsupported), never a fabricated zero. */
+int gl_renderer_perf_latest_gpu(double *scene_ms, double *present_ms,
+                                uint32_t *age_frames);
 
 /* Native-wide mirror ablation (perf attribution, debug cmd gl_ws_ablate):
  * 0 = normal, 1 = skip the whole mirror pass (incl. wide_clear), 2 = full mirror
@@ -578,6 +635,7 @@ int  gl_renderer_get_texture_window_batching(void);
 int  gl_renderer_render_thread_start(int max_frames);
 void gl_renderer_render_thread_stop(void);
 int  gl_renderer_render_thread_active(void);
+int  gl_renderer_vendor_is_nvidia(void);
 void gl_renderer_render_thread_frame_boundary(void);
 void gl_renderer_render_thread_sync(const char *reason);
 int  gl_renderer_render_thread_json(char *out, size_t cap);
@@ -589,6 +647,11 @@ int  gl_renderer_render_thread_json(char *out, size_t cap);
 void gl_renderer_set_present_thread(int on, int slots);
 int  gl_renderer_present_thread_active(void);
 int  gl_renderer_present_thread_json(char *out, size_t cap);
+/* On the emulation thread just before recording a canonical 15-bit present.
+ * Timestamps are in the render-thread monotonic clock. Zero disarms extras. */
+void gl_renderer_set_display_rate_timing(uint64_t midpoint_ns, uint64_t native_ns,
+                                         uint64_t display_interval_ns);
+void gl_renderer_invalidate_display_rate(void);
 int  gl_renderer_fbo_peek_deferred(int x, int y, int w, int h, uint16_t *out);
 void gl_renderer_ring_capture(uint32_t frame, int wide, int base_x, int disp_y, int disp_h,
                               int cx, int cy, int cw, int ch);

@@ -134,7 +134,7 @@ static const SystemProfile kSystemProfilePsx = {
                               "PlayStation disc / SBI (.cue/.bin/.car/.sbi/.chd)" },
     /* renderer_labels   */ NULL,
     /* hide_audio_freq   */ 0,
-    /* brand             */ "brand_psx.tga",
+    /* brand             */ "",
     /* wordmark_image    */ NULL,
 };
 

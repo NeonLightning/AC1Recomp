@@ -82,7 +82,20 @@ typedef struct {
 
 /* Initialize the server. Call once at startup.
  * port=0 uses the default (4370). */
+/* Passive retained histories initialize before guest execution, independently
+ * of TCP/listener lifetime. history_frame follows the common frame increment. */
+void debug_server_history_init(void);
+void debug_server_history_frame(void);
 void debug_server_init(int port);
+
+/* The launcher mod requests the listener before session startup. Release
+ * defaults off; PSX_DEBUG_SERVER=0/1 explicitly overrides the mod/build default.
+ * Reset the mod request before activating each new session's plugins. */
+void debug_server_request(int enabled);
+int debug_server_requested(void);
+/* Reconcile listener policy after every session's mod activation. Keeps an
+ * enabled listener, starts a newly enabled one, and closes a disabled one. */
+void debug_server_apply_request(int port);
 
 /* Current listener status for heartbeat diagnostics. error is the platform
  * socket error captured by init, or 0 when the listener is active. */
@@ -108,6 +121,9 @@ uint32_t debug_server_get_tcp_drops(void);
 /* Record the current frame's state into the ring buffer.
  * Call after vblank processing. */
 void debug_server_record_frame(void);
+/* Bounded exact display-image history, independent of listener/CPU tracing.
+ * Call once per vblank before advancing the shared frame number. */
+void debug_server_record_display_frame(void);
 /* Operator capture mark (hotkey, present thread): freeze the always-on display
  * and GP0 rings at this instant and save the presented native-wide frame, so a
  * transient glitch can be read back afterwards over TCP (capture_mark). */
@@ -198,6 +214,8 @@ void debug_server_check_watchpoints(void);
 /* Returns >= 0 if the debug server wants to override pad input,
  * -1 if no override is active. Value is PS1 16-bit button mask. */
 int debug_server_get_input_override(void);
+/* Read-only P1 injection/session check; does not consume a press or route. */
+int debug_server_input_override_active(void);
 /* Port-2 override word (set_input/press "port":2), or -1. */
 int debug_server_get_input_override_port2(void);
 
@@ -210,6 +228,9 @@ int debug_server_get_axis_override(unsigned char st[4]);
  * -1 follows normal device selection; otherwise 0=digital, 1=DualShock,
  * 2=JogCon. */
 int debug_server_get_pad_type_override(void);
+/* set_input/press connected: -1 leaves device selection unchanged; 0/1
+ * unplug/plug the serial endpoint for that injected sample. */
+int debug_server_get_pad_connected_override(int slot);
 
 /* Host-pad layer (set_input {"layer":"host", buttons, lx..ry, lt, rt}): a
  * virtual P1 gamepad feeding the normal offline input path and host shortcut

@@ -377,6 +377,10 @@ class ToolchainStagingTest(unittest.TestCase):
         touch(os.path.join(self.tools, 'compile_overlays.py'))
         touch(os.path.join(self.tools, 'bios_module_build.py'))
         touch(os.path.join(self.include, 'overlay_api.h'))
+        # The BIOS module builder reads the codegen hash from this header, so a
+        # stageable toolchain must carry one (see the two tests below).
+        touch(os.path.join(self.include, 'overlay_codegen_hash.h'),
+              '#define PSX_OVERLAY_CODEGEN_HASH 0xecd487f7u\n')
         touch(os.path.join(self.include, 'overlay_dispatch_preamble.c.inc'))
         touch(os.path.join(self.include, 'psx_bios_module_glue.c.inc'))
         touch(os.path.join(self.include, 'psx_bios_module.h'))
@@ -426,6 +430,44 @@ class ToolchainStagingTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(
             self.stage, 'overlay_toolchain', 'tcc', 'COPYING')))
 
+    def test_stages_the_codegen_hash_header(self):
+        """The builder reads the hash from the STAGED include tree, so the
+        header has to travel with it."""
+        rs.stage_toolchain(self.stage, self.recomp, self.tools, self.include,
+                           self.cache, platform_tag='win',
+                           mingw_bin=self.mingw, log=lambda *_a: None)
+        staged = os.path.join(self.stage, 'overlay_toolchain', 'include',
+                              'overlay_codegen_hash.h')
+        self.assertTrue(os.path.isfile(staged))
+        self.assertEqual(rs.co.codegen_hash(os.path.dirname(staged)), 0xecd487f7)
+
+    def test_stages_the_emitter_build_codegen_hash_header(self):
+        """The recompiler build writes the header beside its emitters; that
+        copy names the hash the staged emitters bake and must win over (or
+        stand in for) the include tree's."""
+        os.remove(os.path.join(self.include, 'overlay_codegen_hash.h'))
+        touch(os.path.join(self.recomp, 'runtime', 'include',
+                           'overlay_codegen_hash.h'),
+              '#define PSX_OVERLAY_CODEGEN_HASH 0x0badc0deu\n')
+        rs.stage_toolchain(self.stage, self.recomp, self.tools, self.include,
+                           self.cache, platform_tag='win',
+                           mingw_bin=self.mingw, log=lambda *_a: None)
+        staged = os.path.join(self.stage, 'overlay_toolchain', 'include')
+        self.assertEqual(rs.co.codegen_hash(staged), 0x0badc0de)
+
+    def test_include_tree_without_a_codegen_hash_fails_loudly(self):
+        """An unbuilt include tree would ship a toolchain whose every
+        player-side BIOS build is refused on load, and nothing in the package
+        would show it: the player meets it at a one-time setup step."""
+        os.remove(os.path.join(self.include, 'overlay_codegen_hash.h'))
+        with self.assertRaises(rs.StageError) as cm:
+            rs.stage_toolchain(self.stage, self.recomp, self.tools, self.include,
+                               self.cache, platform_tag='win',
+                               mingw_bin=self.mingw, log=lambda *_a: None)
+        msg = str(cm.exception)
+        self.assertIn('overlay_codegen_hash.h', msg)
+        self.assertIn('runtime BUILD', msg)
+
 
 class TinyccNoticeTest(unittest.TestCase):
     """The bundled TinyCC (LGPL-2.1) ships with its notice (issue #474)."""
@@ -437,7 +479,8 @@ class TinyccNoticeTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_every_pinned_tcc_has_a_notice_naming_it(self):
-        pinned = [p for p in rs.TOOLCHAIN_PINS.values() if p['tcc_url']]
+        pinned = [p for p in rs.TOOLCHAIN_PINS.values()
+                  if p['tcc_url'] or p.get('tcc_source_url')]
         self.assertTrue(pinned, 'no platform pins a tcc')
         with open(rs.TCC_NOTICE, encoding='utf-8') as f:
             text = f.read()
@@ -496,6 +539,59 @@ class ExecutionStagingTest(unittest.TestCase):
                 rs.stage_execution(binary, manifest, output)
             with open(output) as stream:
                 self.assertEqual(json.load(stream), staged)
+
+
+class LinuxTinyccTest(unittest.TestCase):
+    """Linux bundles a source-built tcc with musl headers (Steam Deck has no
+    compiler); compile_overlays.py drives that layout self-contained."""
+
+    def test_linux_pins_a_source_tcc_and_musl_headers(self):
+        pins = rs.TOOLCHAIN_PINS['linux']
+        self.assertEqual(pins['tcc_version'], '0.9.27')
+        self.assertTrue(pins['tcc_source_url'].endswith('tcc-0.9.27.tar.bz2'))
+        self.assertRegex(pins['tcc_sha256'], r'^[0-9a-f]{64}$')
+        self.assertRegex(pins['musl_sha256'], r'^[0-9a-f]{64}$')
+        self.assertIn(pins['musl_version'], pins['musl_url'])
+        with open(rs.TCC_NOTICE, encoding='utf-8') as f:
+            text = f.read()
+        self.assertIn(pins['tcc_sha256'], text)
+        self.assertIn('musl', text)
+
+    def test_musl_va_list_is_adapted_for_tcc(self):
+        tmp = tempfile.mkdtemp(prefix='musl_inc_')
+        try:
+            os.mkdir(os.path.join(tmp, 'bits'))
+            open(os.path.join(tmp, 'stdarg.h'), 'w').close()
+            with open(os.path.join(tmp, 'bits', 'alltypes.h'), 'w') as f:
+                f.write('typedef __builtin_va_list va_list;\n'
+                        'typedef __builtin_va_list __isoc_va_list;\n')
+            rs.adapt_musl_headers_for_tcc(tmp)
+            self.assertFalse(os.path.exists(os.path.join(tmp, 'stdarg.h')))
+            text = open(os.path.join(tmp, 'bits', 'alltypes.h')).read()
+            self.assertNotIn('__builtin_va_list', text)
+            self.assertIn('#include <stdarg.h>', text)
+            with self.assertRaises(rs.StageError):
+                rs.adapt_musl_headers_for_tcc(tmp)   # layout changed: loud
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_bundle_args_only_for_the_bundle_layout(self):
+        import compile_overlays as co_mod
+        tmp = tempfile.mkdtemp(prefix='tcc_bundle_')
+        try:
+            tcc = os.path.join(tmp, 'tcc')
+            open(tcc, 'w').close()
+            self.assertEqual(co_mod._tcc_bundle_args(tcc), [],
+                             'a bare tcc (Windows bundle, system tcc) is unchanged')
+            os.mkdir(os.path.join(tmp, 'libc-include'))
+            open(os.path.join(tmp, 'libtcc1.a'), 'w').close()
+            args = co_mod._tcc_bundle_args(tcc)
+            self.assertEqual(args[:3], ['-B' + tmp, '-nostdinc', '-nostdlib'])
+            self.assertIn(os.path.join(tmp, 'include'), args)
+            self.assertIn(os.path.join(tmp, 'libc-include'), args)
+            self.assertEqual(args[-1], os.path.join(tmp, 'libtcc1.a'))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == '__main__':

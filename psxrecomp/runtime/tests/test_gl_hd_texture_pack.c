@@ -9,6 +9,11 @@ static void fg_fixture_present(int generated);
 #include "../third_party/stb_image.h"
 #define main scale_fixture_main
 #include "test_gl_scale_invariance.c"
+static _Thread_local uint64_t test_latency_frame = UINT64_MAX;
+uint64_t latency_ring_current_frame(void) { return test_latency_frame; }
+void latency_ring_replay_frame(uint64_t frame) { test_latency_frame = frame; }
+uint64_t psx_get_cycle_count(void) { return psx_cycle_count; }
+int gpu_ws_display_width(void) { return 320; }
 #undef main
 #include "gpu_render.c"
 #include "duckstation_texture_pack.h"
@@ -326,6 +331,18 @@ static void capture(void) {
 }
 static const uint8_t* sample(int x,int y) { return pixels+(y*64+x)*4; }
 
+static void replacement_pass_scene(void) {
+    uint8_t baseline[sizeof pixels];memcpy(baseline,pixels,sizeof pixels);
+    const uint64_t native=fnv(vram,sizeof vram,0xcbf29ce484222325ull);
+    gl_renderer_set_interpolation(1,120,120,60,2);
+    gl_renderer_set_interpolation_source(1);
+    check(!gl_renderer_pass_begin(0,0,16,16,1,2,0),"retired replay is refused under HD authority");
+    check(!gl_renderer_interpolation_owns_cadence(),"HD authority cannot enable retired cadence");
+    capture();
+    check(memcmp(pixels,baseline,sizeof pixels)==0 && fnv(vram,sizeof vram,0xcbf29ce484222325ull)==native,
+          "refused legacy replay preserves HD and canonical native pixels");
+}
+
 static void composition_scene(const char* root) {
     const uint16_t tp=12u|(2u<<7);
     const int bounds[4]={0,0,7,1};
@@ -359,8 +376,9 @@ static void composition_scene(const char* root) {
     check(sample(20,8)[0]>200 && sample(20,8)[2]<20,"composed all-zero ST cutout retains destination");
     check(sample(24,8)[0]>200 && sample(24,8)[1]<20,"native transparent hole remains cutout");
     check(sample(32,8)[0]<20 && sample(32,8)[2]>200,"uncovered native opaque texel retains native color");
+    /* Textured draws preserve the source STP bit in canonical guest VRAM. */
     uint16_t output[8];gr_vram_transfer_out(2,2,8,1,output);
-    check(output[0]==0x03e0 && output[2]==0x03ff && output[6]==0x7c00,
+    check(output[0]==0x03e0 && output[2]==0x83ff && output[6]==0x7c00,
           "composition does not change guest native draw or STP behavior");
     GpuHdTextureImage first={0},again={0};
     check(gpu_hd_textures_acquire_draw(tp,0,0,bounds,0,1,&first),"composed cache acquire");
@@ -424,7 +442,7 @@ static void composition_scene(const char* root) {
     }
 }
 
-static void cache_eviction_scene(const char* root) {
+static void cache_pressure_scene(const char* root) {
     uint16_t pressure_words[16]; for(int i=0;i<16;++i) pressure_words[i]=0x1234;
     DuckTextureKey key={0}; key.kind=DUCK_TEXTURE_UPLOAD;key.depth=HD_TEXTURE_DEPTH_16BPP;
     key.source_hash=duck_texture_hash_words_le(pressure_words,16);
@@ -445,7 +463,7 @@ static void cache_eviction_scene(const char* root) {
             composed_key=image.cache_key;
         gpu_hd_textures_release_image(&image);if(!composed_key) SDL_Delay(1);
     }
-    check(composed_key!=0,"complete composition ready before decoder eviction");
+    check(composed_key!=0,"complete composition ready before cache pressure");
     gr_fill_rect(0,0,16,16,0x03e0);gr_draw_textured_rect(2,2,4,4,0,0,0,0,texture_page);capture();
     GpuHdTextureDiag before,after;gpu_hd_textures_get_diag(&before);
     gr_vram_transfer_in(640,64,16,1,pressure_words);int ready=0;
@@ -454,20 +472,61 @@ static void cache_eviction_scene(const char* root) {
         gpu_hd_textures_release_image(&image);if(!ready) SDL_Delay(1);
     }
     check(ready,"full CPU budget pressure image decoded");gpu_hd_textures_get_diag(&after);
-    check(after.decoded_bytes==1024*1024 && after.decode_evictions>before.decode_evictions,
-          "pressure image evicts original decoded replacements");
+    /* All fixture images fit in the bounded preload and remain pinned.
+     * The configured 1 MiB on-demand budget must not evict that preload.
+     * decoded_bytes accounts only the on-demand cache; pinned bytes are
+     * separately bounded and are not charged against this budget. */
+    check(before.decoded_images>=7 && before.decoded_bytes==0 &&
+          after.decoded_bytes==before.decoded_bytes &&
+          after.decoded_images==before.decoded_images &&
+          after.decode_evictions==before.decode_evictions,
+          "cache pressure retains pinned preloaded replacements");
     check(gpu_hd_textures_acquire_gl_draw(texture_page,0,0,bounds,0,0,&image) && !image.rgba,
-          "GPU-resident replacement remains ready after CPU eviction");gpu_hd_textures_release_image(&image);
+          "GPU-resident replacement remains ready under cache pressure");gpu_hd_textures_release_image(&image);
     check(gpu_hd_textures_acquire_draw(tp,0,0,parts,0,1,&image) && image.cache_key==composed_key,
-          "complete composition survives eviction of all source PNGs");gpu_hd_textures_release_image(&image);
+          "complete composition remains warm under cache pressure");gpu_hd_textures_release_image(&image);
     gr_draw_textured_rect(2,2,4,4,0,0,0,0,texture_page);capture();
     check(sample(8,8)[0]>200,"GPU-resident replacement still draws original HD detail");
     SDL_Delay(20);gpu_hd_textures_get_diag(&before);
     check(before.decoded_images==after.decoded_images && before.gl_uploads==after.gl_uploads,
-          "warm draws do not decode or upload again after CPU eviction");
+          "warm draws do not decode or upload again under cache pressure");
     pack_config(root,0);check(gpu_hd_textures_reload(error,sizeof(error)),"eviction fixture cleanup reload");
     state();gr_vram_transfer_in(512,0,4,4,source_words);wait_ready(0);wait_ready(1);
 }
+
+/* Indexed replacements choose a live CLUT entry rather than a baked RGB
+ * palette. Exercise the real upload/match/decode/shader path. */
+static void indexed_palette_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    uint16_t words[16],palette[16]={0};
+    for(int n=0;n<16;++n) words[n]=0x1111;
+    palette[1]=0x03e0; palette[2]=0x7c00;
+    snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-index.png",dir,
+        hd_texture_crc32_words_le(words,16));
+    uint8_t rgba[64*16*4];
+    for(int n=0;n<64*16;++n) {
+        rgba[n*4]=2; rgba[n*4+1]=rgba[n*4+2]=0; rgba[n*4+3]=255;
+    }
+    FILE* f=fopen(path,"wb");check(f!=NULL,"indexed GPU fixture opens");
+    if(f){check(png_write_rgba(f,rgba,64,16),"indexed GPU fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"indexed GPU session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);gr_vram_transfer_in(512,0,4,4,words);
+    const int bounds[4]={0,0,7,3};GpuHdTextureImage image={0};int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image) && image.alpha_mode==5;
+        gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
+    }
+    check(ready,"indexed GPU path selects decoded palette-independent replacement");
+    gr_fill_rect(0,0,16,16,0x001f);gr_draw_textured_rect(2,2,8,4,0,0,0,300,8u);capture();
+    check(sample(8,8)[2]>200&&sample(8,8)[1]<20,"indexed shader uses replacement index and live blue CLUT entry");
+    gr_vram_write(2,300,0x001f);
+    gr_draw_textured_rect(2,2,8,4,0,0,0,300,8u);capture();
+    check(sample(8,8)[0]>200&&sample(8,8)[2]<20,"indexed shader follows live CLUT change without changing replacement");
+    uint16_t native[8];gr_vram_transfer_out(2,2,8,1,native);
+    check(native[0]==0x03e0,"indexed presentation preserves native source-index RGB");
+}
+
 int main(int argc,char** argv) {
     if(argc==2 && !strcmp(argv[1],"--native-baseline")) {
         char* native_args[]={"hd-baseline","4","twin","1"};
@@ -520,6 +579,7 @@ int main(int argc,char** argv) {
     check(sample(16,24)[1]>200,"non-ST alpha127 cuts out black");
     check(sample(17,24)[0]==0 && sample(17,24)[1]==0 && sample(17,24)[2]==0,
           "non-ST alpha128 retains opaque black");
+    replacement_pass_scene();
 
     /* ST alpha bytes encode PSX classes, including alpha0 with colored RGB.
      * Mode 1 is additive, so the green destination survives STP texels. */
@@ -536,7 +596,7 @@ int main(int argc,char** argv) {
           "ST black alpha127 remains occupied semitransparent black");
     gr_set_semi_transparency(0,0);
     composition_scene(argv[1]);state();wait_ready(0);wait_ready(1);
-    cache_eviction_scene(argv[1]);
+    cache_pressure_scene(argv[1]);
 
     /* A queued draw must consume its source before a later source overwrite.
      * The next draw falls back because upload identity has been invalidated. */
@@ -580,8 +640,8 @@ int main(int argc,char** argv) {
     check(gl_renderer_stereo_unavailable()!=PSX_MOD_RENDER_PASS_READY,"stereo refuses HD authority");
     GpuHdTextureDiag diag; gpu_hd_textures_get_diag(&diag);
     check(diag.applied_draws>0,"replacement diagnostics record actual GL submissions");
-    /* Preserve the established Beetle numeric-key path with source origin
-     * offset, native cutout and native STP authority. */
+    /* Beetle numeric keys retain upload-relative UVs and native STP, but
+     * replacement alpha owns coverage, including over native zero texels. */
     char beetle_root[2048],beetle_png[2304],hashes[2304];
     snprintf(beetle_root,sizeof(beetle_root),"%s/beetle",argv[1]);
     snprintf(hashes,sizeof(hashes),"%s/Hashes.ini",beetle_root);
@@ -592,6 +652,7 @@ int main(int argc,char** argv) {
     for(int y=0;y<16;++y) for(int x=0;x<16;++x) {
         uint8_t* at=beetle_rgba+(y*16+x)*4;
         at[0]=x<4?255:0; at[1]=x>=8?255:0; at[2]=x>=4&&x<8?255:0; at[3]=255;
+        if(y>=12 && x<4) at[3]=0;
     }
     FILE* bf=fopen(beetle_png,"wb"); check(bf!=NULL,"Beetle PNG open");
     if(bf){check(png_write_rgba(bf,beetle_rgba,16,16),"Beetle PNG fixture");fclose(bf);}
@@ -602,10 +663,17 @@ int main(int argc,char** argv) {
     gr_fill_rect(0,0,16,16,0x03e0);
     gr_draw_textured_rect(4,4,2,4,5,0,0,0,texture_page); capture();
     check(sample(16,16)[2]>200 && sample(16,16)[0]<20,"Beetle partial draw keeps upload-relative UV origin");
-    check(vram[4*1024+4]==0x03e0 && vram[517]==0x83e0,
+    check(vram[4*1024+4]==0x83e0 && vram[517]==0x83e0,
           "Beetle image preserves native draw RGB and source STP");
+    gr_fill_rect(0,0,16,16,0x4210);
     gr_draw_textured_rect(8,4,4,4,4,0,0,0,texture_page); capture();
-    check(sample(44,16)[1]>200,"Beetle native transparent zero still cuts out replacement");
+    check(sample(44,16)[1]>200 && sample(44,16)[0]<20,
+          "Beetle opaque replacement fills native transparent holes");
+    check(sample(32,28)[0]>100 && sample(32,28)[0]<160 &&
+          sample(32,28)[1]>100 && sample(32,28)[1]<160,
+          "Beetle replacement alpha cuts out over occupied native texels");
+    check(vram[4*1024+11]==0x4210 && vram[7*1024+8]==0x03e0,
+          "Beetle replacement coverage never changes native VRAM");
     /* Render thread: residency follows the recorded command stream and the
      * render thread's VRAM copy. The emulation thread writes its array and
      * records the overwrite before the first draw has been replayed; that
@@ -671,8 +739,9 @@ int main(int argc,char** argv) {
     gl_renderer_render_thread_frame_boundary();
     check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"HD opens while render thread is running");
     check(vram[96*1024+96]==0x1234,"HD activation retains the queued native draw");
+    const int supports_fg = gl_renderer_frame_generation();
     char fg_diag[4096]; gl_renderer_frame_gen_json(fg_diag,sizeof(fg_diag));
-    check(strstr(fg_diag,"\"active\":1")!=NULL,"Smooth motion stays active under HD authority");
+    if (supports_fg) check(strstr(fg_diag,"\"active\":1")!=NULL,"Smooth motion stays active under HD authority");
     gl_renderer_render_thread_frame_boundary();
     check(!rt_held(),"HD replacement mode runs on the render thread");
     state(); gr_fill_rect(128,96,4,1,0x2345);
@@ -832,9 +901,7 @@ int main(int argc,char** argv) {
                  * sources, as gpu.c records them): reprojection's input. */
                 for(int i=0;i<12;++i) {
                     const int x=bx+2+(i%4)*15+g%4, y=14+(i/4)*16;
-                    uint32_t id[3]; int32_t pc[9], hh[3], xs[3]={x,x+10,x}, ys[3]={y,y,y+10};
-                    for(int k=0;k<3;++k){ id[k]=(uint32_t)(i*3+k+1); pc[3*k]=xs[k]-bx; pc[3*k+1]=ys[k]; pc[3*k+2]=1000; hh[k]=1000; }
-                    gl_renderer_fg_source(id,pc,hh,xs,ys);
+                    int32_t xs[3]={x,x+10,x}, ys[3]={y,y,y+10};
                     gr_draw_flat_triangle(xs[0],ys[0],xs[1],ys[1],xs[2],ys[2],(uint16_t)(0x0842*(i%3+1)));
                 }
                 gr_draw_textured_rect(bx+4,4,4,4,0,0,0,0,texture_page);
@@ -857,11 +924,12 @@ int main(int argc,char** argv) {
         check(nreal[1]>=8 && seq[1]==seq[2] && nreal[1]==nreal[2],"Smooth motion + HD: real frames identical");
         check(vd==0,"Smooth motion + HD: generated frames write no native VRAM");
         check(fg_real_hud_hd>0,"Smooth motion + HD: real HUD is the HD replacement");
-        if(!s_hiw) {
+        if(supports_fg && !s_hiw) {
             check(fg_n_gen>0,"Smooth motion + HD: in-between frames generated");
             check(fg_gen_hud_hd>0 && fg_gen_hud_bad==0,"Smooth motion + HD: generated HUD is the HD replacement");
         }
     }
+    indexed_palette_scene(argv[1]);
     memcpy(reference,vram,sizeof(vram));
     gl_renderer_set_cpu_auth_dual(1);
     gpu_hd_textures_shutdown();

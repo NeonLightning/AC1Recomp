@@ -7,6 +7,28 @@
 uint64_t s_frame_count;
 uint64_t psx_cycle_count;          /* gpu_timeline.c stamps notes with it */
 int g_exec_phase;
+int g_psx_render_pass_active;
+void psx_mod_counter_add(const char *name, uint32_t delta) { (void)name; (void)delta; }
+static int fixture_pgxp_enabled;
+int pgxp_enabled(void) { return fixture_pgxp_enabled; }
+static int fixture_pgxp_cpu_mode;
+int pgxp_cpu_mode(void) { return fixture_pgxp_cpu_mode; }
+void pgxp_set_cpu_mode(int enabled) { fixture_pgxp_cpu_mode=enabled; }
+int pgxp_projective_scope_begin(PGXPProjectiveScope *scope) {
+    if (!scope || scope->active) return 0;
+    scope->saved_enabled=fixture_pgxp_enabled;
+    scope->saved_cpu_mode=fixture_pgxp_cpu_mode;
+    fixture_pgxp_enabled=1;
+    fixture_pgxp_cpu_mode=1;
+    scope->active=1;
+    return 1;
+}
+void pgxp_projective_scope_end(PGXPProjectiveScope *scope) {
+    if (!scope || !scope->active) return;
+    fixture_pgxp_cpu_mode=scope->saved_cpu_mode;
+    fixture_pgxp_enabled=scope->saved_enabled;
+    scope->active=0;
+}
 uint32_t g_debug_current_func_addr;
 uint32_t g_debug_last_store_pc;
 CPUState *debug_cpu_ptr;
@@ -37,6 +59,10 @@ int pgxp_load_projection(uint32_t addr, uint32_t word, PGXPProjection *out) {
         return 1;
     }
     return 0;
+}
+float pgxp_get_unclamped_depth(uint32_t addr, uint32_t word) {
+    PGXPProjection projection;
+    return pgxp_load_projection(addr, word, &projection) ? projection.z : 0.0f;
 }
 static int fixture_projection_tracking;
 int pgxp_projection_tracking(void) { return fixture_projection_tracking; }
@@ -141,7 +167,6 @@ void psx_fatal_halt(const char *reason) {
     assert(!"psx_fatal_halt called");
 }
 
-static int fixture_pgxp_enabled;
 void pgxp_set_enabled(int enabled) { fixture_pgxp_enabled = enabled; }
 int gte_geometry_correction_enabled(void) { return g_test_geometry_correction; }
 int pgxp_get_precise_vertex(uint32_t addr, uint32_t packet_word,
@@ -218,6 +243,8 @@ int32_t ws_ui_anchor_for_bounds(int32_t x, int32_t width,
 void gpu_vram_dirty_mark_all(void) {}
 void gpu_vram_dirty_mark_row_impl(uint32_t y) { (void)y; }
 void psx_irq_raise(uint32_t bit, uint32_t detail) { (void)bit; (void)detail; }
+/* GPUSTAT bit 31 reads the field position; these fixtures stay at field start. */
+uint32_t interrupts_get_cycles_since_vblank(void) { return 0; }
 void event_ring_record_aux(uint16_t kind, uint8_t detail, uint32_t aux) {
     (void)kind; (void)detail; (void)aux;
 }
@@ -267,11 +294,13 @@ uint32_t debug_guest_sp(void) { return 0; }
 uint8_t *memory_get_ram_ptr(void) { return (uint8_t *)test_ram; }
 
 void gr_init(uint16_t *vram_ptr) { (void)vram_ptr; }
+void gr_display_mode_changed(void) {}
 void gr_set_scale(int scale) { (void)scale; }
 int gr_scale(void) { return 1; }
 void gr_set_texture_filter(int bilinear) { (void)bilinear; }
 int gr_texture_filter(void) { return 0; }
 void gr_set_semi_transparency(int enabled, int mode) { (void)enabled; (void)mode; }
+void gr_set_dither(int enabled) { (void)enabled; }
 void gr_set_mask_bits(int set_bit, int check_bit) { (void)set_bit; (void)check_bit; }
 void gr_set_texture_window(uint32_t raw) { (void)raw; }
 void gr_set_color_modulation(int r, int g, int b, int raw_texture) {
@@ -314,6 +343,9 @@ void gr_draw_textured_triangle(int x0, int y0, int u0, int v0,
                                uint16_t clut_x, uint16_t clut_y,
                                uint16_t texpage) {
     g_test_textured_triangles++;
+#ifdef GPU_EXEC_RECORD_TEXTURED
+    gpu_exec_record_triangle(x0, y0, x1, y1, x2, y2);
+#endif
     (void)x0; (void)y0; (void)u0; (void)v0; (void)x1; (void)y1; (void)u1;
     (void)v1; (void)x2; (void)y2; (void)u2; (void)v2; (void)clut_x;
     (void)clut_y; (void)texpage;
@@ -414,6 +446,11 @@ void gr_wide_clear(int base_x, int y, int h, uint16_t color) {
 void gr_wide_clear_margins(int base_x, int y, int h, uint16_t color, int sides) {
     (void)base_x; (void)y; (void)h; (void)color; (void)sides;
 }
+void gr_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int dst_y,
+                           int w, int h, int r, int g, int b, int raw, int semi) {
+    (void)src_base; (void)src_x; (void)src_y; (void)dst_x; (void)dst_y;
+    (void)w; (void)h; (void)r; (void)g; (void)b; (void)raw; (void)semi;
+}
 int gr_wide_dump_full(uint32_t *out, int cap_pixels, int *ow, int *oh, int base_x) {
     (void)out; (void)cap_pixels; (void)ow; (void)oh; (void)base_x;
     return 0;
@@ -429,6 +466,9 @@ int gte_nclip_native_wide_sign(int32_t mac0, int* sign) {
 int gte_nclip_native_wide_previous_sign(int32_t mac0, int* sign) {
     (void)mac0; (void)sign; return 0;
 }
+int gte_nclip_zero_positive(int32_t mac0, uint32_t pc) {
+    (void)mac0; (void)pc; return 0;
+}
 static int fixture_triangle_recovered;
 void gl_renderer_note_wide_triangle_recovery(int enabled) {
     fixture_triangle_recovered=enabled;
@@ -443,4 +483,3 @@ void gl_renderer_fg_source(const uint32_t id[3], const int32_t pc[9], const int3
 }
 void gte_fg_source_set(int enabled) { (void)enabled; }
 int gte_fg_source_enabled(void) { return 0; }
-int gte_fg_source_lookup(uint32_t packed, GteFgSrc out[2]) { (void)packed; (void)out; return 0; }

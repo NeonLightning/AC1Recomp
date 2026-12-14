@@ -121,6 +121,13 @@ int  sio_get_multitap(void);
 /* phys_port: 0 = console Port 1, 1 = console Port 2. Default 0. */
 void sio_set_multitap_port(int phys_port);
 int  sio_get_multitap_port(void);
+/* Swap which console port each of the first two pads answers on: logical
+ * pad 0 on Port 2 and logical pad 1 on Port 1, as if the plugs were swapped.
+ * The pads keep their buttons, type and rumble; memory cards stay on their
+ * ports. Works in a one-player build: pad 0 moves to Port 2 and Port 1 is
+ * empty. Ignored while a multitap is on. Host state, not saved in a state. */
+void sio_set_pads_swapped(int swapped);
+int  sio_get_pads_swapped(void);
 /* Tomba-only legacy pad config path ([controller] legacy_pad_config). */
 void sio_set_legacy_cfg(int enabled);
 int  sio_get_legacy_cfg(void);
@@ -174,6 +181,14 @@ void sio_set_pad_negcon(int slot, uint8_t i, uint8_t ii, uint8_t l);
 void sio_get_pad_negcon(int slot, uint8_t out[3]);
 /* 1 while the game has locked the pad's analog mode (0x44 lock byte 0x03). */
 int sio_get_pad_mode_locked(int slot);
+/* Configuration replies carry stick axes even when analog mode is off. */
+int sio_get_pad_config_mode(int slot);
+/* Press the Analog button once. Returns 0 for a plain pad, locked mode or
+ * a special peripheral; accepted presses wait for an idle bus boundary. */
+int sio_toggle_pad_mode(int slot);
+/* Boot/device replacement: digital-start DualShock, unlocked, neutral inputs.
+ * The caller owns the port's connection and peripheral selection. */
+void sio_reset_dualshock(int slot);
 
 /* Connect / disconnect a logical pad (0 .. PSX_MAX_PLAYERS-1). By default no
  * pads are connected during initial BIOS boot. */
@@ -202,11 +217,16 @@ void sio_set_pad_config_capable(int slot, int capable);
  * motor byte; `large` is the variable-strength low-frequency motor byte.
  * The frontend translates these values to its host controller API. */
 void sio_get_pad_rumble(int slot, uint8_t *small, uint8_t *large);
+/* JogCon motor: last command nibble and strength (0..15) the guest sent; 0, 0
+ * unless the slot is a connected JogCon. Host force feedback reads it. */
+void sio_get_pad_jogcon_motor(int slot, uint8_t *command, uint8_t *strength);
 
 /* Return current pad button state (for debug server). _slot targets a logical
  * pad 0 .. PSX_MAX_PLAYERS-1. */
 uint16_t sio_get_pad_buttons(void);
 uint16_t sio_get_pad_buttons_slot(int slot);
+struct PSXResolvedDigitalPad;
+int sio_get_resolved_digital_pad(int slot, struct PSXResolvedDigitalPad *out);
 
 /* Side-effect-FREE SIO register peeks for the debug/observability path ONLY.
  * NEVER use these for the guest bus — the guest must call sio_read() (which keeps
@@ -215,11 +235,34 @@ uint16_t sio_get_pad_buttons_slot(int slot);
 uint16_t sio_peek_stat(void);
 uint16_t sio_peek_ctrl(void);
 uint8_t  sio_peek_rx_data(void);
+/* SIO_STAT reads left before a visible ACK clears (side-effect free). */
+int      sio_peek_ack_visible_reads(void);
 
 /* Debug accessors: is a logical pad connected, and is it in analog mode. */
 int sio_get_pad_connected(int slot);
 int sio_get_pad_analog(int slot);
 void sio_get_pad_sticks(int slot, uint8_t out[4]);
+
+/* Native PS1 Mouse port. Device kind is a host preference, retained across
+ * sio_init; default pad ports retain their existing wire/snapshot layout. */
+#define SIO_DEVICE_PAD 0
+#define SIO_DEVICE_MOUSE 1
+#define SIO_DEVICE_GUNCON 3
+#define SIO_GUNCON_NO_LIGHT_X 0x0001u
+#define SIO_GUNCON_NO_LIGHT_Y 0x000Au
+/* Native GunCon: active-low A/trigger/B and little-endian 8-MHz X/scanline Y. */
+void sio_set_guncon_state(int slot,uint16_t buttons,uint16_t x,uint16_t y);
+#define SIO_MOUSE_ACCUM_MAX 1024
+void sio_set_port_device(int slot, int kind);
+int sio_get_port_device(int slot);
+/* Relative counts: +X right, +Y down. Each poll drains at most one signed byte
+ * per axis; accumulated excess carries, bounded to +/-1024 counts. */
+void sio_mouse_add_motion(int slot, int dx, int dy);
+void sio_set_mouse_buttons(int slot, int left, int right);
+/* Report a short host press on the next guest poll even if already released. */
+void sio_mouse_latch_press(int slot, int left, int right);
+void sio_mouse_clear_motion(int slot);
+void sio_mouse_clear_input(int slot);
 
 /* ---- SIO byte-level trace ring buffer ----
  * 1M entries × ~28 B ≈ 32 MB.  At ~600 byte/sec that's ~30 min of history. */

@@ -34,13 +34,19 @@ seeds = "games/armored-core/seeds/ghidra_funcs.txt"
 out_dir = "games/armored-core/generated"
 strict = true
 
+[overlay_build]
+prefer_system_clang = true
+
 [runtime]
+# Fast-forward only. The movie reader polls a RAM queue with a register timeout.
+idle_skip_store_counter_sites = ["0x800A4C94"]
 window_title = "AC1 Recompiled"
 memcard_dir = "saves"
 overlay_cache = true
 
 [video]
 renderer = "opengl"
+render_thread = true
 offer_vulkan = true
 aspect_ratio = "16:9"
 

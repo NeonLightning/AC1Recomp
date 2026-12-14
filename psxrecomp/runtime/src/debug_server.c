@@ -17,8 +17,14 @@
 #endif
 #include <time.h>
 #include "debug_server.h"
+#include "debug_bulk_write.h"
 #include "host_launch_timing.h"
 #include "host_sampler.h"
+#include "headroom_counters.h"
+#include "psx_static_calls.h"
+#include "psx_direct_memory.h"
+#include "savestate.h"
+#include "host_span_ring.h"
 #include "guest_cycle_profile.h"
 #include "host_osd.h"
 #include "psx_video_timing.h"
@@ -45,8 +51,12 @@
 #include "gpu_timeline.h"
 #include "gte_nclip_stats.h"
 #include "present_image_ring.h"
+#include "presentation_gpu.h"
+#include <stdatomic.h>
 #include "load_transition_ring.h"
 #include "cdrom.h"
+#include "psx_disc_tray.h"
+#include "psx_runtime_menu.h"
 #include "sio.h"
 #include "memcard.h"
 #include "spu.h"
@@ -61,13 +71,16 @@
 #include "card_data_writes.h"
 #include "crash_trace.h"
 #include "gpu_gl_renderer.h"
+#include "gpu_fmv_hd.h"
 #include "render_pass.h"
+#include "frame_trace.h"
 #include "mod_plugins.h"   /* psx_mod_render_pass_status */
 #include "lockstep.h"
 #include "guest_tty.h"
 #include "frame_fingerprint.h"
 #include "psx_segment_miss.h"
 #include "psx_rewind.h"
+#include "psx_savestate_menu.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -112,6 +125,7 @@
 #endif
 
 #include "psx_sdl.h"
+#include "debug_socket_io.h"
 
 /* ---- Externs from runtime ---- */
 extern uint32_t i_stat;
@@ -124,10 +138,20 @@ extern uint8_t  psx_read_byte(uint32_t addr);
 extern void     psx_write_byte(uint32_t addr, uint8_t val);
 
 /* ---- Server state ---- */
+static void (*s_host_shutdown)(void);
+
+void debug_server_set_shutdown_callback(void (*shutdown)(void))
+{
+    s_host_shutdown = shutdown;
+}
+
 static sock_t s_listen  = SOCK_INVALID;
 static sock_t s_client  = SOCK_INVALID;
 static int    s_port    = DEFAULT_DEBUG_PORT;
 static int    s_listen_err = 0;   /* platform socket error captured by init */
+#ifdef _WIN32
+static int    s_wsa_started;
+#endif
 
 #define RECV_BUF_SIZE 8192
 static PSX_BSS char s_recv_buf[RECV_BUF_SIZE];
@@ -147,7 +171,15 @@ static SDL_mutex  *s_io_mutex    = NULL;
 static SDL_cond   *s_io_req_cv   = NULL;   /* emu waits on this for a request   */
 static SDL_cond   *s_io_resp_cv  = NULL;   /* I/O waits on this for a response  */
 static volatile int s_io_state   = IO_IDLE;
-static volatile int s_io_running  = 0;
+#if defined(PSX_SDL3)
+static SDL_AtomicInt s_io_running;
+static int io_is_running(void *ctx) { (void)ctx; return SDL_GetAtomicInt(&s_io_running); }
+static void io_set_running(int on) { SDL_SetAtomicInt(&s_io_running, on); }
+#else
+static SDL_atomic_t s_io_running;
+static int io_is_running(void *ctx) { (void)ctx; return SDL_AtomicGet(&s_io_running); }
+static void io_set_running(int on) { SDL_AtomicSet(&s_io_running, on); }
+#endif
 static char  s_io_req[RECV_BUF_SIZE];      /* request line (I/O -> emu)         */
 static char *s_resp_buf = NULL;            /* response bytes (emu -> I/O)       */
 static size_t s_resp_len = 0, s_resp_cap = 0;
@@ -306,6 +338,8 @@ static uint8_t s_axis_st[4]    = { 0x80, 0x80, 0x80, 0x80 };
 /* Test-only controller identity override for set_input/press. -1 follows the
  * selected host device/config; 0/1/2 force digital/DualShock/JogCon. */
 static int s_pad_type_override = -1;
+/* Explicit serial presence while a set_input/press injection is active. */
+static int s_pad_connected_override[2] = { -1, -1 };
 
 /*
  * Exact guest-VBlank input route. A client queues run-length encoded digital
@@ -323,8 +357,11 @@ static uint32_t s_input_route_count = 0;
 static uint32_t s_input_route_index = 0;
 static uint32_t s_input_route_remaining = 0;
 static int      s_input_route_active = 0;
-/* input_route_start at_frame: the route waits for this vblank count, so a
- * route replays on the same guest frames in every run (0 = start now). */
+static unsigned s_input_route_port = 1;
+static int      s_input_route_wait_load = 0;
+static void input_route_loaded(void);
+/* at_frame uses host debug history, which is not restored with a snapshot.
+ * after_load instead waits for a successful native load (0 = start now). */
 static uint64_t s_input_route_start_frame = 0;
 
 /* ---- Frontend turbo override ---- */
@@ -818,10 +855,26 @@ static SregLastEntry *sreg_last_slot(uint32_t tcb)
     return &s_sreg_last[free_idx];
 }
 
+/* Non-focus entries have no retained S-register record. Skip their discarded
+ * TCB reads only when the existing canonical bus has no observer/private owner.
+ * Live LS/DS/read watches, cache isolation and foreign/pending owners retain
+ * the original reads and their effects. This predicate never reads guest RAM. */
+static int sreg_trace_quiet_bus(CPUState *cpu)
+{
+    return cpu->read_word == psx_read_word && cpu->read_half == psx_read_half &&
+        !g_ls_mode && !g_ls_replay_active && !g_ds_recording &&
+        !g_ram_read_watch_active && !g_dma_exec_depth && !g_host_store_depth &&
+        !g_psx_render_pass_active && !g_overlay_flush_pending_cycles &&
+        !(cpu->cop0[12] & 0x10000u) &&
+        (!g_psx_memory_sr_ptr || !(*g_psx_memory_sr_ptr & 0x10000u));
+}
+
 static void sreg_trace_record(uint32_t func_addr)
 {
     CPUState *cpu = debug_cpu_ptr;
     if (!cpu) return;
+    int focus_func = sreg_trace_focus_func(func_addr);
+    if (!focus_func && sreg_trace_quiet_bus(cpu)) return;
 
     uint32_t tcb_ptr_addr = trace_read_word(cpu, 0x00000108u);
     uint32_t tcb = tcb_ptr_addr ? trace_read_word(cpu, tcb_ptr_addr) : 0;
@@ -829,7 +882,6 @@ static void sreg_trace_record(uint32_t func_addr)
     if (tcb == 0 || tcb_phys < 0x0000E000u || tcb_phys >= 0x0000F000u) {
         return;
     }
-    int focus_func = sreg_trace_focus_func(func_addr);
     if (!focus_func) {
         return;
     }
@@ -2207,6 +2259,15 @@ typedef struct {
 } CycWatchEntry;
 static PSX_BSS CycWatchEntry s_cyc_watch_ring[CYC_WATCH_RING_CAP];
 static volatile int s_cyc_watch_armed = 0; /* 1 = recording active */
+static volatile int s_pc_probe_armed = 0;
+
+static void debug_server_watch_interest_refresh(void) {
+    uint32_t interest = g_psx_debug_block_interest &
+                        ~(PSX_DEBUG_BLOCK_CYCLE | PSX_DEBUG_BLOCK_PC);
+    if (s_cyc_watch_armed) interest |= PSX_DEBUG_BLOCK_CYCLE;
+    if (s_pc_probe_armed) interest |= PSX_DEBUG_BLOCK_PC;
+    g_psx_debug_block_interest = interest;
+}
 static uint32_t s_cyc_watch_anchor_phys = 0; /* armed anchor (A / start), masked to phys */
 static uint32_t s_cyc_watch_anchor_raw = 0;  /* armed anchor as supplied (for echo) */
 static uint32_t s_cyc_watch_max_hits = 16;   /* stop after this many hits */
@@ -2263,7 +2324,10 @@ static inline void cyc_watch_observe(uint32_t block_leader_phys)
             e->psx_cycle_count = cyc_now - s_cyc_watch_region_start;  /* Δ(B-A) */
             s_cyc_watch_hits++;
             s_cyc_watch_in_region = 0;
-            if (s_cyc_watch_hits >= s_cyc_watch_max_hits) s_cyc_watch_armed = 0;
+            if (s_cyc_watch_hits >= s_cyc_watch_max_hits) {
+                s_cyc_watch_armed = 0;
+                debug_server_watch_interest_refresh();
+            }
         }
         return;
     }
@@ -2271,6 +2335,7 @@ static inline void cyc_watch_observe(uint32_t block_leader_phys)
     if (block_leader_phys != s_cyc_watch_anchor_phys) return;  /* ── single-anchor ── */
     if (s_cyc_watch_hits >= s_cyc_watch_max_hits) {
         s_cyc_watch_armed = 0;                      /* full: stop sampling */
+        debug_server_watch_interest_refresh();
         return;
     }
     CycWatchEntry *e = &s_cyc_watch_ring[s_cyc_watch_hits];
@@ -2278,7 +2343,10 @@ static inline void cyc_watch_observe(uint32_t block_leader_phys)
     e->pc              = block_leader_phys;
     e->psx_cycle_count = cyc_now;
     s_cyc_watch_hits++;
-    if (s_cyc_watch_hits >= s_cyc_watch_max_hits) s_cyc_watch_armed = 0;
+    if (s_cyc_watch_hits >= s_cyc_watch_max_hits) {
+        s_cyc_watch_armed = 0;
+        debug_server_watch_interest_refresh();
+    }
 }
 
 /* ---- pc_probe: multi-PC block-leader counters + reg samples (default-off) ----
@@ -2312,7 +2380,6 @@ typedef struct {
     uint32_t ot_base;
     uint32_t ot_index;
 } PcProbeSample;
-static volatile int s_pc_probe_armed = 0;
 static int          s_pc_probe_n = 0;
 static PcProbeSlot  s_pc_probe[PC_PROBE_MAX_PCS];
 static PcProbeSample s_pc_probe_samples[PC_PROBE_SAMPLE_CAP];
@@ -2322,6 +2389,7 @@ static uint32_t     s_pc_probe_sample_max = 32;
 static void pc_probe_clear_state(void)
 {
     s_pc_probe_armed = 0;
+    debug_server_watch_interest_refresh();
     s_pc_probe_n = 0;
     s_pc_probe_sample_n = 0;
     memset(s_pc_probe, 0, sizeof(s_pc_probe));
@@ -2673,21 +2741,25 @@ static inline void pc_probe_observe(uint32_t block_leader_phys)
     }
 }
 
+/* Internal cold observers keep their original ordering and live state. */
+#if defined(__GNUC__) || defined(__clang__)
+#define PSX_DEBUG_COLD __attribute__((noinline, cold))
+#elif defined(_MSC_VER)
+#define PSX_DEBUG_COLD __declspec(noinline)
+#else
+#define PSX_DEBUG_COLD
+#endif
+
 /* Exported per-basic-block-leader cycle observer. Emitted by the recompiler at
  * EVERY compiled block leader (under #ifndef PSX_NO_DEBUG_TOOLS, so prod builds
  * emit nothing — zero overhead) so native's cycle observation matches Beetle's
  * (which samples before every instruction). This lets cyc_watch anchor ANY
  * block-leader PC — interior loop tops, prologue exits — not just function
  * entries, which is required for a clean, KNOWN-instruction-sequence ruler.
- * Disarmed cost = one volatile load + return (see cyc_watch_observe). */
-void debug_server_cyc_observe(uint32_t block_leader_phys) {
-#ifdef PSX_NO_DEBUG_TOOLS
-    (void)block_leader_phys;
-    return;
-#else
-    uint32_t phys = block_leader_phys & 0x1FFFFFFFu;
-    g_psx_last_block = phys;
-    if (s_fmv_quiet) return;
+ * New host-generated leaders publish the PC inline and enter here only for
+ * actual observer interest. The public callback remains the conservative
+ * interpreter/older-code/DLL fallback, with the original body and ordering. */
+static PSX_DEBUG_COLD void debug_server_cyc_observe_optional(uint32_t phys) {
     /* ND debug: PSX_ND_WOOD_CLEAR80=1 clears model+184 bit0x80 at the flag-load
      * leader so 0x5CF/'cras' models enter NdIntroWoodBatchSetup's textured path.
      * Fires before lw v1,184(a2) @ AB3C. Default-off. */
@@ -2758,8 +2830,24 @@ void debug_server_cyc_observe(uint32_t block_leader_phys) {
     }
     cyc_watch_observe(phys);
     pc_probe_observe(phys);
-    /* #2 lockstep comparator: per-basic-block compiled-vs-interp check. Self-gates
-     * on the armed frame window; ~free (one branch) when disarmed. */
+}
+
+void debug_server_cyc_observe(uint32_t block_leader_phys) {
+#ifdef PSX_NO_DEBUG_TOOLS
+    (void)block_leader_phys;
+#else
+    uint32_t phys = block_leader_phys & 0x1FFFFFFFu;
+    g_psx_last_block = phys;
+    if (s_fmv_quiet) return;
+    /* These existing address adapters have effects even without an armed
+     * watch. Never skip them based on the watch flags or a guessed title. */
+    if (s_cyc_watch_armed || s_pc_probe_armed ||
+        phys == 0x0006AB3Cu || phys == 0x0006AAF0u ||
+        phys == 0x0006ACFCu || phys == 0x0006AD08u || phys == 0x00069CC4u)
+        debug_server_cyc_observe_optional(phys);
+    /* Lockstep owns private window/function-scope state. g_ls_mode==0 does
+     * NOT mean disarmed: its first leader starts recording. Keep this exact
+     * maintained call (and its own inactive gate), after optional observers. */
     { extern void ls_at_leader(uint32_t, CPUState*); extern CPUState *debug_cpu_ptr;
       ls_at_leader(phys, debug_cpu_ptr); }
 #endif
@@ -4140,12 +4228,13 @@ static const char *thread_kind_name(uint32_t kind)
         case 12: return "fiber_return_restore";
         case 13: return "fiber_dispatch_exit";        /* fiber's psx_dispatch returned, in_exc==0 */
         case 20: return "syscall3_enter";             /* ChangeThread/RFE syscall, in_exc==0 (switch-eligible) */
-        case 24: return "syscall3_enter_in_exc";      /* ChangeThread/RFE syscall, in_exc==1 (forced manual-RFE) */
+        case 24: return "syscall3_enter_in_exc";      /* manual RFE; explicit ChangeThread may move PCB[0] */
         case 26: return "fiber_dispatch_exit_in_exc"; /* fiber's psx_dispatch returned, in_exc==1 */
         case 30: return "inexc_switch_escape";        /* guest moved PCB[0] inside handler -> scheduler escape */
         case 31: return "inexc_switch_defer";
         case 32: return "deferred_switch_escape";
         case 33: return "deferred_switch_stale";
+        case 34: return "syscall3_in_exc_switch";
         default: return "unknown";
     }
 }
@@ -5039,6 +5128,7 @@ static void handle_frame(int id, const char *json)
 static int s_fp_reset_on_load = 0;
 void debug_server_note_savestate_loaded(void)
 {
+    input_route_loaded();
     if (!s_fp_reset_on_load) return;
     s_fp_reset_on_load = 0;
     s_fp = (PsxFrameFingerprint)PSX_FRAME_FINGERPRINT_INIT;
@@ -5331,6 +5421,13 @@ static void handle_write_ram(int id, const char *json)
     send_ok(id);
 }
 
+static void handle_write_bulk(int id, const char *json)
+{
+    const char *error = debug_bulk_write(json);
+    if (error) send_err(id, error);
+    else send_ok(id);
+}
+
 /* geom_correction — is [video] geometry_correction / perspective_texturing
  * actually doing anything on THIS title?
  *
@@ -5431,7 +5528,7 @@ static void handle_geom_correction(int id, const char *json)
 /* host_profile — histogram of the always-on host CPU sampler (host_sampler.c)
  * over a window of the ring: {"cmd":"host_profile","since":SEQ} or
  * {"cmd":"host_profile","frames":N} (the last N guest frames), optional
- * "pass":1 (only samples inside render passes) / "pass":0 (outside), "top":K.
+ * "frame_lo"/"frame_hi" (an absolute guest-frame window), "pass":1 (only samples inside render passes) / "pass":0 (outside), "top":K.
  * Addresses are executable-relative; tools/host_profile.py names them. Take
  * "seq" from one reply as "since" of the next to profile what ran between. */
 static void handle_host_profile(int id, const char *json)
@@ -5443,6 +5540,9 @@ static void handle_host_profile(int id, const char *json)
     const uint64_t oldest = seq > HOST_SAMPLER_CAP ? seq - HOST_SAMPLER_CAP : 0;
     int since = json_get_int(json, "since", -1);
     const int frames = json_get_int(json, "frames", -1);
+    /* Optional absolute guest-frame window (inclusive): profile exactly one hitch. */
+    const int frame_lo_abs = json_get_int(json, "frame_lo", -1);
+    const int frame_hi_abs = json_get_int(json, "frame_hi", -1);
     const int pass = json_get_int(json, "pass", -1);
     int top = json_get_int(json, "top", 60);
     if (top < 1) top = 1;
@@ -5457,6 +5557,8 @@ static void handle_host_profile(int id, const char *json)
         HostSample smp;
         if (!host_sampler_get(i, &smp)) continue;
         if (frames > 0 && (int32_t)(smp.frame - frame_lo) < 0) continue;
+        if (frame_lo_abs >= 0 && smp.frame < (uint32_t)frame_lo_abs) continue;
+        if (frame_hi_abs >= 0 && smp.frame > (uint32_t)frame_hi_abs) continue;
         if (pass >= 0 && (int)smp.in_pass != pass) continue;
         total++;
         int b = 0;
@@ -5467,7 +5569,41 @@ static void handle_host_profile(int id, const char *json)
         }
         counts[b]++;
     }
-    size_t cap = 256 + (size_t)top * 48;
+    /* Where did the samples that are NOT in this executable land? A hitch spent inside the
+     * GL driver, the OS loader or the audio stack shows up here by module name ("modules":
+     * [[name, samples], ...], the exe itself as "(exe)"), where the bare addresses above
+     * cannot be mapped to anything without that module's symbols. */
+    char modnames[24][96]; uint64_t modcount[24]; int nmod = 0;
+#ifdef _WIN32
+    {
+        const HMODULE exe_mod = GetModuleHandleA(NULL);
+        const uint64_t base = host_sampler_image_base();
+        for (int b = 0; b < nb; b++) {
+            HMODULE h = NULL;
+            const char *name = "(unknown)";
+            char path[260];
+            if (rvas[b] == 0) {
+                name = "(non-image pc)";
+            } else if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                          GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                          (LPCSTR)(uintptr_t)(base + rvas[b]), &h) && h) {
+                if (h == exe_mod) name = "(exe)";
+                else if (GetModuleFileNameA(h, path, sizeof path)) {
+                    name = strrchr(path, '\\');
+                    name = name ? name + 1 : path;
+                }
+            }
+            int m = 0;
+            while (m < nmod && strcmp(modnames[m], name) != 0) m++;
+            if (m == nmod) {
+                if (nmod == 24) { m = 23; }
+                else { nmod++; snprintf(modnames[m], sizeof modnames[m], "%s", name); modcount[m] = 0; }
+            }
+            modcount[m] += counts[b];
+        }
+    }
+#endif
+    size_t cap = 256 + (size_t)top * 48 + 24u * 128u;
     char *buf = (char *)malloc(cap);
     if (!buf) { send_err(id, "oom"); return; }
     size_t n = (size_t)snprintf(buf, cap,
@@ -5485,7 +5621,229 @@ static void handle_host_profile(int id, const char *json)
                               (unsigned long long)rvas[best], counts[best]);
         counts[best] = 0;
     }
+    n += (size_t)snprintf(buf + n, cap - n, "],\"modules\":[");
+    for (int m = 0; m < nmod; m++)
+        n += (size_t)snprintf(buf + n, cap - n, "%s[\"%s\",%llu]", m ? "," : "", modnames[m],
+                              (unsigned long long)modcount[m]);
     snprintf(buf + n, cap - n, "]}");
+    send_fmt("%s", buf);
+    free(buf);
+}
+
+static void handle_hr_counters(int id,const char *json)
+{
+    PsxHeadroomFrame current,row;
+    psx_headroom_totals(&current);
+    const uint64_t seq=psx_headroom_sequence();
+    const uint64_t oldest=seq>PSX_HEADROOM_CAP?seq-PSX_HEADROOM_CAP:0;
+    int count=json_get_int(json,"n",0),frames=json_get_int(json,"frames",0);
+    int requested=json_get_int(json,"from",-1);
+    uint64_t from=requested>=0?(uint64_t)requested:oldest;
+    if(frames>0){count=frames;from=seq>(uint64_t)frames?seq-(uint64_t)frames:0;}
+    if(count<0)count=0;if(count>128)count=128;
+    if(from<oldest)from=oldest;if(from>seq)from=seq;
+    if((uint64_t)count>seq-from)count=(int)(seq-from);
+    const size_t cap=16384u+(size_t)count*(PSX_HR_COUNT*24u+192u);
+    char *out=(char *)malloc(cap);if(!out){send_err(id,"alloc failed");return;}
+    size_t n=(size_t)snprintf(out,cap,"{\"id\":%d,\"ok\":true,\"schema\":1,\"enabled\":%s,"
+        "\"frame\":%llu,\"cycles\":%llu,\"seq\":%llu,\"oldest\":%llu,\"capacity\":%u,"
+        "\"history_from\":%llu,\"history_next\":%llu,\"history_limit\":128,",
+        id,psx_headroom_enabled()?"true":"false",(unsigned long long)current.frame,
+        (unsigned long long)current.cycles,(unsigned long long)seq,(unsigned long long)oldest,
+        PSX_HEADROOM_CAP,(unsigned long long)from,(unsigned long long)(from+count));
+    for(unsigned i=0;i<PSX_HR_COUNT;++i)
+        n+=(size_t)snprintf(out+n,cap-n,"\"%s\":%llu,",psx_headroom_field_names[i],
+            (unsigned long long)current.values[i]);
+    n+=(size_t)snprintf(out+n,cap-n,"\"memory_supported\":%s,\"canonical_memory_supported\":true,\"coverage\":{"
+        "\"memory\":\"legacy12 generated-site totals; canonical/inline widths are disjoint value paths; callback dispatch widths are separate work\","
+        "\"memory_widths\":\"native inline RAM/scratch, canonical psx_read/write helper entries, legacy runtime fast RAM; u8/u16/u32\","
+        "\"callback_widths\":\"maintained CPU store macros and native-span/overlay fallback dispatches share host history; u8/u16/u32, backing region opaque; forwarding dispatch and canonical helper work are separate, not additive accesses\","
+        "\"helper_sources\":\"CPU, BIOS, interpreter, host and device callers of canonical helpers; observer/replay entries count even if substituted/refused\","
+        "\"callers\":\"schema2 host samples carry last-entered guest function and exception; group helper time by guest operation\","
+        "\"gpu_hold\":\"explicit drains and implicit catch-up inside synchronous GPU hold; implicit count is a subset\","
+        "\"deadline\":\"earliest advertised at service entry; ties keep scheduler priority\","
+        "\"block_edges\":\"logical IRQ observations; native excludes frozen/replay\"},"
+        "\"excluded\":[\"untraced raw peeks\",\"direct host/device buffer access\"],"
+        "\"missing\":[\"private callback calls outside maintained CPU bus helpers\"],"
+        "\"fields\":[",
+#if defined(PSX_NATIVE_CPU_SPANS) && PSX_NATIVE_CPU_SPANS
+        "true"
+#else
+        "false"
+#endif
+        );
+    for(unsigned i=0;i<PSX_HR_COUNT;++i)
+        n+=(size_t)snprintf(out+n,cap-n,"%s\"%s\"",i?",":"",psx_headroom_field_names[i]);
+    n+=(size_t)snprintf(out+n,cap-n,"],\"history\":[");
+    for(int i=0;i<count;++i) {
+        if(!psx_headroom_get(from+(uint64_t)i,&row))break;
+        n+=(size_t)snprintf(out+n,cap-n,"%s{\"seq\":%llu,\"frame\":%llu,\"cycles\":%llu,"
+            "\"resets\":[\"0x%llX\",\"0x%llX\"],\"counts\":[",i?",":"",
+            (unsigned long long)row.seq,(unsigned long long)row.frame,(unsigned long long)row.cycles,
+            (unsigned long long)row.resets[0],(unsigned long long)row.resets[1]);
+        for(unsigned k=0;k<PSX_HR_COUNT;++k)
+            n+=(size_t)snprintf(out+n,cap-n,"%s%llu",k?",":"",(unsigned long long)row.values[k]);
+        n+=(size_t)snprintf(out+n,cap-n,"]}");
+    }
+    snprintf(out+n,cap-n,"]}");send_fmt("%s",out);free(out);
+}
+
+static void handle_static_call_stats(int id, const char *json)
+{
+    (void)json;
+    extern uint64_t g_disp_tail_seq, g_psx_owner_dispatch_count;
+#if defined(PSX_NATIVE_TAIL_CHAINS) && PSX_NATIVE_TAIL_CHAINS
+    const uint64_t owner_iterations = g_psx_owner_dispatch_count;
+#else
+    const uint64_t owner_iterations = g_disp_tail_seq;
+#endif
+    PsxStaticCallStats stats;
+    psx_static_call_get_stats(&stats);
+    send_fmt("{\"id\":%d,\"ok\":true,\"validity_queries\":%llu,"
+             "\"validity_hits\":%llu,\"validity_verifies\":%llu,"
+             "\"fast_entries\":%llu,\"fast_misses\":%llu,\"text_memcmp_calls\":%llu,\"dispatch_iterations\":%llu}",
+             id, (unsigned long long)stats.validity_queries,
+             (unsigned long long)stats.validity_hits,
+             (unsigned long long)stats.validity_verifies,
+             (unsigned long long)stats.fast_entries,
+             (unsigned long long)stats.fast_misses,
+             (unsigned long long)dirty_ram_text_compare_calls(),
+             (unsigned long long)owner_iterations);
+}
+
+static void handle_direct_memory_stats(int id, const char *json)
+{
+    (void)json;
+    PSXDirectMemoryStats stats;
+    psx_direct_memory_get_stats(&stats);
+    send_fmt("{\"id\":%d,\"ok\":true,\"scope\":\"generated-native-span-accesses\",\"widths\":\"byte-half-word\","
+             "\"load_inline_ram\":%llu,"
+             "\"load_inline_scratch\":%llu,"
+             "\"load_helper_ram\":%llu,"
+             "\"load_helper_scratch\":%llu,"
+             "\"load_helper_mmio\":%llu,"
+             "\"load_helper_other\":%llu,"
+             "\"store_inline_ram\":%llu,"
+             "\"store_inline_scratch\":%llu,"
+             "\"store_helper_ram\":%llu,"
+             "\"store_helper_scratch\":%llu,"
+             "\"store_helper_mmio\":%llu,"
+             "\"store_helper_other\":%llu}",
+             id,
+             (unsigned long long)stats.load_inline_ram,
+             (unsigned long long)stats.load_inline_scratch,
+             (unsigned long long)stats.load_helper_ram,
+             (unsigned long long)stats.load_helper_scratch,
+             (unsigned long long)stats.load_helper_mmio,
+             (unsigned long long)stats.load_helper_other,
+             (unsigned long long)stats.store_inline_ram,
+             (unsigned long long)stats.store_inline_scratch,
+             (unsigned long long)stats.store_helper_ram,
+             (unsigned long long)stats.store_helper_scratch,
+             (unsigned long long)stats.store_helper_mmio,
+             (unsigned long long)stats.store_helper_other);
+}
+
+/* Raw form of the existing host-profile history. Schema 2 is portable little
+ * endian: rva:u64, frame:u32, in_pass:u32, guest_pc:u32, flags:u32. */
+static void handle_hr_profile_dump(int id, const char *json)
+{
+    char path[512];
+    if (!json_get_str(json, "path", path, sizeof path)) { send_err(id, "missing path"); return; }
+    const int frame_lo = json_get_int(json, "frame_lo", -1);
+    const int frame_hi = json_get_int(json, "frame_hi", -1);
+    const uint64_t seq = host_sampler_seq();
+    const uint64_t oldest = seq > HOST_SAMPLER_CAP ? seq - HOST_SAMPLER_CAP : 0;
+    FILE *file = fopen(path, "wb");
+    if (!file) { send_err(id, "open failed"); return; }
+    uint64_t written = 0;
+    for (uint64_t i = oldest; i < seq; ++i) {
+        HostSample sample;
+        if (!host_sampler_get(i, &sample)) continue;
+        if (frame_lo >= 0 && sample.frame < (uint32_t)frame_lo) continue;
+        if (frame_hi >= 0 && sample.frame > (uint32_t)frame_hi) continue;
+        uint8_t bytes[24];
+        for (unsigned j = 0; j < 8; ++j) bytes[j] = (uint8_t)(sample.rva >> (j * 8));
+        const uint32_t words[4] = { sample.frame, sample.in_pass, sample.guest_pc, sample.flags };
+        for (unsigned word = 0; word < 4; ++word)
+            for (unsigned j = 0; j < 4; ++j)
+                bytes[8 + word * 4 + j] = (uint8_t)(words[word] >> (j * 8));
+        if (fwrite(bytes, sizeof bytes, 1, file) != 1) {
+            fclose(file); send_err(id, "write failed"); return;
+        }
+        ++written;
+    }
+    if (fclose(file) != 0) { send_err(id, "close failed"); return; }
+    send_fmt("{\"id\":%d,\"ok\":true,\"supported\":%d,\"schema\":2,"
+             "\"record_bytes\":24,\"guest_pc_kind\":\"last_entered_function\","
+             "\"image_base\":\"0x%llX\",\"seq\":%llu,\"written\":%llu}",
+             id, host_sampler_supported(), (unsigned long long)host_sampler_image_base(),
+             (unsigned long long)seq, (unsigned long long)written);
+}
+
+/* host_span_ring / frame_wall_ring - always-on wall-time rings (host_span_ring.h).
+ *   {"cmd":"host_span_ring","from":SEQ,"n":N}  spans with seq >= from (default: oldest)
+ *     -> {total, oldest, events:[[seq, kind, t0_us, dur_us, frame, emu, arg], ...]}
+ *   {"cmd":"frame_wall_ring","from":SEQ,"n":N} per-guest-frame wall stamps
+ *     -> {total, oldest, now_us, f:[frame, t_us, interp_insns_lo32, static_checks_lo32, page_faults, io_read_kb, ...]}
+ * Both read a window that already happened; nothing is armed. */
+static void handle_host_span_ring(int id, const char *json)
+{
+    const uint64_t total = host_span_total();
+    const uint64_t oldest = total > HOST_SPAN_RING_CAP ? total - HOST_SPAN_RING_CAP : 0;
+    int from_i = json_get_int(json, "from", -1);
+    int n = json_get_int(json, "n", 4096);
+    if (n < 1) n = 1;
+    if (n > (int)HOST_SPAN_RING_CAP) n = (int)HOST_SPAN_RING_CAP;
+    uint64_t from = from_i >= 0 ? (uint64_t)from_i : oldest;
+    if (from < oldest) from = oldest;
+    size_t cap = 160 + (size_t)n * 96;
+    char *buf = (char *)malloc(cap);
+    if (!buf) { send_err(id, "oom"); return; }
+    size_t pos = (size_t)snprintf(buf, cap,
+        "{\"id\":%d,\"ok\":true,\"total\":%llu,\"oldest\":%llu,\"now_us\":%llu,\"events\":[",
+        id, (unsigned long long)total, (unsigned long long)oldest,
+        (unsigned long long)host_clock_us());
+    int first = 1, emitted = 0;
+    for (uint64_t q = from; q < total && emitted < n && pos + 128 < cap; q++) {
+        HostSpan sp;
+        if (!host_span_get(q, &sp)) continue;
+        pos += (size_t)snprintf(buf + pos, cap - pos, "%s[%llu,\"%s\",%llu,%u,%u,%u,%u]",
+            first ? "" : ",", (unsigned long long)q, host_span_kind_name(sp.kind),
+            (unsigned long long)sp.t0_us, sp.dur_us, sp.frame, sp.emu, sp.arg);
+        first = 0; emitted++;
+    }
+    snprintf(buf + pos, cap - pos, "]}");
+    send_fmt("%s", buf);
+    free(buf);
+}
+
+static void handle_frame_wall_ring(int id, const char *json)
+{
+    const uint64_t total = host_frame_stamp_total();
+    const uint64_t oldest = total > HOST_FRAME_STAMP_CAP ? total - HOST_FRAME_STAMP_CAP : 0;
+    int from_i = json_get_int(json, "from", -1);
+    int n = json_get_int(json, "n", 20000);
+    if (n < 1) n = 1;
+    if (n > (int)HOST_FRAME_STAMP_CAP) n = (int)HOST_FRAME_STAMP_CAP;
+    uint64_t from = from_i >= 0 ? (uint64_t)from_i : oldest;
+    if (from < oldest) from = oldest;
+    size_t cap = 192 + (size_t)n * 64;
+    char *buf = (char *)malloc(cap);
+    if (!buf) { send_err(id, "oom"); return; }
+    size_t pos = (size_t)snprintf(buf, cap,
+        "{\"id\":%d,\"ok\":true,\"total\":%llu,\"oldest\":%llu,\"from\":%llu,\"now_us\":%llu,\"stride\":6,\"f\":[",
+        id, (unsigned long long)total, (unsigned long long)oldest,
+        (unsigned long long)from, (unsigned long long)host_clock_us());
+    int first = 1, emitted = 0;
+    for (uint64_t q = from; q < total && emitted < n && pos + 96 < cap; q++) {
+        uint32_t fr, ii, ck, pf, io; uint64_t t;
+        if (!host_frame_stamp_get(q, &fr, &t, &ii, &ck, &pf, &io)) continue;
+        pos += (size_t)snprintf(buf + pos, cap - pos, "%s%u,%llu,%u,%u,%u,%u", first ? "" : ",", fr,
+                                (unsigned long long)t, ii, ck, pf, io);
+        first = 0; emitted++;
+    }
+    snprintf(buf + pos, cap - pos, "]}");
     send_fmt("%s", buf);
     free(buf);
 }
@@ -5979,6 +6337,7 @@ static void handle_timers_state(int id, const char *json)
     uint32_t mode[3], frac[3];
     int32_t irq_line[3];
     timers_get_snapshot(counter, mode, target, irq_line, frac);
+    for (int t = 0; t < 3; ++t) mode[t] &= 0x1FFFu;
     send_fmt("{\"id\":%d,\"ok\":true,\"timers\":["
              "{\"ch\":0,\"counter\":%u,\"mode\":\"0x%04X\",\"target\":%u,"
              "\"irq_line\":%d,\"frac\":%u},"
@@ -6958,23 +7317,25 @@ static void handle_mc_status(int id, const char *json)
     json_escape_string(p1_json, sizeof(p1_json), p1);
     send_fmt("{\"id\":%d,\"ok\":true,"
              "\"slot0\":{\"present\":%s,\"dirty\":%s,\"path\":\"%s\","
-             "\"magic\":\"%c%c\",\"magic_hex\":\"%02X%02X\"},"
+             "\"magic\":\"%c%c\",\"magic_hex\":\"%02X%02X\",\"flush_result\":%d},"
              "\"slot1\":{\"present\":%s,\"dirty\":%s,\"path\":\"%s\","
-             "\"magic\":\"%c%c\",\"magic_hex\":\"%02X%02X\"}}",
+             "\"magic\":\"%c%c\",\"magic_hex\":\"%02X%02X\",\"flush_result\":%d}}",
              id,
              pres0 ? "true" : "false", dirty0 ? "true" : "false", p0_json,
              (m0[0] >= 0x20 && m0[0] < 0x7F) ? m0[0] : '?',
              (m0[1] >= 0x20 && m0[1] < 0x7F) ? m0[1] : '?',
-             m0[0], m0[1],
+             m0[0], m0[1], memcard_last_flush_result(0),
              pres1 ? "true" : "false", dirty1 ? "true" : "false", p1_json,
              (m1[0] >= 0x20 && m1[0] < 0x7F) ? m1[0] : '?',
              (m1[1] >= 0x20 && m1[1] < 0x7F) ? m1[1] : '?',
-             m1[0], m1[1]);
+             m1[0], m1[1], memcard_last_flush_result(1));
 }
 
 static void handle_spu_status(int id, const char *json)
 {
     (void)json;
+    extern uint64_t g_spu_render_blocks, g_spu_sample_deadline_queries;
+    extern uint64_t g_spu_sample_service_checks, g_spu_sample_service_pumps;
     SpuDebugInfo info;
     spu_debug_info(&info);
     /* The DSP-fidelity state (issue #103: SPU IRQ, reverb, noise, sweeps) lives
@@ -6990,6 +7351,8 @@ static void handle_spu_status(int id, const char *json)
              "\"cd_l\":%d,\"cd_r\":%d,"
              "\"key_on_count\":%u,"
              "\"render_frames\":%llu,\"nonzero_frames\":%llu,"
+             "\"render_blocks\":%llu,\"sample_queries\":%llu,"
+             "\"sample_checks\":%llu,\"sample_pumps\":%llu,"
              "\"last_peak\":%d,\"peak\":%d,"
              "\"cd_frames\":%u,\"cd_push_frames\":%llu,"
              "\"cd_overflow_frames\":%llu,\"cd_underflow_frames\":%llu,"
@@ -7011,6 +7374,10 @@ static void handle_spu_status(int id, const char *json)
              info.key_on_count,
              (unsigned long long)info.render_frames,
              (unsigned long long)info.nonzero_frames,
+             (unsigned long long)g_spu_render_blocks,
+             (unsigned long long)g_spu_sample_deadline_queries,
+             (unsigned long long)g_spu_sample_service_checks,
+             (unsigned long long)g_spu_sample_service_pumps,
              info.last_peak,
              info.peak,
              info.cd_frames,
@@ -7057,12 +7424,14 @@ static void handle_spu_voices(int id, const char *json)
         "\"ctrl\":\"0x%04X\",\"main_l\":\"0x%04X\",\"main_r\":\"0x%04X\","
         "\"kon\":\"0x%06X\",\"koff\":\"0x%06X\","
         "\"pmon\":\"0x%06X\",\"non\":\"0x%06X\",\"eon\":\"0x%06X\","
+        "\"noise_lfsr\":\"0x%04X\","
         "\"endx\":\"0x%06X\",\"active_mask\":\"0x%06X\","
         "\"voices\":[",
         id,
         g.ctrl, g.main_vol_l, g.main_vol_r,
         g.kon_latch, g.koff_latch,
         g.pmon, g.non, g.eon,
+        g.noise_lfsr,
         g.endx, g.active_mask);
     if (n > 0) off += (size_t)n;
 
@@ -8087,6 +8456,10 @@ static void handle_set_input(int id, const char *json)
     char val_str[32];
     char layer[16];
     const int pad_type = json_get_int(json, "pad_type", -1);
+    const int connected = json_get_int(json, "connected", -1);
+    if (connected < -1 || connected > 1) {
+        send_err(id, "connected must be -1 (automatic), 0, or 1"); return;
+    }
     if (json_get_str(json, "layer", layer, sizeof(layer)) &&
         strcmp(layer, "host") == 0) {
         s_host_buttons = json_get_str(json, "buttons", val_str, sizeof(val_str))
@@ -8108,12 +8481,14 @@ static void handle_set_input(int id, const char *json)
         send_err(id, "pad_type must be -1 (automatic), 0, 1, or 2"); return;
     }
     if (json_get_int(json, "port", 1) == 2) {
+        s_pad_connected_override[1] = connected;
         s_input_override_p2 = (int)(hex_to_u32(val_str) & 0xFFFFu);
         s_input_frames_p2 = 0;
         send_ok(id);
         return;
     }
     s_pad_type_override = pad_type;
+    s_pad_connected_override[0] = connected;
     s_input_override = (int)hex_to_u32(val_str);
     s_input_frames = 0;
     /* Optional stick override: any of lx/ly/rx/ry (0..255) arms it; omitted
@@ -8149,17 +8524,23 @@ static void handle_press(int id, const char *json)
     int buttons = json_get_int(json, "buttons", -1);
     int frames  = json_get_int(json, "frames", 2);
     const int pad_type = json_get_int(json, "pad_type", -1);
+    const int connected = json_get_int(json, "connected", -1);
+    if (connected < -1 || connected > 1) {
+        send_err(id, "connected must be -1 (automatic), 0, or 1"); return;
+    }
     if (buttons < 0) { send_err(id, "missing buttons"); return; }
     if (pad_type < -1 || pad_type > 2) {
         send_err(id, "pad_type must be -1 (automatic), 0, 1, or 2"); return;
     }
     if (json_get_int(json, "port", 1) == 2) {
+        s_pad_connected_override[1] = connected;
         s_input_override_p2 = buttons & 0xFFFF;
         s_input_frames_p2   = frames;
         send_ok(id);
         return;
     }
     s_pad_type_override = pad_type;
+    s_pad_connected_override[0] = connected;
     s_input_override = buttons;
     s_input_frames   = frames;
     int ax[4] = { json_get_int(json, "lx", -1), json_get_int(json, "ly", -1),
@@ -8187,11 +8568,24 @@ static void handle_rewind_status(int id, const char *json)
 {
     (void)json;
     send_fmt("{\"id\":%d,\"ok\":true,\"enabled\":%s,\"open\":%s,"
-             "\"title_blocked\":%s,\"snaps\":%u}\n",
+             "\"title_blocked\":%s,\"snaps\":%u,\"hd_residency_bytes\":%u}\n",
              id, psx_rewind_enabled() ? "true" : "false",
              psx_rewind_is_open() ? "true" : "false",
              psx_rewind_title_blocked() ? "true" : "false",
-             (unsigned)psx_rewind_snap_count());
+             (unsigned)psx_rewind_snap_count(),
+             (unsigned)psx_rewind_hd_residency_bytes());
+}
+
+static void handle_overlay_status(int id, const char *json)
+{
+    int open, slot, unavailable;
+    (void)json;
+    psx_savestate_menu_get_state(&open, &slot, &unavailable);
+    send_fmt("{\"id\":%d,\"ok\":true,\"save_menu_open\":%s,\"save_slot\":%d,"
+             "\"save_unavailable\":%s,\"rewind_open\":%s,\"rewind_blocked\":%s}",
+             id, open ? "true" : "false", slot, unavailable ? "true" : "false",
+             psx_rewind_is_open() ? "true" : "false",
+             psx_rewind_title_blocked() ? "true" : "false");
 }
 
 static void handle_pad_status(int id, const char *json)
@@ -8235,18 +8629,23 @@ static void handle_pad_status(int id, const char *json)
 static void handle_clear_input(int id, const char *json)
 {
     const int port = json_get_int(json, "port", 0);   /* 0 = both */
+    if (port == 0 || port == (int)s_input_route_port) {
+        s_input_route_active = 0;
+        s_input_route_wait_load = 0;
+        s_input_route_index = 0;
+        s_input_route_remaining = 0;
+    }
     if (port == 0 || port == 2) {
+        s_pad_connected_override[1] = -1;
         s_input_override_p2 = -1;
         s_input_frames_p2 = 0;
     }
     if (port == 2) { send_ok(id); return; }
-    s_input_route_active = 0;
-    s_input_route_index = 0;
-    s_input_route_remaining = 0;
     s_input_override = -1;
     s_input_frames   = 0;
     s_axis_override  = 0;
     s_pad_type_override = -1;
+    s_pad_connected_override[0] = -1;
     s_axis_st[0] = s_axis_st[1] = s_axis_st[2] = s_axis_st[3] = 0x80;
     s_host_layer = 0;
     s_host_buttons = 0xFFFF;
@@ -8259,6 +8658,7 @@ static void handle_input_route_clear(int id, const char *json)
 {
     (void)json;
     s_input_route_active = 0;
+    s_input_route_wait_load = 0;
     s_input_route_count = 0;
     s_input_route_index = 0;
     s_input_route_remaining = 0;
@@ -8293,25 +8693,43 @@ static void handle_input_route_start(int id, const char *json)
     if (s_input_route_count == 0) {
         send_err(id, "input route is empty"); return;
     }
-    s_input_override = -1;
-    s_input_frames = 0;
-    s_axis_override = 0;
-    s_pad_type_override = -1;
+    const int port = json_get_int(json, "port", 1);
+    if (port != 1 && port != 2) {
+        send_err(id, "port must be 1 or 2"); return;
+    }
+    const int at = json_get_int(json, "at_frame", 0);
+    const int after_load = json_get_int(json, "after_load", 0);
+    if (after_load < 0 || after_load > 1 || (after_load && at > 0)) {
+        send_err(id, "after_load must be 0 or 1 and cannot combine with at_frame"); return;
+    }
+    s_input_route_port = (unsigned)port;
+    if (port == 2) {
+        s_input_override_p2 = -1;
+        s_input_frames_p2 = 0;
+    } else {
+        s_input_override = -1;
+        s_input_frames = 0;
+        s_axis_override = 0;
+        s_pad_type_override = -1;
+    }
+    s_pad_connected_override[port - 1] = -1;
     s_input_route_index = 0;
     s_input_route_remaining = s_input_route[0].frames;
-    const int at = json_get_int(json, "at_frame", 0);
     s_input_route_start_frame = at > 0 && (uint64_t)at > s_frame_count ? (uint64_t)at : 0u;
+    s_input_route_wait_load = after_load;
     s_input_route_active = 1;
-    send_fmt("{\"id\":%d,\"ok\":true,\"steps\":%u,\"start_frame\":%llu}\n",
-             id, (unsigned)s_input_route_count,
-             (unsigned long long)(s_input_route_start_frame ? s_input_route_start_frame
-                                                            : s_frame_count));
+    send_fmt("{\"id\":%d,\"ok\":true,\"steps\":%u,\"port\":%u,\"waiting_for_load\":%s,\"start_frame\":%llu}\n",
+             id, (unsigned)s_input_route_count, s_input_route_port,
+             after_load ? "true" : "false",
+             (unsigned long long)(after_load ? 0u : s_input_route_start_frame ? s_input_route_start_frame
+                                                                            : s_frame_count));
 }
 
 static void handle_input_route_stop(int id, const char *json)
 {
     (void)json;
     s_input_route_active = 0;
+    s_input_route_wait_load = 0;
     s_input_route_remaining = 0;
     send_ok(id);
 }
@@ -8320,9 +8738,10 @@ static void handle_input_route_status(int id, const char *json)
 {
     (void)json;
     send_fmt("{\"id\":%d,\"ok\":true,\"active\":%s,\"steps\":%u,"
-             "\"index\":%u,\"remaining\":%u}\n",
+             "\"port\":%u,\"waiting_for_load\":%s,\"index\":%u,\"remaining\":%u}\n",
              id, s_input_route_active ? "true" : "false",
-             (unsigned)s_input_route_count, (unsigned)s_input_route_index,
+             (unsigned)s_input_route_count, s_input_route_port,
+             s_input_route_wait_load ? "true" : "false", (unsigned)s_input_route_index,
              (unsigned)s_input_route_remaining);
 }
 
@@ -8401,6 +8820,26 @@ static void handle_host_launch_timings(int id, const char *json)
     debug_server_send_line(buf);
     free(buf);
     free(events);
+}
+
+/* mod_cmd: {"cmd":"mod_cmd","name":"...","args":"..."} runs a plugin's named
+ * debug command (psx_mod_register_command) and returns its text reply. */
+static void handle_mod_cmd(int id, const char *json)
+{
+    extern int psx_mod_run_command(const char *name, const char *args, char *reply, int cap);
+    char name[64], args[1024], reply[1024], esc[2048];
+    if (!json_get_str(json, "name", name, sizeof name)) { send_err(id, "name required"); return; }
+    if (!json_get_str(json, "args", args, sizeof args)) args[0] = '\0';
+    const int r = psx_mod_run_command(name, args, reply, (int)sizeof reply);
+    if (r == -1) { send_err(id, "unknown mod command"); return; }
+    size_t e = 0;
+    for (const char *p = reply; *p && e + 3 < sizeof esc; p++) {
+        if (*p == '"' || *p == '\\') esc[e++] = '\\';
+        if ((unsigned char)*p >= 0x20) esc[e++] = *p;
+        else if (*p == '\n') { esc[e++] = '\\'; esc[e++] = 'n'; }
+    }
+    esc[e] = '\0';
+    send_fmt("{\"id\":%d,\"ok\":true,\"result\":%d,\"reply\":\"%s\"}\n", id, r, esc);
 }
 
 static void handle_mod_counters(int id, const char *json)
@@ -8518,11 +8957,13 @@ static void handle_ws_hud_mode(int id, const char *json)
 static void handle_ws_tag_stats(int id, const char *json)
 {
     (void)json;
-    GpuWsTagStats hud, bg;
+    GpuWsTagStats hud, bg, hud_roles, world_roles;
     gpu_ws_get_tag_stats(&hud, &bg);
-    const GpuWsTagStats *s[2] = { &hud, &bg };
-    char part[2][256];
-    for (int i = 0; i < 2; i++)
+    extern void gpu_ws_get_role_stats(GpuWsTagStats*, GpuWsTagStats*);
+    gpu_ws_get_role_stats(&hud_roles, &world_roles);
+    const GpuWsTagStats *s[4] = { &hud, &bg, &hud_roles, &world_roles };
+    char part[4][256];
+    for (int i = 0; i < 4; i++)
         snprintf(part[i], sizeof part[i],
                  "{\"tag_calls\":%llu,\"tag_rejected\":%llu,\"hit\":%llu,"
                  "\"stale\":%llu,\"guard_mismatch\":%llu,"
@@ -8533,8 +8974,8 @@ static void handle_ws_tag_stats(int id, const char *json)
                  (unsigned long long)s[i]->stale,
                  (unsigned long long)s[i]->guard_mismatch,
                  s[i]->last_tag_frame, s[i]->last_hit_frame);
-    send_fmt("{\"id\":%d,\"ok\":true,\"frame\":%llu,\"hud\":%s,\"background\":%s}",
-             id, (unsigned long long)s_frame_count, part[0], part[1]);
+    send_fmt("{\"id\":%d,\"ok\":true,\"frame\":%llu,\"hud\":%s,\"background\":%s,\"hud_roles\":%s,\"world_roles\":%s}",
+             id, (unsigned long long)s_frame_count, part[0], part[1], part[2], part[3]);
 }
 
 /* Kernel-image bless state: {"cmd":"kernel_bless"} ->
@@ -8597,6 +9038,39 @@ static void handle_synth_recurse(int id, const char *json)
 
 /* post_aa: post-process anti-aliasing, live. {"cmd":"post_aa"} reads it,
  * {"cmd":"post_aa","mode":0|1|2} sets it (off, fxaa, fxaa_hq). */
+/* bloom: {"cmd":"bloom"} reads; optional "strength" (0..2), "threshold",
+ * and "time" (1: time
+ * each pass; the mean resets on read) set. */
+static void handle_bloom(int id, const char *json)
+{
+    const char *p = strstr(json, "\"strength\"");
+    float strength = -1.0f, threshold = -1.0f;
+    if (p && (p = strchr(p, ':'))) strength = (float)strtod(p + 1, NULL);
+    p = strstr(json, "\"threshold\"");
+    if (p && (p = strchr(p, ':'))) threshold = (float)strtod(p + 1, NULL);
+    GlBloomInfo bi;
+    gl_renderer_bloom_debug(strength, threshold, json_get_int(json, "time", -1), &bi);
+    send_fmt("{\"id\":%d,\"ok\":true,\"strength\":%.3f,\"threshold\":%.3f,"
+             "\"passes\":%llu,\"timed\":%llu,\"us_mean\":%.1f,\"gen_timed\":%llu,"
+             "\"gen_us_mean\":%.1f,\"reused\":%llu}",
+             id, bi.strength, bi.threshold, (unsigned long long)bi.passes,
+             (unsigned long long)bi.us_n, bi.us_mean, (unsigned long long)bi.gen_us_n,
+             bi.gen_us_mean, (unsigned long long)bi.reused);
+}
+
+/* post_shader: {"cmd":"post_shader"} reads the user chain (path, load outcome, live
+ * uniforms); "path" sets it, "" turns it off, the same path reloads it (shader edits). */
+static void handle_post_shader(int id, const char *json)
+{
+    char path[512];
+    if (json_get_str(json, "path", path, sizeof path)) gl_renderer_set_post_shader(path);
+    char info[1536];
+    if (!gl_renderer_post_shader_debug(info, (int)sizeof info)) {
+        send_err(id, "post shader diagnostics exceed response capacity"); return;
+    }
+    send_fmt("{\"id\":%d,\"ok\":true,\"loaded\":%d,%s}", id, gl_renderer_post_shader_loaded(), info);
+}
+
 static void handle_post_aa(int id, const char *json)
 {
     int mode = json_get_int(json, "mode", -1);
@@ -8646,6 +9120,15 @@ static void handle_texture_filter(int id, const char *json)
     int mode = json_get_int(json, "mode", -1);
     if (mode >= 0) gr_set_texture_filter(mode);
     send_fmt("{\"id\":%d,\"ok\":true,\"mode\":%d}", id, gr_texture_filter());
+}
+
+/* dithering: {"cmd":"dithering"} reads, {"cmd":"dithering","mode":0|1|2}
+ * sets [video] dithering live (0 off, 1 on = native grid, 2 fine). */
+static void handle_dithering(int id, const char *json)
+{
+    int mode = json_get_int(json, "mode", -1);
+    if (mode >= 0) gl_renderer_set_dithering(mode);
+    send_fmt("{\"id\":%d,\"ok\":true,\"mode\":%d}", id, gl_renderer_dithering());
 }
 
 static void handle_frame_perf(int id, const char *json)
@@ -8898,21 +9381,29 @@ static void handle_openxr_stats(int id, const char *json) {
              "\"frame_open\":%u,\"result\":%d,\"stage\":\"%s\",\"runtime\":\"%s\","
              "\"last_failure\":\"%s\",\"last_failure_result\":%d,\"view_flags\":%llu,"
              "\"waits\":%llu,\"submitted\":%llu,\"empty\":%llu,\"failures\":%llu,"
-             "\"predicted_time\":%llu,\"ipd_m\":%.6f,\"units_per_meter\":%.6f,"
+             "\"session_generation\":%llu,\"submitted_session_generation\":%llu,"
+             "\"predicted_time\":%llu,\"ipd_m\":%.6f,\"origin_up_dot\":%.6f,"
+             "\"origin_inversion_streak\":%u,\"origin_ambiguous\":%u,\"units_per_meter\":%.6f,"
              "\"gl_version\":%llu,\"min_gl_version\":%llu,\"max_gl_version\":%llu,\"swapchain_format\":%lld,"
              "\"submitted_layer\":%u,\"quad_submitted\":%llu,"
              "\"submitted_source\":%u,\"native_submitted\":%llu,\"submitted_native_frame\":%llu,"
-             "\"quad_distance_m\":%.6f,\"quad_width_m\":%.6f,\"quad_height_m\":%.6f,\"losses\":%llu}", id,s.compiled,s.enabled,
+             "\"quad_distance_m\":%.6f,\"quad_width_m\":%.6f,\"quad_height_m\":%.6f,\"losses\":%llu,"
+             "\"submitted_surfaces\":%u,\"surface_uploads\":%llu,\"surface_failures\":%llu}", id,s.compiled,s.enabled,
              s.initialized,s.running,s.state,s.tracking,s.frame_open,s.result,
              s.stage?s.stage:"off",s.runtime,s.last_failure?s.last_failure:"",s.last_failure_result,
              (unsigned long long)s.view_flags,(unsigned long long)s.waits,
-             (unsigned long long)s.submitted,(unsigned long long)s.empty,
-             (unsigned long long)s.failures,(unsigned long long)s.predicted_time,s.ipd_m,s.units_per_meter,
+              (unsigned long long)s.submitted,(unsigned long long)s.empty,
+              (unsigned long long)s.failures,
+              (unsigned long long)s.session_generation,
+              (unsigned long long)s.submitted_session_generation,
+              (unsigned long long)s.predicted_time,s.ipd_m,
+              s.origin_up_dot,s.origin_inversion_streak,s.origin_ambiguous,s.units_per_meter,
              (unsigned long long)s.gl_version,(unsigned long long)s.min_gl_version,
              (unsigned long long)s.max_gl_version,(long long)s.swapchain_format,s.submitted_layer,
              (unsigned long long)s.quad_submitted,s.submitted_source,
              (unsigned long long)s.native_submitted,(unsigned long long)s.submitted_native_frame,
-             s.quad_distance_m,s.quad_width_m,s.quad_height_m,(unsigned long long)s.losses);
+             s.quad_distance_m,s.quad_width_m,s.quad_height_m,(unsigned long long)s.losses,
+             s.submitted_surfaces,(unsigned long long)s.surface_uploads,(unsigned long long)s.surface_failures);
 }
 static void handle_openxr_views(int id,const char *json) {
     PSXOpenXRStats s; (void)json;psx_openxr_stats(&s);
@@ -8999,12 +9490,16 @@ static void handle_openxr_hands_override(int id,const char *json) {
     int e=!strcmp(hand,"left")?0:!strcmp(hand,"right")?1:-1;
     int k=!strcmp(pose,"grip")?0:!strcmp(pose,"aim")?1:-1;
     int active=json_get_int(json,"active",1),focused=json_get_int(json,"focused",1),flags=json_get_int(json,"flags",15);
-    if(e<0 || k<0 || active<0 || active>1 || focused<0 || focused>1 || flags<0 || flags>15) {
+    int age_ms=json_get_int(json,"age_ms",0);
+    int origin_valid=json_get_int(json,"origin_valid",-1);
+    if(e<0 || k<0 || active<0 || active>1 || focused<0 || focused>1 || flags<0 || flags>15 ||
+       age_ms<0 || age_ms>1000000 || origin_valid<-1 || origin_valid>1) {
         send_err(id,"invalid hand, pose, focus, activity or flags");return;
     }
     PSXModOpenXRHands s={0};s.struct_size=sizeof s;(void)psx_openxr_hands(&s);
     if(!s.synthetic){memset(&s,0,sizeof s);s.struct_size=sizeof s;s.origin_valid=1;s.origin_orientation_xyzw[3]=1;}
-    s.focused=(uint32_t)focused;s.predicted_time=0;
+    if(origin_valid>=0) s.origin_valid=(uint32_t)origin_valid;
+    s.focused=(uint32_t)focused;s.predicted_time=0;s.age_ms=(uint32_t)age_ms;
     PSXModTrackedPose *v=&s.pose[e][k];memset(v,0,sizeof *v);
     v->active=(uint32_t)active;v->flags=(uint32_t)flags;
     const char *pn[3]={"px_mm","py_mm","pz_mm"},*qn[4]={"qx","qy","qz","qw"};
@@ -9018,6 +9513,38 @@ static void handle_openxr_hands_override(int id,const char *json) {
         if(value < -1000000 || value > 1000000){send_err(id,"quaternion components must be -1000000..1000000");return;}
         v->orientation_xyzw[i]=(float)value/1000000;
     }
+    const int sentinel=-100001;
+    const int ox=json_get_int(json,"ox_mm",sentinel);
+    const int oy=json_get_int(json,"oy_mm",sentinel);
+    const int oz=json_get_int(json,"oz_mm",sentinel);
+    if(ox!=sentinel || oy!=sentinel || oz!=sentinel) {
+        if(ox==sentinel || oy==sentinel || oz==sentinel ||
+           ox<-100000 || ox>100000 || oy<-100000 || oy>100000 ||
+           oz<-100000 || oz>100000) {
+            send_err(id,"origin position must provide all ox_mm, oy_mm, oz_mm in -100000..100000");
+            return;
+        }
+        s.origin_position_m[0]=(double)ox/1000;
+        s.origin_position_m[1]=(double)oy/1000;
+        s.origin_position_m[2]=(double)oz/1000;
+    }
+    const int qsentinel=1000001;
+    const int oqx=json_get_int(json,"oqx",qsentinel);
+    const int oqy=json_get_int(json,"oqy",qsentinel);
+    const int oqz=json_get_int(json,"oqz",qsentinel);
+    const int oqw=json_get_int(json,"oqw",qsentinel);
+    if(oqx!=qsentinel || oqy!=qsentinel || oqz!=qsentinel || oqw!=qsentinel) {
+        if(oqx==qsentinel || oqy==qsentinel || oqz==qsentinel || oqw==qsentinel ||
+           oqx<-1000000 || oqx>1000000 || oqy<-1000000 || oqy>1000000 ||
+           oqz<-1000000 || oqz>1000000 || oqw<-1000000 || oqw>1000000) {
+            send_err(id,"origin quaternion must provide all oqx/oqy/oqz/oqw in -1000000..1000000");
+            return;
+        }
+        s.origin_orientation_xyzw[0]=(double)oqx/1000000;
+        s.origin_orientation_xyzw[1]=(double)oqy/1000000;
+        s.origin_orientation_xyzw[2]=(double)oqz/1000000;
+        s.origin_orientation_xyzw[3]=(double)oqw/1000000;
+    }
     if(!psx_openxr_hands_override(&s)){send_err(id,"invalid synthetic pose numbers");return;}
     handle_openxr_hands(id,json);
 }
@@ -9026,6 +9553,32 @@ static void handle_openxr_hands_override(int id,const char *json) {
 /* Debug-only synthetic action sample; axes are signed thousandths [-1000,1000].
  * Explicitly tagged so desktop controls cannot be mistaken for device evidence. */
 #ifndef PSX_NO_DEBUG_TOOLS
+/* openxr_pose_override: test-only synthetic head motion in millimetres, with an optional pitch_deg
+ * look angle, for headless head-motion checks. clear=1 disarms. Each call is absolute. The pitch is
+ * what reaches the defects that only appear when looking down, which no translation can show. */
+static void handle_openxr_pose_override(int id,const char *json) {
+    extern int psx_openxr_pose_override(double,double,double);
+    extern int psx_openxr_pose_pitch_override(double);
+    extern void psx_openxr_pose_clear(void);
+    if(json_get_int(json,"clear",0)){ psx_openxr_pose_clear(); send_fmt("{\"id\":%d,\"ok\":true,\"cleared\":1}",id); return; }
+    int x=json_get_int(json,"x_mm",0),y=json_get_int(json,"y_mm",0),z=json_get_int(json,"z_mm",0);
+    double pitch_deg=(double)json_get_int(json,"pitch_deg",0) +
+        (double)json_get_int(json,"pitch_mdeg",0)/1000.0;
+    /* Validate the complete absolute request before changing either override. */
+    if(x < -10000 || x > 10000 || y < -10000 || y > 10000 ||
+       z < -10000 || z > 10000 || pitch_deg < -90.0 || pitch_deg > 90.0) {
+        send_err(id,"pose must be within +/-10 m and pitch within +/-90 degrees");return;
+    }
+
+    if(!psx_openxr_pose_override((double)x/1000.0,(double)y/1000.0,(double)z/1000.0)){
+        send_err(id,"pose offset must be finite and within +/-10 m");return;
+    }
+    if(!psx_openxr_pose_pitch_override((double)pitch_deg)){
+        send_err(id,"pitch_deg must be finite and within +/-90");return;
+    }
+    send_fmt("{\"id\":%d,\"ok\":true,\"x_mm\":%d,\"y_mm\":%d,\"z_mm\":%d,\"pitch_deg\":%.6f}",id,x,y,z,pitch_deg);
+}
+
 static void handle_openxr_input_override(int id,const char *json) {
     if(json_get_int(json,"clear",0)) psx_openxr_input_override(NULL);
     else {
@@ -9100,6 +9653,12 @@ static void handle_stereo_stats(int id, const char *json) {
              "\"last_eye\":%d,\"last_failure\":\"%s\","
              "\"last_failed_attempt\":%llu,\"last_failed_eye\":%d,"
              "\"last_failed_reason\":\"%s\",\"retained_pair_id\":%llu,"
+             "\"shedding\":%d,\"shed_streak\":%llu,\"shed_streak_ms\":%u,"
+             "\"shed_streak_max\":%llu,\"stale_frames\":%llu,\"budget_resets\":%llu,"
+             "\"budget_ms\":%.3f,\"budget_source\":%u,"
+             "\"checkpoint_saves\":%llu,\"checkpoint_reuses\":%llu,"
+             "\"checkpoint_ram_bytes\":%llu,"
+             "\"last_pair_age_ms\":%llu,"
              "\"last_pair_ms\":%.3f,\"avg_pair_ms\":%.3f,"
              "\"published\":{\"valid\":%u,\"pair_id\":%llu,\"guest_cycle\":%llu,"
              "\"width\":%u,\"height\":%u,\"staged_mask\":%u,\"mode\":%u,\"presents\":%llu},\"captures\":%s}",
@@ -9115,6 +9674,13 @@ static void handle_stereo_stats(int id, const char *json) {
              (unsigned long long)s.last_failed_attempt, s.last_failed_eye,
              s.last_failed_reason ? s.last_failed_reason : "",
              (unsigned long long)s.retained_pair_id,
+             s.shedding, (unsigned long long)s.shed_streak, s.shed_streak_ms,
+             (unsigned long long)s.shed_streak_max, (unsigned long long)s.stale_frames,
+             (unsigned long long)s.budget_resets, s.budget_ms, s.budget_source,
+             (unsigned long long)s.checkpoint_saves,
+             (unsigned long long)s.checkpoint_reuses,
+             (unsigned long long)s.checkpoint_ram_bytes,
+             (unsigned long long)s.last_pair_age_ms,
              s.last_pair_ms, s.avg_pair_ms, g.valid, (unsigned long long)g.pair_id,
              (unsigned long long)g.guest_cycle, g.width, g.height, g.staged_mask,
              g.mode, (unsigned long long)g.presents, captures);
@@ -9139,6 +9705,34 @@ static void handle_render_pass_dump(int id, const char *json)
     if (!json_get_str(json, "path", dir, sizeof dir)) { send_err(id, "missing path"); return; }
     gl_renderer_pass_dump_arm(dir, count);
     send_fmt("{\"id\":%d,\"ok\":true,\"count\":%d}", id, count);
+}
+
+/* frame_trace [format=json|chrome] [max=<n>]: the opt-in stereo/OpenXR frame
+ * trace (frame_trace.c). Capturing requires PSX_FRAME_TRACE=1 at launch; this
+ * command only reads the ring and never runs in the frame path. `max` bounds the
+ * newest records returned (default 240). Both formats are JSON objects, so the
+ * reply embeds the export verbatim. */
+static void handle_frame_trace(int id, const char *json) {
+    char format[16] = "json";
+    int max = json_get_int(json, "max", 240);
+    (void)json_get_str(json, "format", format, sizeof format);
+    if (max < 0) max = 0;
+    int chrome = strcmp(format, "chrome") == 0;
+    int need = chrome ? psx_frame_trace_to_chrome_json(NULL, 0, (uint32_t)max)
+                      : psx_frame_trace_to_json(NULL, 0, (uint32_t)max);
+    if (need <= 0) { send_err(id, "frame trace export failed"); return; }
+    char *buf = (char *)malloc((size_t)need + 1);
+    if (!buf) { send_err(id, "out of memory"); return; }
+    if (chrome) (void)psx_frame_trace_to_chrome_json(buf, need + 1, (uint32_t)max);
+    else (void)psx_frame_trace_to_json(buf, need + 1, (uint32_t)max);
+    send_fmt("{\"id\":%d,\"ok\":true,\"enabled\":%d,\"capacity\":%u,"
+             "\"count\":%llu,\"dropped\":%llu,\"missing\":%llu,"
+             "\"format\":\"%s\",\"max\":%d,\"trace\":%s}",
+             id, psx_frame_trace_enabled(), psx_frame_trace_capacity(),
+             (unsigned long long)psx_frame_trace_committed(),
+             (unsigned long long)psx_frame_trace_dropped(),
+             (unsigned long long)psx_frame_trace_missing(), format, max, buf);
+    free(buf);
 }
 
 /* gl_wide_fast on=<0|1>: native-wide centre-blit fast path. 1 (default) = skip
@@ -9182,6 +9776,32 @@ static void handle_ws_aspect(int id, const char *json)
 }
 
 extern int psx_debug_display_aspect(int num, int den, int adaptive);
+/* perf: host API completion cadence across the active presentation backend. */
+extern int psx_video_telemetry_cadence_json(int window_ms, int reset, char *out, int cap);
+static void handle_perf(int id, const char *json) {
+    char buf[512];
+    psx_video_telemetry_cadence_json(json_get_int(json, "window_ms", 0), json_get_int(json, "reset", 0),
+                           buf, sizeof buf);
+    send_fmt("{\"id\":%d,\"ok\":true,%s}", id, buf);
+}
+
+/* hd_uploads x=<vram x> y=<vram y> -- texture uploads covering that VRAM
+ * point (newest first): hash, size, fragment, whether the pack replaces it. */
+extern int gpu_hd_textures_debug_uploads_at(int x, int y, char *out, size_t cap);
+static void handle_hd_uploads(int id, const char *json) {
+    static char buf[16384];
+    int n = gpu_hd_textures_debug_uploads_at(json_get_int(json, "x", 0), json_get_int(json, "y", 0),
+                                             buf, sizeof buf);
+    send_fmt("{\"id\":%d,\"ok\":true,\"count\":%d,\"uploads\":[%s]}", id, n, buf);
+}
+
+static void handle_fmv_hd(int id, const char *json) {
+    (void)json;
+    char buf[512];
+    gl_renderer_fmv_hd_debug_json(buf, sizeof buf);
+    send_fmt("{\"id\":%d,\"ok\":true,%s}", id, buf);
+}
+
 static void handle_display_aspect(int id, const char *json) {
     int num=json_get_int(json,"num",-1), den=json_get_int(json,"den",-1);
     int adaptive=json_get_int(json,"adaptive",0);
@@ -9214,6 +9834,77 @@ static void handle_debug_key(int id, const char *json)
              (k >= 110 && k <= 112 && psx_debug_toggle_key('a' + (k - 109), msg, (int)sizeof msg));
     for (char *c = msg; *c; c++) if (*c == '"' || *c == '\\') *c = '\'';
     send_fmt("{\"id\":%d,\"ok\":%s,\"state\":\"%s\"}", id, ok ? "true" : "false", msg);
+}
+
+/* host_pause on=<1|0>: push/pop a host pause (host_overlay.h P1). */
+#include "host_overlay.h"
+static void handle_host_pause(int id, const char *json)
+{
+    int on = json_get_int(json, "on", -1);
+    int ok = 1;
+    if (on == 1) ok = psx_host_pause_push("debug");
+    else if (on == 0) psx_host_pause_pop();
+    send_fmt("{\"id\":%d,\"ok\":%s,\"depth\":%d}", id, ok ? "true" : "false",
+             psx_host_pause_depth());
+}
+
+/* menu_host: in-game menu host state (psx_menu_host.h): provider, attached,
+ * open, pause, ui capture, and the video/netplay snapshot. */
+extern int psx_debug_menu_host_json(char *out, size_t cap);
+static void handle_menu_host(int id, const char *json)
+{
+    char body[768];
+    (void)json;
+    psx_debug_menu_host_json(body, sizeof body);
+    send_fmt("{\"id\":%d,\"ok\":true,%s}", id, body);
+}
+
+/* host_key name=<SDL scancode name> down=<1|0> (both when omitted), mod=<SDL mask>. */
+extern int psx_debug_push_host_key(const char *name, int down, int mod);
+static void handle_host_key(int id, const char *json)
+{
+    char name[64] = "";
+    json_get_str(json, "name", name, sizeof name);
+    int down = json_get_int(json, "down", -1);
+    int mod = json_get_int(json, "mod", 0);
+    int ok = down < 0 ? (psx_debug_push_host_key(name, 1, mod) && psx_debug_push_host_key(name, 0, mod))
+                      : psx_debug_push_host_key(name, down, mod);
+    send_fmt("{\"id\":%d,\"ok\":%s}", id, ok ? "true" : "false");
+}
+
+#ifndef PSX_NO_DEBUG_TOOLS
+/* main.cpp defines the restart hook only with debug tools; so does the table. */
+extern int psx_debug_restart_session(int disc);
+static void handle_session_restart(int id, const char *json)
+{
+    if (!psx_debug_restart_session(json_get_int(json, "n", 0))) {
+        send_err(id, "restart requires an unpaused offline session and a valid roster disc");
+        return;
+    }
+    send_ok(id);
+}
+#endif
+
+/* host_button name=<SDL gamepad button> down=<1|0>, both when omitted. */
+extern int psx_debug_push_host_button(const char *name, int down);
+static void handle_host_button(int id, const char *json)
+{
+    char name[64] = "";
+    json_get_str(json, "name", name, sizeof name);
+    int down = json_get_int(json, "down", -1);
+    int ok = down < 0 ? (psx_debug_push_host_button(name, 1) && psx_debug_push_host_button(name, 0))
+                      : psx_debug_push_host_button(name, down);
+    send_fmt("{\"id\":%d,\"ok\":%s}", id, ok ? "true" : "false");
+}
+
+/* host_mouse x=<pt> y=<pt> [wheel=<steps>]: click (or scroll) at a window point. */
+extern int psx_debug_push_host_mouse(float x, float y, int wheel);
+static void handle_host_mouse(int id, const char *json)
+{
+    int ok = psx_debug_push_host_mouse((float)json_get_int(json, "x", 0),
+                                       (float)json_get_int(json, "y", 0),
+                                       json_get_int(json, "wheel", 0));
+    send_fmt("{\"id\":%d,\"ok\":%s}", id, ok ? "true" : "false");
 }
 
 static void handle_ws_nw(int id, const char *json)
@@ -9472,6 +10163,12 @@ static void handle_savestate(int id, const char *json)
     extern int psx_netplay_request_load(int slot);
     int slot = json_get_int(json, "slot", -1);
     if (slot < 0) { send_err(id, "missing slot"); return; }
+    if (slot >= SAVESTATE_SLOTS) {
+        /* Name the real reason: the generic refusal below blamed LLE runs. */
+        send_fmt("{\"id\":%d,\"ok\":false,\"error\":\"slot %d out of range (0..%d)\"}",
+                 id, slot, SAVESTATE_SLOTS - 1);
+        return;
+    }
     char op[16];
     if (!json_get_str(json, "op", op, sizeof(op))) { send_err(id, "missing op"); return; }
     int staged;
@@ -9907,6 +10604,40 @@ static void handle_get_snapshots(int id, const char *json)
  * — which keeps the self-contained static runtime self-contained. */
 #include "png_write.h"   /* png_write_rgb + zlib/CRC helpers (shared with Beetle) */
 
+/* Capture the actual host overlay bitmap without opening or focusing a
+ * desktop window. Input still comes through the normal host pad path. */
+static void handle_overlay_image(int id, const char *json)
+{
+    char panel[32], path[1024];
+    const uint32_t *pixels = NULL;
+    int w = 0, h = 0, present;
+    if (!json_get_str(json, "panel", panel, sizeof(panel)) ||
+        !json_get_str(json, "path", path, sizeof(path))) {
+        send_err(id, "panel and path required"); return;
+    }
+    if (!strcmp(panel, "save_states"))
+        present = psx_savestate_menu_overlay_image(&pixels, &w, &h);
+    else if (!strcmp(panel, "rewind"))
+        present = psx_rewind_overlay_image(&pixels, &w, &h);
+    else { send_err(id, "panel must be save_states or rewind"); return; }
+    if (!present || !pixels || w <= 0 || h <= 0 || w > 2048 || h > 2048) {
+        send_err(id, "overlay is not open"); return;
+    }
+    uint8_t *rgb = (uint8_t *)malloc((size_t)w * h * 3u);
+    if (!rgb) { send_err(id, "overlay allocation failed"); return; }
+    for (int i = 0; i < w * h; ++i) {
+        rgb[i*3] = (uint8_t)(pixels[i] >> 16);
+        rgb[i*3+1] = (uint8_t)(pixels[i] >> 8);
+        rgb[i*3+2] = (uint8_t)pixels[i];
+    }
+    FILE *file = fopen(path, "wb");
+    int ok = file && png_write_rgb(file, rgb, (uint32_t)w, (uint32_t)h);
+    if (file) { if (fclose(file)) ok = 0; }
+    free(rgb);
+    if (!ok) { send_err(id, "overlay PNG write failed"); return; }
+    send_fmt("{\"id\":%d,\"ok\":true,\"width\":%d,\"height\":%d}", id, w, h);
+}
+
 /* Canonical screenshot: writes an 8-bit RGB PNG of the current PSX display to
  * "path" (default psx_screenshot.png in the runtime cwd) and answers with a
  * single metadata line. Registered as "screenshot_file"; the user-facing
@@ -9925,93 +10656,11 @@ static void handle_get_snapshots(int id, const char *json)
  * deterministic runs (GL vs software) can each serve the display for the
  * SAME frame number, giving a pixel-exact renderer-divergence census.
  * GL reads GPU-side truth via the fbo peek; software reads CPU VRAM (its
- * authoritative surface). depth24 scanout frames are tagged and refused
- * (15-bit only). */
-#define DISP_RING_CAP   64    /* full-VRAM entries are 1MB each; 32 frames of
-                               * lookback (~0.3-0.5s) for exact-frame forensics */
-#define DISP_RING_MAX_W 640
-#define DISP_RING_MAX_H 256
-/* Full-VRAM aux capture alongside the display: the entire 1024x512 raw VRAM
- * as the renderer sees it at this frame (GL: FBO truth; SW: CPU truth), so an
- * offline client can micro-cosim ANY prim of the frame — rasterize it from
- * the GP0 ring against the exact same-frame texels/CLUTs — and attribute a
- * bad pixel to sampling vs content. Streamed texture pages and palette
- * cycling make later peeks worthless; only a same-frame capture is evidence. */
-typedef struct {
-    uint32_t frame;
-    uint16_t w, h;
-    uint8_t  depth24, valid;
-    uint16_t *px;                 /* DISP_RING_MAX_W*DISP_RING_MAX_H halfwords */
-    uint16_t *vram;               /* full 1024x512 */
-} DispRingEntry;
-static PSX_BSS DispRingEntry s_disp_ring[DISP_RING_CAP];
-/* Capture mark state (debug_server_capture_mark / capture_mark). */
-static int      s_capture_frozen = 0;
-static uint64_t s_capture_mark_frame = 0;
-static uint64_t s_capture_mark_count = 0;
-static char     s_capture_wide_path[512];
-static int      s_capture_wide_ok = 0;
-static uint16_t     *s_disp_ring_px = NULL;   /* one block for all entries */
-
-static void disp_ring_capture(void)
-{
-    /* Full-VRAM GL readback is intentionally expensive and can perturb the
-     * performance issue being measured. Keep the forensic ring default-on, but
-     * allow a controlled acceptance run to disable continuous capture while
-     * retaining the TCP server and one-shot screenshot command. */
-    static int enabled = -1;
-    if (enabled < 0) {
-        const char *e = getenv("PSX_DISPLAY_RING");
-        enabled = (!e || !*e || *e != '0') ? 1 : 0;
-    }
-    if (!enabled || s_capture_frozen) return;
-    if (!s_disp_ring_px) {
-        size_t per  = (size_t)DISP_RING_MAX_W * DISP_RING_MAX_H;
-        size_t vram = (size_t)1024 * 512;
-        s_disp_ring_px = (uint16_t *)malloc(DISP_RING_CAP * (per + vram) * sizeof(uint16_t));
-        if (!s_disp_ring_px) return;
-        for (int i = 0; i < DISP_RING_CAP; i++) {
-            uint16_t *base = s_disp_ring_px + (size_t)i * (per + vram);
-            s_disp_ring[i].px   = base;
-            s_disp_ring[i].vram = base + per;
-        }
-    }
-    DispRingEntry *e = &s_disp_ring[(uint32_t)(s_frame_count % DISP_RING_CAP)];
-    e->frame = (uint32_t)s_frame_count;
-    e->valid = 0;
-    GpuDisplayInfo di;
-    gpu_get_display_info(&di);
-    if (di.disabled || di.width == 0 || di.height == 0) return;
-    gpu_timeline_note(GTL_DISP_CAPTURE, 0, di.display_x | (di.display_y << 16));
-    uint32_t w = di.width, h = di.height;
-    if (w > DISP_RING_MAX_W) w = DISP_RING_MAX_W;
-    if (h > DISP_RING_MAX_H) h = DISP_RING_MAX_H;
-    e->w = (uint16_t)w; e->h = (uint16_t)h;
-    e->depth24 = (uint8_t)(di.depth24 ? 1 : 0);
-    /* GPU-side truth when the GL raster pipeline is live (scissored pack of
-     * just the display rect + one small readback); CPU VRAM otherwise (the
-     * software backend's authoritative surface). Runs on the present thread,
-     * where the GL context is current. */
-    /* Deferred: with the render thread on, the readback is recorded at this
-     * point of the command stream and filled in by the render thread (ring
-     * readers sync first), instead of a per-frame sync point. */
-    int got = 0;
-    if (di.display_x + w <= 1024 && di.display_y + h <= 512)
-        got = gl_renderer_fbo_peek_deferred((int)di.display_x, (int)di.display_y,
-                                            (int)w, (int)h, e->px);
-    if (!got) {
-        for (uint32_t y = 0; y < h; y++)
-            for (uint32_t x = 0; x < w; x++)
-                e->px[y * w + x] =
-                    gpu_vram_peek((int)(di.display_x + x), (int)(di.display_y + y));
-    }
-    /* Full-VRAM aux capture (same GL-truth/CPU-truth split as the display). */
-    if (!gl_renderer_fbo_peek_deferred(0, 0, 1024, 512, e->vram)) {
-        const uint16_t *v = gpu_get_vram();
-        memcpy(e->vram, v, (size_t)1024 * 512 * sizeof(uint16_t));
-    }
-    e->valid = 1;
-}
+ * authoritative surface). Each entry is the full 1024x512 VRAM plus the
+ * display geometry of that frame, and the PNG is decoded from it with the
+ * same scanout decode as screenshot_file — so 480-line interlaced displays
+ * and depth24 (FMV) frames are served whole, not cropped or refused. */
+#include "display_history.inc"
 
 /* Dump an entry's full-VRAM capture as a raw little-endian u16 blob
  * (1024x512 row-major). */
@@ -10029,6 +10678,7 @@ static void handle_display_ring_aux(int id, const char *json)
     if (!e->valid || e->frame != (uint32_t)f) {
         send_err(id, "frame not in display ring"); return;
     }
+    if (!disp_ring_materialize(e)) { send_err(id,"history readback failed"); return; }
     FILE *fp = fopen(path, "wb");
     if (!fp) { send_err(id, "cannot open file"); return; }
     size_t n1 = fwrite(e->vram, sizeof(uint16_t), (size_t)1024 * 512, fp);
@@ -10069,16 +10719,18 @@ static void handle_display_ring_get(int id, const char *json)
     if (!e->valid || e->frame != (uint32_t)f) {
         send_err(id, "frame not in display ring"); return;
     }
-    if (e->depth24) { send_err(id, "frame is 24bpp scanout (unsupported)"); return; }
-    uint32_t w = e->w, h = e->h;
+    if (!disp_ring_materialize(e)) { send_err(id,"history readback failed"); return; }
+    /* Same clamp and scanout decode as screenshot_file, against this frame's
+     * VRAM snapshot. */
+    uint32_t w = e->di.width;  if (w > 640) w = 640;
+    uint32_t h = e->di.height; if (h > 512) h = 512;
     uint8_t *rgb = (uint8_t *)malloc((size_t)w * h * 3);
     if (!rgb) { send_err(id, "alloc failed"); return; }
-    for (uint32_t i = 0; i < w * h; i++) {
-        uint16_t p = e->px[i];
-        rgb[i * 3 + 0] = (uint8_t)((p & 0x1F) << 3);
-        rgb[i * 3 + 1] = (uint8_t)(((p >> 5) & 0x1F) << 3);
-        rgb[i * 3 + 2] = (uint8_t)(((p >> 10) & 0x1F) << 3);
-    }
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++) {
+            uint8_t *p = rgb + ((size_t)y * w + x) * 3;
+            gpu_display_pixel_rgb_in(e->vram, &e->di, x, y, &p[0], &p[1], &p[2]);
+        }
     FILE *fp = fopen(path, "wb");
     if (!fp) { free(rgb); send_err(id, "cannot open file"); return; }
     int ok = png_write_rgb(fp, rgb, w, h);
@@ -10086,7 +10738,8 @@ static void handle_display_ring_get(int id, const char *json)
     fclose(fp);
     if (!ok) { send_err(id, "png encode failed"); return; }
     send_fmt("{\"id\":%d,\"ok\":true,\"frame\":%d,\"path\":\"%s\","
-             "\"width\":%u,\"height\":%u}", id, f, path, w, h);
+             "\"width\":%u,\"height\":%u,\"depth24\":%d}", id, f, path, w, h,
+             e->di.depth24 ? 1 : 0);
 }
 
 static void handle_screenshot_file(int id, const char *json)
@@ -10379,6 +11032,59 @@ static void handle_dynres_check(int id, const char *json)
     if (dynres_vram_hash() != h0) bad++;
     send_fmt("{\"id\":%d,\"ok\":true,\"hash0\":\"%016llx\",\"mismatches\":%d,"
              "\"restored\":%d,\"steps\":%s}", id, (unsigned long long)h0, bad, start, out);
+}
+
+/* {"cmd":"video_set","internal_resolution":N,"supersample":M} - change the
+ * session's effective internal resolution (lines, 1 native, -1 match display,
+ * -2 auto: match display with dynamic resolution) and/or the supersample
+ * (thousandths, 1000..4000) through the live path the Internal Resolution
+ * mod's option changes use. Neither is a player setting, so nothing is saved:
+ * the next session starts from the mod's choice or the title's baseline.
+ * Invalid values are rejected without applying anything. Returns
+ * the restart bits the change still needs (0 = applied live), the requested
+ * values, and the values the backend actually applied. */
+static void handle_video_set(int id, const char *json)
+{
+    extern void psx_video_current(PsxHostVideoSettings *v);
+    extern unsigned psx_video_apply_live(const PsxHostVideoSettings *next);
+    extern void psx_video_resolution_applied(int *ir, int *ss_milli, int *live_capable,
+                                             int *restart_pending);
+    const int k_absent = -1000000;
+    const int ir = json_get_int(json, "internal_resolution", k_absent);
+    const int ss = json_get_int(json, "supersample", k_absent);
+    if (ir == k_absent && ss == k_absent) {
+        send_err(id, "video_set needs internal_resolution and/or supersample");
+        return;
+    }
+    if (ir != k_absent && !(ir == 1 || ir == -1 || ir == -2 || (ir >= 2 && ir <= 8640))) {
+        send_err(id, "invalid internal_resolution (1 native, -1 match display, -2 auto, "
+                     "2..8640 lines)");
+        return;
+    }
+    if (ss != k_absent && (ss < 1000 || ss > 4000)) {
+        send_err(id, "invalid supersample (1000..4000 thousandths)");
+        return;
+    }
+    PsxHostVideoSettings v;
+    psx_video_current(&v);
+    if (ir != k_absent) v.internal_resolution = ir;
+    if (ss != k_absent) v.supersample_milli = ss;
+    const unsigned restart = psx_video_apply_live(&v);
+    int air = 0, ass = 0, cap = 0, pend = 0;
+    psx_video_resolution_applied(&air, &ass, &cap, &pend);
+    send_fmt("{\"id\":%d,\"ok\":true,\"restart\":%u,\"internal_resolution\":%d,"
+             "\"supersample\":%d,\"applied_internal_resolution\":%d,"
+             "\"applied_supersample\":%d,\"live_capable\":%d,\"restart_pending\":%d}\n",
+             id, restart, v.internal_resolution, v.supersample_milli, air, ass, cap, pend);
+}
+
+static void handle_display_timing(int id, const char *json)
+{
+    (void)json;
+    extern void psx_display_timing_json(char *out, int cap);
+    char timing[4096];
+    psx_display_timing_json(timing, sizeof(timing));
+    send_fmt("{\"id\":%d,\"ok\":true,%s}", id, timing);
 }
 
 static void handle_video_info(int id, const char *json)
@@ -10815,6 +11521,8 @@ static void handle_wide_full(int id, const char *json)
     extern void gl_renderer_sync_cpu(void);
     gl_renderer_sync_cpu();   /* no-op on SW; ensures pending GL frame is flushed */
     int base_x = json_get_int(json, "base_x", 0);
+    /* "alpha":1 writes bit 15 (GL: the surface alpha) as white/black. */
+    int show_alpha = json_get_int(json, "alpha", 0);
     char path[512];
     if (!json_get_str(json, "path", path, sizeof(path)))
         strncpy(path, "psx_wide_full.png", sizeof(path) - 1);
@@ -10833,6 +11541,10 @@ static void handle_wide_full(int id, const char *json)
         for (int x = 0; x < W; x++) {
             uint32_t px = buf[(size_t)y * W + x];
             uint8_t *p = rgb + ((size_t)y * W + x) * 3;
+            if (show_alpha) {
+                p[0] = p[1] = p[2] = (uint8_t)(px >> 24);
+                continue;
+            }
             p[0] = (uint8_t)((px >> 16) & 0xFF);
             p[1] = (uint8_t)((px >> 8) & 0xFF);
             p[2] = (uint8_t)(px & 0xFF);
@@ -10845,6 +11557,61 @@ static void handle_wide_full(int id, const char *json)
     if (!ok) { send_err(id, "png encode failed"); return; }
     send_fmt("{\"id\":%d,\"ok\":true,\"path\":\"%s\",\"width\":%d,\"height\":%d}",
              id, path, W, H);
+}
+
+/* Function-override tier introspection (func_override.h): count + per-entry
+ * {id, addr, calls, guard_misses}. calls == 0 = never reached (wrong address
+ * or path never ran); guard_misses = consults declined by the residency
+ * guard. */
+static void handle_func_override(int id, const char *json)
+{
+    extern int func_override_count(void);
+    extern int func_override_get_ex(int index, char *id_out, size_t id_cap,
+                                    uint32_t *addr_out, uint64_t *calls_out,
+                                    uint64_t *guard_misses_out,
+                                    int *guarded_out, int32_t *credit_out);
+    (void)json;
+    char buf[16 * 1024];
+    int n = snprintf(buf, sizeof(buf),
+                     "{\"id\":%d,\"ok\":true,\"count\":%d,\"overrides\":[",
+                     id, func_override_count());
+    for (int i = 0; i < func_override_count(); i++) {
+        char oid[64];
+        uint32_t addr = 0;
+        uint64_t calls = 0, misses = 0;
+        int guarded = 0;
+        int32_t credit = 0;
+        char creditstr[16];
+        if (!func_override_get_ex(i, oid, sizeof(oid), &addr, &calls,
+                                  &misses, &guarded, &credit))
+            break;
+        /* credit: the declared cycle policy — a number (fixed per-call
+         * charge) or the string "self" (the body charges its own). */
+        if (credit < 0)
+            snprintf(creditstr, sizeof(creditstr), "\"self\"");
+        else
+            snprintf(creditstr, sizeof(creditstr), "%d", credit);
+        /* Clamp before advancing: snprintf returns the length it WOULD have
+         * written, so on truncation an unclamped n exceeds sizeof(buf) and
+         * the next sizeof(buf) - n underflows to a huge size_t. The 256-byte
+         * headroom check below keeps that unreachable at today's caps, but
+         * raising FO_MAX_ID or FO_MAX_OVERRIDES must not silently turn this
+         * into an overflow. */
+        const int w = snprintf(buf + n, sizeof(buf) - (size_t)n,
+                      "%s{\"id\":\"%s\",\"addr\":\"0x%08X\",\"calls\":%llu,"
+                      "\"guard_misses\":%llu,\"guarded\":%d,\"credit\":%s}",
+                      i ? "," : "", oid, addr,
+                      (unsigned long long)calls, (unsigned long long)misses,
+                      guarded, creditstr);
+        if (w < 0) break;
+        n += w;
+        if ((size_t)n >= sizeof(buf) - 256) {
+            n = (int)(sizeof(buf) - 256);
+            break;
+        }
+    }
+    snprintf(buf + n, sizeof(buf) - (size_t)n, "]}");
+    send_fmt("%s", buf);
 }
 
 static void handle_vram_peek(int id, const char *json)
@@ -10995,7 +11762,7 @@ extern uint64_t gl_renderer_pres_total(void);
 
 static void handle_gl_present_ring(int id, const char *json)
 {
-    static const char *path_name[6] = { "vram", "wide", "cpu", "blank", "interp", "stereo" };
+    static const char *path_name[7] = { "vram", "wide", "cpu", "blank", "interp", "stereo", "geometry" };
     int n = json_get_int(json, "n", 300);
     if (n < 1) n = 1;
     if (n > 4096) n = 4096;
@@ -11014,7 +11781,7 @@ static void handle_gl_present_ring(int id, const char *json)
         pos += snprintf(buf + pos, bufsz - pos,
                         "%s[%llu,%u,\"%s\",%u,[%d,%d,%d,%d],[%d,%d,%d,%d],[%u,%u,%u],%u,[%u,%u,%u,%u]]",
                         first ? "" : ",", (unsigned long long)s, e.frame,
-                        e.path < 6 ? path_name[e.path] : "?", e.t_ms,
+                        e.path < 7 ? path_name[e.path] : "?", e.t_ms,
                         e.dx, e.dy, e.w, e.h, e.lx, e.ly, e.lw, e.lh,
                         e.px_r, e.px_g, e.px_b, e.glerr,
                         e.src_r, e.src_g, e.src_b, e.src_valid);
@@ -11317,7 +12084,7 @@ static inline int is_card_critical_addr(uint32_t phys) {
             * (slot 0 — the success event) and HwCARD-NEW invisible. */
            (phys >= 0x0000E028u && phys < 0x0000E0ECu);
 }
-static void card_trace_record(uint32_t phys, uint32_t old_val, uint32_t new_val, uint8_t width) {
+static PSX_DEBUG_COLD void card_trace_record(uint32_t phys, uint32_t old_val, uint32_t new_val, uint8_t width) {
     uint64_t seq = s_card_trace_seq++;
     CardTraceEntry *e = &s_card_trace[seq & (CARD_TRACE_CAP - 1u)];
     e->seq = seq; e->phys = phys; e->old_val = old_val; e->new_val = new_val;
@@ -11367,17 +12134,88 @@ static void handle_card_trace_dump(int id, const char *json)
     free(out);
 }
 
+/* Derived optional-write routing, owned by the same emulation-thread range
+ * configuration as the recorders. No guest data or event is cached here.
+ * RAM covers every supported backing size; scratch has one conservative page.
+ * Unrepresented addresses retain the old exact scanning path. */
+#define DEBUG_WRITE_INTEREST_SHIFT 12u
+#define DEBUG_WRITE_INTEREST_RAM_PAGES ((8u * 1024u * 1024u) >> DEBUG_WRITE_INTEREST_SHIFT)
+#define DEBUG_WRITE_INTEREST_SCRATCH DEBUG_WRITE_INTEREST_RAM_PAGES
+static uint8_t s_debug_write_interest[DEBUG_WRITE_INTEREST_RAM_PAGES + 1u];
+static unsigned s_debug_write_interest_enabled;
+static int s_debug_write_interest_dirty = 1;
+
+static void debug_server_write_interest_invalidate(void) {
+    s_debug_write_interest_dirty = 1;
+}
+
+static void debug_server_write_interest_add(uint32_t lo, uint32_t hi, unsigned mask) {
+    const uint32_t ram_end = DEBUG_WRITE_INTEREST_RAM_PAGES << DEBUG_WRITE_INTEREST_SHIFT;
+    if (hi <= lo) return;
+    if (lo < ram_end) {
+        const uint32_t end = hi < ram_end ? hi : ram_end;
+        for (uint32_t page = lo >> DEBUG_WRITE_INTEREST_SHIFT;
+             page <= ((end - 1u) >> DEBUG_WRITE_INTEREST_SHIFT); ++page)
+            s_debug_write_interest[page] |= (uint8_t)mask;
+    }
+    if (lo < 0x1F800400u && hi > 0x1F800000u)
+        s_debug_write_interest[DEBUG_WRITE_INTEREST_SCRATCH] |= (uint8_t)mask;
+}
+
+static PSX_DEBUG_COLD void debug_server_write_interest_rebuild(void) {
+    memset(s_debug_write_interest, 0, sizeof s_debug_write_interest);
+    s_debug_write_interest_enabled = 0;
+    if (s_wtrace_trans && s_wtrace_trans_range_count > 0) {
+        s_debug_write_interest_enabled |= 1u;
+        for (int i = 0; i < s_wtrace_trans_range_count; ++i)
+            debug_server_write_interest_add(s_wtrace_trans_ranges[i].lo, s_wtrace_trans_ranges[i].hi, 1u);
+    }
+    if (s_wtrace_boot && s_wtrace_boot_range_count > 0) {
+        s_debug_write_interest_enabled |= 2u;
+        for (int i = 0; i < s_wtrace_boot_range_count; ++i)
+            debug_server_write_interest_add(s_wtrace_boot_ranges[i].lo, s_wtrace_boot_ranges[i].hi, 2u);
+    }
+    if (s_wtrace && s_wtrace_range_count > 0) {
+        s_debug_write_interest_enabled |= 4u;
+        for (int i = 0; i < s_wtrace_range_count; ++i)
+            debug_server_write_interest_add(s_wtrace_ranges[i].lo, s_wtrace_ranges[i].hi, 4u);
+    }
+    s_debug_write_interest_dirty = 0;
+}
+
+static inline unsigned debug_server_write_interest_lookup(uint32_t phys) {
+    if (s_debug_write_interest_dirty) debug_server_write_interest_rebuild();
+    if (phys < (DEBUG_WRITE_INTEREST_RAM_PAGES << DEBUG_WRITE_INTEREST_SHIFT))
+        return s_debug_write_interest[phys >> DEBUG_WRITE_INTEREST_SHIFT];
+    if (phys >= 0x1F800000u && phys < 0x1F800400u)
+        return s_debug_write_interest[DEBUG_WRITE_INTEREST_SCRATCH];
+    return s_debug_write_interest_enabled;
+}
+
+/* Only optional recorder dispatch is cold. Catch-all/fingerprint/live event
+ * recording stays in the hot function, before the real memory mutation. Boot
+ * dispatch must continue after its storage is full: it still counts matches. */
+static PSX_DEBUG_COLD void debug_server_trace_write_optional(uint32_t phys,
+    uint32_t old_val, uint32_t new_val, uint8_t width, unsigned observers) {
+    if (observers & 1u) wtrace_transition_record(phys, old_val, new_val, width);
+    if (observers & 2u) wtrace_boot_record(phys, old_val, new_val, width);
+    if (observers & 4u) {
+        for (int i = 0; i < s_wtrace_range_count; i++) {
+            if (phys >= s_wtrace_ranges[i].lo && phys < s_wtrace_ranges[i].hi) {
+                wtrace_record(phys, old_val, new_val, width);
+                return;
+            }
+        }
+    }
+}
+
 /* Multi-range check called from memory.c write paths.
  * Iterates up to 8 ranges; records if any match.
  * The always-on catch-all ring is recorded UNCONDITIONALLY first so
  * late-connecting probes can still see recent writes without arming. */
-void debug_server_trace_write_check(uint32_t phys, uint32_t old_val,
+static void history_record_live_write(uint32_t phys, uint32_t old_val,
                                     uint32_t new_val, uint8_t width)
 {
-#ifdef PSX_NO_DEBUG_TOOLS
-    (void)phys; (void)old_val; (void)new_val; (void)width;
-    return;
-#endif
     /* Render passes are rolled back; keep them out of the live timeline's
      * fingerprints and write traces (docs/RENDER_PASSES.md). */
     if (g_psx_render_pass_active) return;
@@ -11385,9 +12223,9 @@ void debug_server_trace_write_check(uint32_t phys, uint32_t old_val,
         if (psx_fp_write_eligible(phys, psx_ram_live_bytes())) psx_fp_note_quiet(&s_fp);
         return;
     }
-    if (is_card_critical_addr(phys)) card_trace_record(phys, old_val, new_val, width);
+    if (phys < 0x10000u && is_card_critical_addr(phys)) card_trace_record(phys, old_val, new_val, width);
     fp_record_write(phys, new_val, g_debug_last_store_pc);
-    {
+    if (s_rec_frame >= 0) {
         uint32_t ra = debug_cpu_ptr ? debug_cpu_ptr->gpr[31] : 0;
         if (phys < psx_ram_live_bytes())
             rec_event(REC_KIND_RAM_W, phys, new_val, g_debug_last_store_pc, ra);
@@ -11395,25 +12233,26 @@ void debug_server_trace_write_check(uint32_t phys, uint32_t old_val,
             rec_event(REC_KIND_SP_W, phys, new_val, g_debug_last_store_pc, ra);
     }
     wtrace_all_record(phys, new_val, width);
-    wtrace_transition_record(phys, old_val, new_val, width);
-    wtrace_boot_record(phys, old_val, new_val, width);
-    if (s_wtrace_range_count == 0) return;
-    for (int i = 0; i < s_wtrace_range_count; i++) {
-        if (phys >= s_wtrace_ranges[i].lo && phys < s_wtrace_ranges[i].hi) {
-            wtrace_record(phys, old_val, new_val, width);
-            return;
-        }
-    }
+    if (!s_debug_write_interest_dirty && !s_debug_write_interest_enabled) return;
+    unsigned observers = debug_server_write_interest_lookup(phys);
+    if (old_val == new_val) observers &= ~1u;
+    if (observers)
+        debug_server_trace_write_optional(phys, old_val, new_val, width, observers);
+}
+
+/* One producer for canonical, admitted inline, host and DLL stores. Keep the
+ * old public entry point for callers; the shared core never pumps commands,
+ * changes RAM or advances guest/device time. */
+void debug_server_trace_write_check(uint32_t phys, uint32_t old_val,
+                                    uint32_t new_val, uint8_t width)
+{
+    history_record_live_write(phys, old_val, new_val, width);
 }
 
 /* MMIO write trace — called from memory.c mmio_write32/16/8. */
 void debug_server_trace_mmio_write(uint32_t addr, uint32_t val, uint8_t width)
 {
     if (g_psx_render_pass_active) return;   /* rolled back: not live */
-#ifdef PSX_NO_DEBUG_TOOLS
-    (void)addr; (void)val; (void)width;
-    return;
-#endif
     if (s_fmv_quiet) { psx_fp_note_quiet(&s_fp); return; }
     /* First-divergence fingerprint + frame recorder also see device writes. */
     fp_record_mmio(addr, val, g_debug_last_store_pc);
@@ -11458,10 +12297,7 @@ void debug_server_trace_mmio_write(uint32_t addr, uint32_t val, uint8_t width)
  * livelock that polls them. `val` is the value the CPU actually loaded. */
 void debug_server_trace_mmio_read(uint32_t addr, uint32_t val, uint8_t width)
 {
-#ifdef PSX_NO_DEBUG_TOOLS
-    (void)addr; (void)val; (void)width;
-    return;
-#endif
+    if (g_psx_render_pass_active) return;
     if (s_fmv_quiet) return;
     rec_event(REC_KIND_MMIO_R, addr, val, g_debug_last_store_pc,
               debug_cpu_ptr ? debug_cpu_ptr->gpr[31] : 0);
@@ -11508,6 +12344,7 @@ static void handle_wtrace_range(int id, const char *json)
     s_wtrace_ranges[0].lo = lo;
     s_wtrace_ranges[0].hi = hi;
     s_wtrace_range_count = (lo != hi) ? 1 : 0;
+    debug_server_write_interest_invalidate();
     send_fmt("{\"id\":%d,\"ok\":true,\"lo\":\"0x%08X\",\"hi\":\"0x%08X\"}",
              id, lo, hi);
 }
@@ -11521,6 +12358,7 @@ static void handle_wtrace_add(int id, const char *json)
     if (!json_get_str(json, "lo", lo_str, sizeof(lo_str))) { send_err(id, "missing lo"); return; }
     if (!json_get_str(json, "hi", hi_str, sizeof(hi_str))) { send_err(id, "missing hi"); return; }
     int slot = s_wtrace_range_count++;
+    debug_server_write_interest_invalidate();
     s_wtrace_ranges[slot].lo = hex_to_u32(lo_str) & 0x1FFFFFFFu;
     s_wtrace_ranges[slot].hi = hex_to_u32(hi_str) & 0x1FFFFFFFu;
     send_fmt("{\"id\":%d,\"ok\":true,\"slot\":%d,\"lo\":\"0x%08X\",\"hi\":\"0x%08X\"}",
@@ -11537,6 +12375,7 @@ static void handle_wtrace_del(int id, const char *json)
     for (int i = slot; i < s_wtrace_range_count - 1; i++)
         s_wtrace_ranges[i] = s_wtrace_ranges[i + 1];
     s_wtrace_range_count--;
+    debug_server_write_interest_invalidate();
     send_ok(id);
 }
 
@@ -11546,6 +12385,7 @@ static void handle_wtrace_disarm_all(int id, const char *json)
 {
     (void)json;
     s_wtrace_range_count = 0;
+    debug_server_write_interest_invalidate();
     send_ok(id);
 }
 
@@ -11579,6 +12419,7 @@ static void cyc_watch_arm(uint32_t raw, uint32_t end_raw, int n)
     if (n > CYC_WATCH_RING_CAP) n = CYC_WATCH_RING_CAP;
     /* Disarm first so the hot path can't sample mid-reset. */
     s_cyc_watch_armed = 0;
+    debug_server_watch_interest_refresh();
     s_cyc_watch_anchor_raw  = raw;
     s_cyc_watch_anchor_phys = raw & 0x1FFFFFFFu;
     s_cyc_watch_end_raw     = end_raw;
@@ -11591,6 +12432,7 @@ static void cyc_watch_arm(uint32_t raw, uint32_t end_raw, int n)
     s_cyc_watch_last_cycle  = 0xFFFFFFFFFFFFFFFFull;
     memset(s_cyc_watch_ring, 0, sizeof(s_cyc_watch_ring));
     s_cyc_watch_armed = 1;
+    debug_server_watch_interest_refresh();
 }
 
 /* cyc_watch — arm an anchor PC. {"pc":"0x...","n":16}. Clears the ring,
@@ -11649,6 +12491,7 @@ static void handle_cyc_watch_clear(int id, const char *json)
 {
     (void)json;
     s_cyc_watch_armed = 0;
+    debug_server_watch_interest_refresh();
     s_cyc_watch_hits  = 0;
     s_cyc_watch_anchor_phys = 0;
     s_cyc_watch_anchor_raw  = 0;
@@ -11684,6 +12527,7 @@ static void handle_pc_probe_arm(int id, const char *json)
         return;
     }
     s_pc_probe_armed = 1;
+    debug_server_watch_interest_refresh();
     send_fmt("{\"id\":%d,\"ok\":true,\"armed\":1,\"n_pcs\":%d,\"sample_max\":%u,\"nd_intro\":%d}",
              id, s_pc_probe_n, s_pc_probe_sample_max, nd);
 }
@@ -11818,19 +12662,59 @@ static void handle_irq_exc_stats(int id, const char *json)
 
 /* dma_hold_stats: cumulative totals for CPU holds on kicked GPU linked-list
  * walks (dma.c), split by kicks made inside an exception handler. */
+static void handle_pgxp_hook_stats(int id, const char *json)
+{
+    (void)json;
+    PGXPHookStats s;
+    pgxp_get_hook_stats(&s);
+    send_fmt("{\"id\":%d,\"ok\":true,\"active_only\":true,"
+             "\"alu\":%llu,\"load\":%llu,\"store\":%llu,\"cop2\":%llu,"
+             "\"muldiv\":%llu,\"plain_batches\":%llu,\"plain_registers\":%llu,"
+             "\"native_words_captured\":%llu,\"native_words_published\":%llu,"
+             "\"native_sxy_imports\":%llu,\"native_clobbers\":%llu,\"native_gpr_imports\":%llu,"
+             "\"operations\":%llu,\"operation_refusals\":%llu,\"operation_alu\":%llu,"
+             "\"operation_loads\":%llu,\"operation_stores\":%llu}",
+             id, (unsigned long long)s.alu, (unsigned long long)s.load,
+             (unsigned long long)s.store, (unsigned long long)s.cop2,
+             (unsigned long long)s.muldiv, (unsigned long long)s.plain_batches,
+             (unsigned long long)s.plain_registers,
+             (unsigned long long)s.native_words_captured,
+             (unsigned long long)s.native_words_published,
+             (unsigned long long)s.native_sxy_imports,
+             (unsigned long long)s.native_clobbers,
+             (unsigned long long)s.native_gpr_imports,
+             (unsigned long long)s.operations, (unsigned long long)s.operation_refusals,
+             (unsigned long long)s.operation_alu, (unsigned long long)s.operation_loads,
+             (unsigned long long)s.operation_stores);
+}
+
 static void handle_dma_hold_stats(int id, const char *json)
 {
     (void)json;
     DMAGpuHoldStats st;
+    DMAGpuNativeStats native;
+    dma_debug_get_gpu_native(&native);
+    uint64_t host_nodes,host_words;
+    extern void dma_debug_host_draw(uint64_t*,uint64_t*);
+    dma_debug_host_draw(&host_nodes,&host_words);
     dma_debug_get_gpu_hold(&st, NULL);
     send_fmt("{\"id\":%d,\"ok\":true,\"frame\":%llu,\"count\":%llu,\"held_cycles\":%llu,"
              "\"host_us\":%llu,\"words\":%llu,\"steps\":%llu,\"exc_count\":%llu,"
-             "\"exc_held_cycles\":%llu,\"exc_host_us\":%llu}",
+             "\"exc_held_cycles\":%llu,\"exc_host_us\":%llu,"
+             "\"host_draw_nodes\":%llu,\"host_draw_words\":%llu,"
+             "\"native_lists\":%llu,\"native_nodes\":%llu,\"native_words\":%llu,"
+             "\"native_direct_words\":%llu,\"native_observed_words\":%llu,\"native_service_requests\":%llu,"
+             "\"native_fallbacks\":%llu}",
              id, (unsigned long long)s_frame_count,
              (unsigned long long)st.count, (unsigned long long)st.held_cycles,
              (unsigned long long)st.host_us, (unsigned long long)st.words,
              (unsigned long long)st.steps, (unsigned long long)st.exc_count,
-             (unsigned long long)st.exc_held_cycles, (unsigned long long)st.exc_host_us);
+             (unsigned long long)st.exc_held_cycles, (unsigned long long)st.exc_host_us,
+             (unsigned long long)host_nodes,(unsigned long long)host_words,
+             (unsigned long long)native.lists, (unsigned long long)native.nodes,
+             (unsigned long long)native.words, (unsigned long long)native.direct_words,
+             (unsigned long long)native.observed_words,
+             (unsigned long long)native.service_requests, (unsigned long long)native.fallbacks);
 }
 
 /* dma_hold_ring: newest `count` held kicks (default 256, max ring cap),
@@ -13361,7 +14245,12 @@ static void handle_quit(int id, const char *json)
     (void)json;
     send_ok(id);
     psx_crash_trace_set_exit_origin("tcp_quit");
-    debug_server_shutdown();
+    /* Drain compiler/overlay workers before CRT teardown can join their static
+     * services while a loader thread still owns DLL initialization locks. */
+    if (s_host_shutdown)
+        s_host_shutdown();
+    else
+        debug_server_shutdown();
     exit(0);
 }
 
@@ -13818,6 +14707,50 @@ static void handle_cd_read_log(int id, const char *json)
  * pure query. Selecting the already-mounted disc still cycles the tray, which
  * is what a player pressing eject would get.
  */
+
+static void handle_disc_tray_log(int id, const char *json)
+{
+    (void)json;
+    const PsxDiscTrayEvent *events;
+    const uint64_t total = psx_disc_tray_log(&events);
+    const uint64_t first = total > PSX_DISC_TRAY_LOG_CAP ? total - PSX_DISC_TRAY_LOG_CAP : 0;
+    char buf[12288];
+    int w = snprintf(buf, sizeof buf, "{\"id\":%d,\"ok\":true,\"total\":%llu,\"events\":[",
+                     id, (unsigned long long)total);
+    for (uint64_t n = first; n < total; ++n) {
+        const PsxDiscTrayEvent *e = &events[n % PSX_DISC_TRAY_LOG_CAP];
+        w += snprintf(buf + w, sizeof buf - (size_t)w,
+            "%s{\"seq\":%llu,\"cycle\":%llu,\"origin\":\"%s\",\"requested\":%d,"
+            "\"from\":%d,\"to\":%d,\"result\":\"%s\",\"rewind_dropped\":%d}",
+            n == first ? "" : ",", (unsigned long long)e->seq,
+            (unsigned long long)e->cycle, psx_disc_tray_origin_name(e->origin),
+            e->requested, e->from_disc, e->to_disc, psx_disc_tray_result_name(e->result),
+            e->rewind_dropped);
+    }
+    snprintf(buf + w, sizeof buf - (size_t)w, "]}");
+    send_fmt("%s", buf);
+}
+
+static void handle_runtime_menu(int id, const char *json)
+{
+    char op[32] = {0};
+    json_get_str(json, "op", op, sizeof op);
+    int ok = 1;
+    if (!strcmp(op, "open")) ok = psx_runtime_menu_open();
+    else if (!strcmp(op, "close")) psx_runtime_menu_close();
+    else if (!strcmp(op, "select")) ok = psx_runtime_menu_select_disc(json_get_int(json, "n", 0));
+    else if (!strcmp(op, "insert")) ok = psx_runtime_menu_insert();
+    else if (!strcmp(op, "input")) psx_runtime_menu_input(json_get_int(json, "button", -1), 0);
+    else if (op[0] && strcmp(op, "status")) ok = 0;
+    const PsxDiscTrayEvent *events;
+    uint64_t total = psx_disc_tray_log(&events);
+    const PsxDiscTrayEvent *last = total ? &events[(total - 1) % PSX_DISC_TRAY_LOG_CAP] : NULL;
+    send_fmt("{\"id\":%d,\"ok\":%s,\"open\":%s,\"selected\":%d,\"mounted\":%d,"
+             "\"tray_events\":%llu,\"last_result\":%d}", id, ok ? "true" : "false",
+             psx_runtime_menu_is_open() ? "true" : "false", psx_runtime_menu_selected_disc(),
+             psx_disc_tray_mounted_disc(), (unsigned long long)total, last ? last->result : 0);
+}
+
 static void handle_disc_select(int id, const char *json)
 {
     int n = json_get_int(json, "n", 0);
@@ -13832,7 +14765,7 @@ static void handle_disc_select(int id, const char *json)
     /* Any supplied "n" is a select attempt, including an out-of-range one.
      * Only an absent key (0) is a pure query, so a bad index reports the
      * failure instead of passing as a successful read-back. */
-    if (n != 0) ok = cdrom_disc_select(n);
+    if (n != 0) ok = psx_disc_tray_cycle(n, PSX_DISC_TRAY_ORIGIN_DEBUG_SELECT) == PSX_DISC_TRAY_OK;
 
     /* One buffer, one send: send_fmt terminates a line per call, so emitting
      * the roster incrementally would split the response across lines. */
@@ -13862,9 +14795,9 @@ static void handle_disc_select(int id, const char *json)
 static void handle_cd_reinsert(int id, const char *json)
 {
     (void)json;
-    debug_force_cd_reinsert();
-    send_fmt("{\"id\":%d,\"ok\":true,\"has_disc\":%s}",
-             id, cdrom_has_disc() ? "true" : "false");
+    int ok = psx_disc_tray_cycle(0, PSX_DISC_TRAY_ORIGIN_DEBUG_REINSERT) == PSX_DISC_TRAY_OK;
+    send_fmt("{\"id\":%d,\"ok\":%s,\"has_disc\":%s}",
+             id, ok ? "true" : "false", cdrom_has_disc() ? "true" : "false");
 }
 
 /* cdrom_instant_rate: get/set the 'instant' per-frame sector-IRQ budget
@@ -14220,6 +15153,19 @@ static void handle_overlay_loader_status(int id, const char *json)
             (unsigned long long)nd, (unsigned long long)ni,
             (unsigned long long)sn, (unsigned long long)ss,
             (unsigned long long)sc, (unsigned long long)sx);
+        {
+            /* Call-unit IRQ starvation signature: call_unit_depth stuck > 0 with
+             * ci_skip_unit climbing while an unmasked IRQ stays pending. */
+            uint64_t cu=0, cs=0, cn=0, cr=0, cd=0, ce=0;
+            overlay_loader_get_ci_skip_diag(&cu, &cs, &cn, &cr, &cd, &ce);
+            n += snprintf(buf + n, sizeof(buf) - n,
+                ",\"ci_skip_unit\":%llu,\"ci_skip_supp\":%llu,\"ci_skip_none\":%llu,"
+                "\"ci_skip_sr\":%llu,\"ci_skip_deliv\":%llu,\"ci_enter\":%llu,"
+                "\"call_unit_depth\":%d",
+                (unsigned long long)cu, (unsigned long long)cs, (unsigned long long)cn,
+                (unsigned long long)cr, (unsigned long long)cd, (unsigned long long)ce,
+                overlay_loader_call_unit_depth());
+        }
         extern volatile long g_overlay_image_warm_loaded;
         extern volatile long g_overlay_image_warm_pending;
         n += snprintf(buf + n, sizeof(buf) - n,
@@ -15861,6 +16807,7 @@ static const CmdEntry s_commands[] = {
     { "read_ram",          handle_read_ram },
     { "dump_ram",          handle_read_ram },   /* alias: one request, one response */
     { "write_ram",         handle_write_ram },
+    { "write_bulk",        handle_write_bulk },
     { "gpu_state",         handle_gpu_state },
     { "geom_correction",   handle_geom_correction },
     { "pgxp",              handle_pgxp },
@@ -15868,12 +16815,19 @@ static const CmdEntry s_commands[] = {
     { "pgxp_store_ring",   handle_pgxp_store_ring },
     { "pgxp_shadow",       handle_pgxp_shadow },
     { "host_profile",      handle_host_profile },
+    { "hr_profile_dump",   handle_hr_profile_dump },
+    { "static_call_stats", handle_static_call_stats },
+    { "hr_counters",       handle_hr_counters },
+    { "direct_memory_stats", handle_direct_memory_stats },
+    { "host_span_ring",    handle_host_span_ring },
+    { "frame_wall_ring",   handle_frame_wall_ring },
     { "pgxp_miss_ring",    handle_pgxp_miss_ring },
     { "ws_aspect_cone_site", handle_ws_aspect_cone_site },
     { "ws_margin",         handle_ws_margin },
     { "ws_hud_mode",       handle_ws_hud_mode },
     { "ws_tag_stats",      handle_ws_tag_stats },
     { "mod_counters",      handle_mod_counters },
+    { "mod_cmd",           handle_mod_cmd },
     { "host_launch_timings", handle_host_launch_timings },
     { "resident_status",   handle_resident_status },
     { "netplay_status",    handle_netplay_status },
@@ -15886,9 +16840,20 @@ static const CmdEntry s_commands[] = {
     { "kernel_bless",      handle_kernel_bless },
     { "ws_aspect",         handle_ws_aspect },
     { "display_aspect",    handle_display_aspect },
+    { "perf",              handle_perf },
+    { "hd_uploads",        handle_hd_uploads },
+    { "fmv_hd",            handle_fmv_hd },
     { "window_size",       handle_window_size },
     { "ws_nw",             handle_ws_nw },
     { "debug_key",         handle_debug_key },
+    { "host_pause",        handle_host_pause },
+    { "host_key",          handle_host_key },
+#ifndef PSX_NO_DEBUG_TOOLS
+    { "session_restart",   handle_session_restart },
+#endif
+    { "host_button",       handle_host_button },
+    { "menu_host",         handle_menu_host },
+    { "host_mouse",        handle_host_mouse },
     { "scanline",          handle_scanline },
     { "ws_backdrop_ring",  handle_ws_backdrop_ring },
     { "ws_ui_groups",      handle_ws_ui_groups },
@@ -15902,6 +16867,7 @@ static const CmdEntry s_commands[] = {
     { "mmx6_freshfix",     handle_mmx6_freshfix },
     { "mem_words",         handle_mem_words },
     { "vram_peek",         handle_vram_peek },
+    { "func_override",     handle_func_override },
     { "gl_coh_ring",       handle_gl_coh_ring },
     { "gl_present_ring",   handle_gl_present_ring },
     { "present_ring",      handle_present_ring },
@@ -15910,11 +16876,14 @@ static const CmdEntry s_commands[] = {
     { "frame_perf",        handle_frame_perf },
     { "batch_sites",       handle_batch_sites },
     { "post_aa",           handle_post_aa },
+    { "post_shader",       handle_post_shader },
     { "fmv_chroma",        handle_fmv_chroma },
     { "texture_lod",       handle_texture_lod },
     { "accurate_blending", handle_accurate_blending },
 
     { "texture_filter",    handle_texture_filter },
+    { "bloom",             handle_bloom },
+    { "dithering",         handle_dithering },
     { "gl_ws_ablate",      handle_gl_ws_ablate },
     { "gl_interp",         handle_gl_interp },
     { "render_pass_stats", handle_render_pass_stats },
@@ -15927,9 +16896,11 @@ static const CmdEntry s_commands[] = {
 #endif
     { "openxr_hands", handle_openxr_hands },
 #ifndef PSX_NO_DEBUG_TOOLS
-    { "openxr_hands_override", handle_openxr_hands_override },
+    { "openxr_hands_override",    handle_openxr_hands_override },
+    { "openxr_pose_override",     handle_openxr_pose_override },
 #endif
     { "stereo_stats", handle_stereo_stats },
+    { "frame_trace", handle_frame_trace },
     { "stereo_dump", handle_stereo_dump },
     { "render_pass_dump",  handle_render_pass_dump },
     { "render_pass_refuse", handle_render_pass_refuse },
@@ -16057,6 +17028,7 @@ static const CmdEntry s_commands[] = {
     { "irqctx_ring",       handle_irqctx_ring },
     { "irq_exc_stats",     handle_irq_exc_stats },
     { "dma_hold_stats",    handle_dma_hold_stats },
+    { "pgxp_hook_stats",   handle_pgxp_hook_stats },
     { "dma_hold_ring",     handle_dma_hold_ring },
     { "sp_ring",           handle_sp_ring },
     { "disp_ring",         handle_disp_ring },
@@ -16083,6 +17055,8 @@ static const CmdEntry s_commands[] = {
     { "press",             handle_press },
     { "pad_status",        handle_pad_status },
     { "rewind_status",     handle_rewind_status },
+    { "overlay_status",    handle_overlay_status },
+    { "overlay_image",     handle_overlay_image },
     { "clear_input",       handle_clear_input },
     { "input_route_clear", handle_input_route_clear },
     { "input_route_append",handle_input_route_append },
@@ -16121,6 +17095,8 @@ static const CmdEntry s_commands[] = {
     { "dump_buffer",       handle_dump_buffer },
     { "wide_full",         handle_wide_full },
     { "video_info",        handle_video_info },
+    { "video_set",         handle_video_set },
+    { "display_timing",    handle_display_timing },
     { "hd_textures",       handle_hd_textures },
     { "dynres",            handle_dynres },
     { "dynres_force",      handle_dynres_force },
@@ -16158,6 +17134,8 @@ static const CmdEntry s_commands[] = {
     { "fn_exit_dump",      handle_fn_exit_dump },
     { "overlay_dump",      handle_overlay_dump },
     { "cd_read_log",       handle_cd_read_log },
+    { "runtime_menu",      handle_runtime_menu },
+    { "disc_tray_log",     handle_disc_tray_log },
     { "disc_select",       handle_disc_select },
     { "cd_reinsert",       handle_cd_reinsert },
     { "overlay_loader_status", handle_overlay_loader_status },
@@ -16253,6 +17231,7 @@ void debug_server_set_cpu(CPUState *cpu)
 {
     s_cpu = cpu;
     debug_cpu_ptr = cpu;
+    debug_server_history_init();
     /* Always-on guest-cycle profile ring (gcp_ring), Release included. */
     guest_cycle_profile_install();
 }
@@ -16313,178 +17292,23 @@ malformed:
         s_wtrace_boot_ranges[s_wtrace_boot_range_count].lo = lo[i];
         s_wtrace_boot_ranges[s_wtrace_boot_range_count].hi = hi[i];
         s_wtrace_boot_range_count++;
+        debug_server_write_interest_invalidate();
         s_wtrace_trans_ranges[s_wtrace_trans_range_count].lo = lo[i];
         s_wtrace_trans_ranges[s_wtrace_trans_range_count].hi = hi[i];
         s_wtrace_trans_range_count++;
+        debug_server_write_interest_invalidate();
     }
     s_wtrace_env_ranges = n;
     return n;
 }
 
-void debug_server_init(int port)
+/* Mandatory late-probe histories belong to the execution session, not TCP.
+ * Called once before guest execution; listener retries never reset retained data.
+ * Optional full CPU/block/armed recording remains under its existing controls. */
+static int s_write_history_initialized;
+void debug_server_history_init(void)
 {
-    if (port > 0) s_port = port;
-
-    /* Deterministic cold-boot controller probe. Unlike a TCP set_input command,
-     * which can only arrive after the guest has already started polling, this
-     * debug-only override is active for the very first VBlank/input sample.
-     * It lets runtime tests reproduce a controller attached before power-on.
-     * Example: PSX_DEBUG_INITIAL_PAD_TYPE=2 selects a centered JogCon. */
-    {
-        const char *initial_type = getenv("PSX_DEBUG_INITIAL_PAD_TYPE");
-        if (initial_type && *initial_type) {
-            char *end = NULL;
-            long type = strtol(initial_type, &end, 0);
-            if (end != initial_type && *end == '\0' && type >= 0 && type <= 2) {
-                s_input_override = 0xFFFF;
-                s_input_frames = 0;
-                s_axis_override = 1;
-                s_axis_st[0] = s_axis_st[1] =
-                    s_axis_st[2] = s_axis_st[3] = 0x80;
-                s_pad_type_override = (int)type;
-                fprintf(stdout, "psxrecomp: debug cold-boot pad type=%ld\n", type);
-            } else {
-                fprintf(stderr, "psxrecomp: invalid PSX_DEBUG_INITIAL_PAD_TYPE='%s' (expected 0, 1, or 2)\n",
-                        initial_type);
-            }
-        }
-    }
-
-    /* Race-free recorder arming: PSX_RECORD_FRAME=<N> arms the unified ordered
-     * access recorder from boot (instruction 0), so it deterministically
-     * captures guest frame N no matter when a probe connects — the same
-     * always-on-from-boot model as PSX_NATIVE_BLOCK / PSX_OVERLAY_NATIVE_OFF.
-     * Never race a connect against the target frame; seed it and free-run. */
-    {
-        const char *rf = getenv("PSX_RECORD_FRAME");
-        if (rf && *rf) {
-            s_rec_frame = (int64_t)strtoll(rf, NULL, 0);
-            s_rec_count = 0; s_rec_overflow = 0;
-        }
-        /* PSX_READ_WATCH="<lo>,<hi>" arms the targeted main-RAM read watch from
-         * boot (phys range, hex/dec ok). Reads in [lo,hi) during the recorded
-         * frame land in the unified buffer as REC_KIND_RAM_R. */
-        const char *rw = getenv("PSX_READ_WATCH");
-        if (rw && *rw) {
-            char tmp[64]; snprintf(tmp, sizeof(tmp), "%s", rw);
-            char *comma = strchr(tmp, ',');
-            if (comma) {
-                *comma = '\0';
-                s_rwatch_lo = (uint32_t)strtoul(tmp, NULL, 0);
-                s_rwatch_hi = (uint32_t)strtoul(comma + 1, NULL, 0);
-                if (s_rwatch_hi > s_rwatch_lo) g_ram_read_watch_active = 1;
-            }
-        }
-        /* PSX_ND_INTRO_PROBE=1 PolyG4; =2 OT; =3 wood; =4 depth; =5 wood DL.
-         * PSX_PC_PROBE="0xA,0xB" arms an explicit list (can combine). */
-        {
-            const char *nd = getenv("PSX_ND_INTRO_PROBE");
-            const char *pcs = getenv("PSX_PC_PROBE");
-            if ((nd && *nd && *nd != '0') || (pcs && *pcs)) {
-                pc_probe_clear_state();
-                s_pc_probe_sample_max = 48;
-                if (nd && *nd && *nd != '0') {
-                    int ndv = (int)strtol(nd, NULL, 0);
-                    if (ndv == 5) pc_probe_arm_nd_intro_wood_dl_defaults();
-                    else if (ndv == 4) pc_probe_arm_nd_intro_depth_defaults();
-                    else if (ndv == 3) pc_probe_arm_nd_intro_wood_defaults();
-                    else if (ndv == 2) pc_probe_arm_nd_intro_ot_defaults();
-                    else pc_probe_arm_nd_intro_defaults();
-                }
-                if (pcs && *pcs) pc_probe_parse_list(pcs);
-                if (s_pc_probe_n > 0) {
-                    s_pc_probe_armed = 1;
-                    fprintf(stdout, "psxrecomp: pc_probe armed (%d pcs)\n", s_pc_probe_n);
-                }
-            }
-        }
-        /* PSX_CYC_WATCH="<pc>" or "<pc>-<end>" (region mode) arms cyc_watch
-         * before the first guest instruction, with PSX_CYC_WATCH_N hits
-         * (default 16). Boot anchors (reset, the kernel copy, the first
-         * syscalls, the shell) pass before any TCP arm can land. psx-beetle
-         * reads the same variables, so one boot of each backend gives the
-         * same anchor from cycle 0 (tools/cycle_compare.py --no-arm). */
-        {
-            const char *cw = getenv("PSX_CYC_WATCH");
-            if (cw && *cw) {
-                char *e = NULL;
-                uint32_t pc = (uint32_t)strtoul(cw, &e, 0);
-                uint32_t end = (e && *e == '-') ? (uint32_t)strtoul(e + 1, NULL, 0) : 0u;
-                const char *ns = getenv("PSX_CYC_WATCH_N");
-                cyc_watch_arm(pc, end, (ns && *ns) ? (int)strtol(ns, NULL, 0) : 16);
-                fprintf(stdout, "psxrecomp: cyc_watch armed from boot pc=0x%08X end=0x%08X n=%u\n",
-                        pc, end, s_cyc_watch_max_hits);
-            }
-        }
-    }
-
-#ifdef _WIN32
-    WSADATA wsa;
-    WSAStartup(MAKEWORD(2, 2), &wsa);
-#endif
-
-    s_listen = socket(AF_INET, SOCK_STREAM, 0);
-    if (s_listen == SOCK_INVALID) {
-        s_listen_err = sock_error();
-        fprintf(stdout, "psxrecomp: debug server socket() FAILED\n");
-        return;
-    }
-#ifdef _WIN32
-    /* Winsock sockets are inheritable by default: child processes (e.g. the
-     * overlay autocompile's cmd.exe/python) inherit this listener and keep the
-     * debug port bound after the game exits, so the next launch cannot bind. */
-    SetHandleInformation((HANDLE)s_listen, HANDLE_FLAG_INHERIT, 0);
-#endif
-
-    int yes = 1;
-    setsockopt(s_listen, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes, sizeof(yes));
-
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = htons((uint16_t)s_port);
-
-    if (bind(s_listen, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        s_listen_err = sock_error();
-        fprintf(stdout, "psxrecomp: debug server bind(%d) FAILED\n", s_port);
-        sock_close(s_listen);
-        s_listen = SOCK_INVALID;
-        return;
-    }
-
-    /* Backlog 16, not 1: when main thread stalls (the very state we want
-     * to probe during a freeze), backlog=1 means the first pending connect
-     * fills the queue and every subsequent probe gets RST/ConnectionRefused.
-     * 16 leaves room for a few probes to queue while we investigate. This
-     * is observability infrastructure, not a freeze fix. */
-    listen(s_listen, 16);
-    set_nonblocking(s_listen);
-    fprintf(stdout, "psxrecomp: debug server LISTENING on 127.0.0.1:%d\n",
-            s_port);
-
-    /* Always-on wall-time phase sampler (phase_profile). Own thread: the
-     * server pumps on the main thread, so sampling must not live there. */
-    phase_sampler_start();
-    /* Blocking accept — the dedicated I/O thread waits on it (no busy-poll). */
-
-    /* Start the TCP I/O thread + its handoff primitives. */
-    s_io_mutex   = SDL_CreateMutex();
-    s_io_req_cv  = SDL_CreateCond();
-    s_io_resp_cv = SDL_CreateCond();
-    s_resp_cap   = 65536;
-    s_resp_buf   = (char *)malloc(s_resp_cap);
-    if (s_io_mutex && s_io_req_cv && s_io_resp_cv && s_resp_buf) {
-        s_io_running = 1;
-        s_io_thread = SDL_CreateThread(io_thread_main, "psx-dbg-io", NULL);
-        if (!s_io_thread) s_io_running = 0;
-    }
-
-    if (!s_frame_history) {
-        s_frame_history = (PSXFrameRecord *)calloc(FRAME_HISTORY_CAP, sizeof(PSXFrameRecord));
-    }
-    s_history_count = 0;
-
+    if (s_write_history_initialized) return;
     /* Tier 1: heap-allocate write trace ring buffer (32 MB). */
     if (!s_wtrace) {
         s_wtrace = (WriteTraceEntry *)calloc(WRITE_TRACE_CAP, sizeof(WriteTraceEntry));
@@ -16499,10 +17323,10 @@ void debug_server_init(int port)
     s_wtrace_boot_total = 0;
     s_wtrace_boot_count = 0;
     s_wtrace_boot_range_count = 0;
+    debug_server_write_interest_invalidate();
 
-    /* Always-on catch-all wtrace ring (8 MB). Records EVERY RAM write
-     * with lean fields (no register window). Sized for ~1 second of
-     * coverage at typical Tomba write rates. */
+    /* Always-on catch-all: 4M x32-byte records =128MiB. Keep the
+     * established event window and exact late-probe fields. */
     if (!s_wtrace_all) {
         s_wtrace_all = (WriteTraceAllEntry *)calloc(WRITE_TRACE_ALL_CAP,
                                                     sizeof(WriteTraceAllEntry));
@@ -16517,43 +17341,7 @@ void debug_server_init(int port)
     s_wtrace_trans_seq = 0;
     s_wtrace_trans_head = 0;
     s_wtrace_trans_range_count = 0;
-
-    fntrace_arm_from_env("PSX_FNTRACE_ARM");
-
-    /* Function entry/exit ring buffers (32 MB each, 64 MB total). */
-    if (!s_fn_entry) s_fn_entry = (FnEntryEntry *)calloc(FN_TRACE_CAP, sizeof(FnEntryEntry));
-    if (!s_fn_exit)  s_fn_exit  = (FnExitEntry *)calloc(FN_EXIT_TRACE_CAP, sizeof(FnExitEntry));
-    s_fn_entry_seq = 0;
-    s_fn_exit_seq  = 0;
-    s_fn_stack_top = 0;
-    s_fn_unmatched_returns = 0;
-    s_fn_stack_overflows   = 0;
-    s_fn_tail_calls = 0;
-    s_fn_prev_ra = 0;
-    s_fn_direct_seen = 0;
-    s_fn_direct_no_cpu = 0;
-    s_fn_direct_filtered = 0;
-    s_fn_trace_active = 0;
-    s_fn_trace_filter_lo = 0u;
-    s_fn_trace_filter_hi = 0xFFFFFFFFu;
-    fn_trace_filter_from_env("PSX_FN_FILTER");
-
-    if (!s_call_focus) {
-        s_call_focus = (CallFocusEntry *)calloc(CALL_FOCUS_CAP,
-                                                sizeof(CallFocusEntry));
-    }
-    s_call_focus_seq = 0;
-
-    /* PGXP rings stamp each record with the store PC and frame. */
-    pgxp_set_trace_sources(&g_debug_last_store_pc, &s_frame_count);
-
-    /* EvCB walk ring (~240 KB). */
-    if (!s_evcb_ring) s_evcb_ring = (EvCBSnapshot *)calloc(EVCB_RING_CAP, sizeof(EvCBSnapshot));
-    s_evcb_ring_seq = 0;
-    s_evcb_ring_entry_count = 0;
-    s_evcb_ring_exit_count  = 0;
-    s_evcb_pending_active   = 0;
-    s_evcb_unwound_count    = 0;
+    debug_server_write_interest_invalidate();
 
     /* Phase 4.5: watch EB4 area + DF8/DFC area + EvCB slot 1 status + state machine
      * + spiral texture buffer. */
@@ -16646,14 +17434,17 @@ void debug_server_init(int port)
     s_wtrace_ranges[21].lo = 0x00007260u;
     s_wtrace_ranges[21].hi = 0x00007270u;
     s_wtrace_range_count = 22;
+    debug_server_write_interest_invalidate();
 
     s_wtrace_boot_ranges[0].lo = 0x00097420u; /* movie/frame handoff state */
     s_wtrace_boot_ranges[0].hi = 0x00097430u;
     s_wtrace_boot_range_count = 1;
+    debug_server_write_interest_invalidate();
 
     s_wtrace_trans_ranges[0].lo = 0x00097420u; /* movie/frame handoff state */
     s_wtrace_trans_ranges[0].hi = 0x00097430u;
     s_wtrace_trans_range_count = 1;
+    debug_server_write_interest_invalidate();
 
 #if DEFAULT_DEBUG_PORT == 4470
     /* Tomba STR/FMVs: movie state, CD sector descriptor ring, and CD globals.
@@ -16721,6 +17512,7 @@ void debug_server_init(int port)
     s_wtrace_ranges[31].lo = 0x00097420u; /* movie/frame handoff state */
     s_wtrace_ranges[31].hi = 0x00097430u;
     s_wtrace_range_count = 32;
+    debug_server_write_interest_invalidate();
 
     s_wtrace_boot_ranges[0].lo = 0x0009B3B0u; /* slot0 callbacks */
     s_wtrace_boot_ranges[0].hi = 0x0009B3C4u;
@@ -16747,6 +17539,7 @@ void debug_server_init(int port)
     s_wtrace_boot_ranges[11].lo = 0x00097420u; /* movie/frame handoff state */
     s_wtrace_boot_ranges[11].hi = 0x00097430u;
     s_wtrace_boot_range_count = 12;
+    debug_server_write_interest_invalidate();
 
     s_wtrace_trans_ranges[0].lo = 0x0000E1F4u; /* BIOS TCB save areas */
     s_wtrace_trans_ranges[0].hi = 0x0000E400u;
@@ -16769,6 +17562,7 @@ void debug_server_init(int port)
     s_wtrace_trans_ranges[9].lo = 0x00097420u; /* movie/frame handoff state */
     s_wtrace_trans_ranges[9].hi = 0x00097430u;
     s_wtrace_trans_range_count = 10;
+    debug_server_write_interest_invalidate();
 #endif
 
     /* Launch-time extra ranges for the boot + transition write rings, so any
@@ -16808,6 +17602,250 @@ void debug_server_init(int port)
     s_mmio_rtrace_ranges[1].lo = 0x1F801070u; s_mmio_rtrace_ranges[1].hi = 0x1F801078u; /* I_STAT / I_MASK */
     s_mmio_rtrace_range_count = 2;
 
+    if (!s_wtrace || !s_wtrace_boot || !s_wtrace_all || !s_wtrace_trans ||
+        !s_mmio_trace || !s_gp1_trace || !s_mmio_rtrace) {
+        fputs("psxrecomp: mandatory write/MMIO history allocation failed\n", stderr);
+        abort(); /* Do not run while advertising unavailable retained history. */
+    }
+    pgxp_set_trace_sources(&g_debug_last_store_pc, &s_frame_count);
+    s_write_history_initialized = 1;
+}
+
+void debug_server_history_frame(void)
+{
+    if (!s_fmv_quiet) fp_snapshot((uint32_t)s_frame_count);
+}
+
+void debug_server_init(int port)
+{
+    debug_server_history_init();
+    if (s_listen != SOCK_INVALID) return;
+    if (port > 0) s_port = port;
+
+    /* Deterministic cold-boot controller probe. Unlike a TCP set_input command,
+     * which can only arrive after the guest has already started polling, this
+     * debug-only override is active for the very first VBlank/input sample.
+     * It lets runtime tests reproduce a controller attached before power-on.
+     * Example: PSX_DEBUG_INITIAL_PAD_TYPE=2 selects a centered JogCon. */
+    {
+        const char *initial_type = getenv("PSX_DEBUG_INITIAL_PAD_TYPE");
+        if (initial_type && *initial_type) {
+            char *end = NULL;
+            long type = strtol(initial_type, &end, 0);
+            if (end != initial_type && *end == '\0' && type >= 0 && type <= 2) {
+                s_input_override = 0xFFFF;
+                s_input_frames = 0;
+                s_axis_override = 1;
+                s_axis_st[0] = s_axis_st[1] =
+                    s_axis_st[2] = s_axis_st[3] = 0x80;
+                s_pad_type_override = (int)type;
+                fprintf(stdout, "psxrecomp: debug cold-boot pad type=%ld\n", type);
+            } else {
+                fprintf(stderr, "psxrecomp: invalid PSX_DEBUG_INITIAL_PAD_TYPE='%s' (expected 0, 1, or 2)\n",
+                        initial_type);
+            }
+        }
+    }
+
+    /* Race-free recorder arming: PSX_RECORD_FRAME=<N> arms the unified ordered
+     * access recorder from boot (instruction 0), so it deterministically
+     * captures guest frame N no matter when a probe connects — the same
+     * always-on-from-boot model as PSX_NATIVE_BLOCK / PSX_OVERLAY_NATIVE_OFF.
+     * Never race a connect against the target frame; seed it and free-run. */
+    {
+        const char *rf = getenv("PSX_RECORD_FRAME");
+        if (rf && *rf) {
+            s_rec_frame = (int64_t)strtoll(rf, NULL, 0);
+            s_rec_count = 0; s_rec_overflow = 0;
+        }
+        /* PSX_READ_WATCH="<lo>,<hi>" arms the targeted main-RAM read watch from
+         * boot (phys range, hex/dec ok). Reads in [lo,hi) during the recorded
+         * frame land in the unified buffer as REC_KIND_RAM_R. */
+        const char *rw = getenv("PSX_READ_WATCH");
+        if (rw && *rw) {
+            char tmp[64]; snprintf(tmp, sizeof(tmp), "%s", rw);
+            char *comma = strchr(tmp, ',');
+            if (comma) {
+                *comma = '\0';
+                s_rwatch_lo = (uint32_t)strtoul(tmp, NULL, 0);
+                s_rwatch_hi = (uint32_t)strtoul(comma + 1, NULL, 0);
+                if (s_rwatch_hi > s_rwatch_lo) g_ram_read_watch_active = 1;
+            }
+        }
+        /* PSX_ND_INTRO_PROBE=1 PolyG4; =2 OT; =3 wood; =4 depth; =5 wood DL.
+         * PSX_PC_PROBE="0xA,0xB" arms an explicit list (can combine). */
+        {
+            const char *nd = getenv("PSX_ND_INTRO_PROBE");
+            const char *pcs = getenv("PSX_PC_PROBE");
+            if ((nd && *nd && *nd != '0') || (pcs && *pcs)) {
+                pc_probe_clear_state();
+                s_pc_probe_sample_max = 48;
+                if (nd && *nd && *nd != '0') {
+                    int ndv = (int)strtol(nd, NULL, 0);
+                    if (ndv == 5) pc_probe_arm_nd_intro_wood_dl_defaults();
+                    else if (ndv == 4) pc_probe_arm_nd_intro_depth_defaults();
+                    else if (ndv == 3) pc_probe_arm_nd_intro_wood_defaults();
+                    else if (ndv == 2) pc_probe_arm_nd_intro_ot_defaults();
+                    else pc_probe_arm_nd_intro_defaults();
+                }
+                if (pcs && *pcs) pc_probe_parse_list(pcs);
+                if (s_pc_probe_n > 0) {
+                    s_pc_probe_armed = 1;
+                    debug_server_watch_interest_refresh();
+                    fprintf(stdout, "psxrecomp: pc_probe armed (%d pcs)\n", s_pc_probe_n);
+                }
+            }
+        }
+        /* PSX_CYC_WATCH="<pc>" or "<pc>-<end>" (region mode) arms cyc_watch
+         * before the first guest instruction, with PSX_CYC_WATCH_N hits
+         * (default 16). Boot anchors (reset, the kernel copy, the first
+         * syscalls, the shell) pass before any TCP arm can land. psx-beetle
+         * reads the same variables, so one boot of each backend gives the
+         * same anchor from cycle 0 (tools/cycle_compare.py --no-arm). */
+        {
+            const char *cw = getenv("PSX_CYC_WATCH");
+            if (cw && *cw) {
+                char *e = NULL;
+                uint32_t pc = (uint32_t)strtoul(cw, &e, 0);
+                uint32_t end = (e && *e == '-') ? (uint32_t)strtoul(e + 1, NULL, 0) : 0u;
+                const char *ns = getenv("PSX_CYC_WATCH_N");
+                cyc_watch_arm(pc, end, (ns && *ns) ? (int)strtol(ns, NULL, 0) : 16);
+                fprintf(stdout, "psxrecomp: cyc_watch armed from boot pc=0x%08X end=0x%08X n=%u\n",
+                        pc, end, s_cyc_watch_max_hits);
+            }
+        }
+    }
+
+#ifdef _WIN32
+    WSADATA wsa;
+    s_listen_err = WSAStartup(MAKEWORD(2, 2), &wsa);
+    if (s_listen_err) return;
+    s_wsa_started = 1;
+#endif
+
+    s_listen = socket(AF_INET, SOCK_STREAM, 0);
+    if (s_listen == SOCK_INVALID) {
+        s_listen_err = sock_error();
+        fprintf(stdout, "psxrecomp: debug server socket() FAILED\n");
+        debug_server_shutdown();
+        return;
+    }
+#ifdef _WIN32
+    /* Winsock sockets are inheritable by default: child processes (e.g. the
+     * overlay autocompile's cmd.exe/python) inherit this listener and keep the
+     * debug port bound after the game exits, so the next launch cannot bind. */
+    SetHandleInformation((HANDLE)s_listen, HANDLE_FLAG_INHERIT, 0);
+#endif
+
+    int yes = 1;
+#ifdef _WIN32
+    /* Winsock SO_REUSEADDR permits two listeners on one address/port, with
+     * indeterminate routing. Parallel QA commands must reach exactly one
+     * runtime. Exclusive ownership also refuses an already occupied port.
+     * https://learn.microsoft.com/windows/win32/winsock/so-exclusiveaddruse */
+    if (setsockopt(s_listen, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                   (const char *)&yes, sizeof(yes)) != 0) {
+        s_listen_err = sock_error();
+        fprintf(stdout, "psxrecomp: debug server exclusive socket option FAILED (%d)\n",
+                s_listen_err);
+        sock_close(s_listen);
+        s_listen = SOCK_INVALID;
+        return;
+    }
+#else
+    setsockopt(s_listen, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes, sizeof(yes));
+#endif
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)s_port);
+
+    if (bind(s_listen, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        s_listen_err = sock_error();
+        fprintf(stdout, "psxrecomp: debug server bind(%d) FAILED\n", s_port);
+        sock_close(s_listen);
+        s_listen = SOCK_INVALID;
+        debug_server_shutdown();
+        return;
+    }
+
+    /* Backlog 16, not 1: when main thread stalls (the very state we want
+     * to probe during a freeze), backlog=1 means the first pending connect
+     * fills the queue and every subsequent probe gets RST/ConnectionRefused.
+     * 16 leaves room for a few probes to queue while we investigate. This
+     * is observability infrastructure, not a freeze fix. */
+    listen(s_listen, 16);
+    if (!psx_debug_socket_nonblocking(s_listen, 1)) {
+        s_listen_err = sock_error();
+        sock_close(s_listen);
+        s_listen = SOCK_INVALID;
+        return;
+    }
+    fprintf(stdout, "psxrecomp: debug server LISTENING on 127.0.0.1:%d\n",
+            s_port);
+
+    /* Always-on wall-time phase sampler (phase_profile). Own thread: the
+     * server pumps on the main thread, so sampling must not live there. */
+    phase_sampler_start();
+    /* The I/O worker waits for readiness with bounded cancellation. */
+
+    /* Start the TCP I/O thread + its handoff primitives. */
+    s_io_mutex   = SDL_CreateMutex();
+    s_io_req_cv  = SDL_CreateCond();
+    s_io_resp_cv = SDL_CreateCond();
+    s_resp_cap   = 65536;
+    s_resp_buf   = (char *)malloc(s_resp_cap);
+    if (s_io_mutex && s_io_req_cv && s_io_resp_cv && s_resp_buf) {
+        io_set_running(1);
+        s_io_thread = SDL_CreateThread(io_thread_main, "psx-dbg-io", NULL);
+        if (!s_io_thread) io_set_running(0);
+    }
+    if (!s_io_thread) {
+        debug_server_shutdown();
+        return;
+    }
+
+    if (!s_frame_history) {
+        s_frame_history = (PSXFrameRecord *)calloc(FRAME_HISTORY_CAP, sizeof(PSXFrameRecord));
+    }
+    s_history_count = 0;
+
+    fntrace_arm_from_env("PSX_FNTRACE_ARM");
+
+    /* Function entry/exit ring buffers (32 MB each, 64 MB total). */
+    if (!s_fn_entry) s_fn_entry = (FnEntryEntry *)calloc(FN_TRACE_CAP, sizeof(FnEntryEntry));
+    if (!s_fn_exit)  s_fn_exit  = (FnExitEntry *)calloc(FN_EXIT_TRACE_CAP, sizeof(FnExitEntry));
+    s_fn_entry_seq = 0;
+    s_fn_exit_seq  = 0;
+    s_fn_stack_top = 0;
+    s_fn_unmatched_returns = 0;
+    s_fn_stack_overflows   = 0;
+    s_fn_tail_calls = 0;
+    s_fn_prev_ra = 0;
+    s_fn_direct_seen = 0;
+    s_fn_direct_no_cpu = 0;
+    s_fn_direct_filtered = 0;
+    s_fn_trace_active = 0;
+    s_fn_trace_filter_lo = 0u;
+    s_fn_trace_filter_hi = 0xFFFFFFFFu;
+    fn_trace_filter_from_env("PSX_FN_FILTER");
+
+    if (!s_call_focus) {
+        s_call_focus = (CallFocusEntry *)calloc(CALL_FOCUS_CAP,
+                                                sizeof(CallFocusEntry));
+    }
+    s_call_focus_seq = 0;
+
+    /* EvCB walk ring (~240 KB). */
+    if (!s_evcb_ring) s_evcb_ring = (EvCBSnapshot *)calloc(EVCB_RING_CAP, sizeof(EvCBSnapshot));
+    s_evcb_ring_seq = 0;
+    s_evcb_ring_entry_count = 0;
+    s_evcb_ring_exit_count  = 0;
+    s_evcb_pending_active   = 0;
+    s_evcb_unwound_count    = 0;
+
     memset(s_watchpoints, 0, sizeof(s_watchpoints));
     memset(s_snapshot_addrs, 0, sizeof(s_snapshot_addrs));
     memset(s_snapshot_active, 0, sizeof(s_snapshot_active));
@@ -16817,29 +17855,7 @@ void debug_server_init(int port)
  * line length (NUL-terminated, newline stripped), or -1 on close/error. */
 static int recv_line(sock_t c, char *buf, int cap)
 {
-    int len = 0;
-    while (len < cap - 1) {
-        int n = recv(c, buf + len, cap - 1 - len, 0);
-        if (n <= 0) return -1;
-        len += n;
-        buf[len] = '\0';
-        char *nl = strchr(buf, '\n');
-        if (nl) { *nl = '\0'; return (int)(nl - buf); }
-    }
-    buf[cap - 1] = '\0';
-    return cap - 1;   /* over-long line: take what we have */
-}
-
-static void set_client_recv_timeout(sock_t c)
-{
-#ifdef _WIN32
-    DWORD timeout_ms = 1000;
-    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO,
-               (const char *)&timeout_ms, sizeof(timeout_ms));
-#else
-    struct timeval timeout = { 1, 0 };
-    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-#endif
+    return psx_debug_socket_recv_line(c, buf, cap, io_is_running, NULL);
 }
 
 /* The TCP I/O thread: owns accept/recv/send. Hands each request to the emu
@@ -16849,13 +17865,10 @@ static void set_client_recv_timeout(sock_t c)
 static int io_thread_main(void *arg)
 {
     (void)arg;
-    while (s_io_running) {
-        struct sockaddr_in caddr;
-        int clen = sizeof(caddr);
-        sock_t c = accept(s_listen, (struct sockaddr *)&caddr, &clen);
-        if (c == SOCK_INVALID) { if (!s_io_running) break; SDL_Delay(5); continue; }
+    while (io_is_running(NULL)) {
+        sock_t c = psx_debug_socket_accept(s_listen, io_is_running, NULL);
+        if (c == SOCK_INVALID) { if (!io_is_running(NULL)) break; SDL_Delay(5); continue; }
 
-        set_client_recv_timeout(c);
         char req[RECV_BUF_SIZE];
         int rl = recv_line(c, req, sizeof(req));
         if (rl < 0) { sock_close(c); continue; }
@@ -16876,7 +17889,7 @@ static int io_thread_main(void *arg)
         s_io_state = IO_REQ;
         SDL_CondSignal(s_io_req_cv);
         int waited = 0;
-        while (s_io_state != IO_RESP && s_io_running) {
+        while (s_io_state != IO_RESP && io_is_running(NULL)) {
             if (SDL_CondWaitTimeout(s_io_resp_cv, s_io_mutex, 1000) == SDL_MUTEX_TIMEDOUT) {
                 waited += 1000;
                 if (waited >= 30000) break;   /* emu wedged: give up on this one */
@@ -16945,8 +17958,10 @@ void debug_server_record_frame(void)
         s_frame_count++;
         return;
     }
-    if (!s_frame_history) return;
-    if (!s_cpu) return;
+    if (!s_frame_history || !s_cpu) {
+        ++s_frame_count;
+        return;
+    }
 
     uint32_t idx = (uint32_t)(s_frame_count % FRAME_HISTORY_CAP);
     PSXFrameRecord *r = &s_frame_history[idx];
@@ -17008,16 +18023,8 @@ void debug_server_record_frame(void)
     /* Last function */
     strcpy(r->last_func, "(no tracking)");
 
-    /* Always-on display ring: raw display-area pixels for THIS frame number
-     * (pre-increment, matching what the `frame` command reports right now). */
-    disp_ring_capture();
-
     s_history_count = s_frame_count + 1;
     s_frame_count++;
-    /* Layer-1 first-divergence: snapshot the cumulative write fingerprint for
-     * the frame that just completed. Tagged with the new frame number so two
-     * runs line up by frame index. */
-    fp_snapshot((uint32_t)s_frame_count);
 
     /* step / run_to_frame post-frame hooks: removed with the rest of
      * pause/step machinery. s_step_count and s_run_to stay at zero. */
@@ -17057,24 +18064,31 @@ void debug_server_check_watchpoints(void)
 
 void debug_server_shutdown(void)
 {
-    /* Stop the I/O thread: clear the flag, close the listen socket to break the
-     * blocking accept(), then join. */
-    s_io_running = 0;
-    if (s_listen != SOCK_INVALID) {
-        sock_close(s_listen);
-        s_listen = SOCK_INVALID;
-    }
+    /* Join before closing: the worker keeps sole ownership of its sockets
+     * while its cancellable waits are active. */
+    io_set_running(0);
     if (s_io_thread) {
         if (s_io_mutex) { SDL_LockMutex(s_io_mutex); SDL_CondSignal(s_io_resp_cv); SDL_UnlockMutex(s_io_mutex); }
         SDL_WaitThread(s_io_thread, NULL);
         s_io_thread = NULL;
     }
+    if (s_listen != SOCK_INVALID) {
+        sock_close(s_listen);
+        s_listen = SOCK_INVALID;
+    }
     if (s_client != SOCK_INVALID) {
         sock_close(s_client);
         s_client = SOCK_INVALID;
     }
+    if (s_io_mutex) { SDL_DestroyMutex(s_io_mutex); s_io_mutex = NULL; }
+    if (s_io_req_cv) { SDL_DestroyCond(s_io_req_cv); s_io_req_cv = NULL; }
+    if (s_io_resp_cv) { SDL_DestroyCond(s_io_resp_cv); s_io_resp_cv = NULL; }
+    free(s_resp_buf);
+    s_resp_buf = NULL;
+    s_resp_cap = s_resp_len = 0;
+    s_io_state = IO_IDLE;
 #ifdef _WIN32
-    WSACleanup();
+    if (s_wsa_started) { WSACleanup(); s_wsa_started = 0; }
 #endif
 }
 
@@ -17083,10 +18097,20 @@ int debug_server_is_connected(void)
     return s_client != SOCK_INVALID;
 }
 
-int debug_server_get_input_override(void)
+static void input_route_loaded(void)
 {
-    if (s_input_route_active && s_input_route_index < s_input_route_count &&
-        s_frame_count >= s_input_route_start_frame) {
+    if (!s_input_route_active || !s_input_route_wait_load || !s_input_route_count) return;
+    s_input_route_wait_load = 0;
+    s_input_route_index = 0;
+    s_input_route_remaining = s_input_route[0].frames;
+    s_input_route_start_frame = 0;
+}
+/* One selected guest port consumes the route once per VBlank. Reading the
+ * other port must not advance it or shorten any segment. */
+static int input_route_next(unsigned port)
+{
+    if (port == s_input_route_port && s_input_route_active && s_input_route_index < s_input_route_count &&
+        !s_input_route_wait_load && s_frame_count >= s_input_route_start_frame) {
         int current = (int)s_input_route[s_input_route_index].buttons;
         if (s_input_route_remaining > 0 && --s_input_route_remaining == 0) {
             s_input_route_index++;
@@ -17099,7 +18123,22 @@ int debug_server_get_input_override(void)
         }
         return current;
     }
-    int current = s_input_override;
+    return -1;
+}
+
+/* Read-only admission check: guest observers must never advance timed input.
+ * Keep deferred routes excluded too; they belong to an injected-input session. */
+int debug_server_input_override_active(void)
+{
+    return s_input_override >= 0 || s_axis_override || s_host_layer ||
+        (s_input_route_active && s_input_route_port == 1);
+}
+
+int debug_server_get_input_override(void)
+{
+    int current = input_route_next(1);
+    if (current >= 0) return current;
+    current = s_input_override;
     if (s_input_override >= 0 && s_input_frames > 0) {
         if (--s_input_frames == 0)
             s_input_override = -1;
@@ -17109,7 +18148,9 @@ int debug_server_get_input_override(void)
 
 int debug_server_get_input_override_port2(void)
 {
-    int current = s_input_override_p2;
+    int current = input_route_next(2);
+    if (current >= 0) return current;
+    current = s_input_override_p2;
     if (s_input_override_p2 >= 0 && s_input_frames_p2 > 0) {
         if (--s_input_frames_p2 == 0)
             s_input_override_p2 = -1;
@@ -17139,6 +18180,11 @@ int debug_server_get_host_pad(uint16_t *buttons, uint8_t st[4], uint8_t *lt,
 int debug_server_get_pad_type_override(void)
 {
     return s_pad_type_override;
+}
+
+int debug_server_get_pad_connected_override(int slot)
+{
+    return slot >= 0 && slot < 2 ? s_pad_connected_override[slot] : -1;
 }
 
 int debug_server_turbo_enabled(void)

@@ -6,6 +6,9 @@
  * built with -ffunction-sections/--gc-sections like mod_memory_snapshot_test)
  * drops whatever the test never reaches. */
 #include "cpu_state.h"
+#include "dirty_ram_interp.h"
+#include "interrupts.h"
+#include "psx_scheduler.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -65,6 +68,13 @@ int  fntrace_is_game_started(void) { return 0; }
 void fntrace_restore_game_started(int started) { (void)started; }
 void overlay_loader_note_code_write(void) {}
 void overlay_loader_resync_validation_after_restore(void) {}
+/* Checkpoint resume seams (memory.c is real here). */
+void dirty_ram_ld_delay_save(DirtyRamLoadDelay *out) { memset(out, 0, sizeof *out); }
+void dirty_ram_ld_delay_restore_from_state(const DirtyRamLoadDelay *in) { (void)in; }
+uint32_t psx_scheduler_return_tcb(void) { return 0; }
+void psx_scheduler_set_return_tcb(uint32_t tcb) { (void)tcb; }
+void interrupts_resume_timing_get(PsxIrqResumeTiming *out) { memset(out, 0, sizeof *out); }
+void interrupts_resume_timing_set(const PsxIrqResumeTiming *in) { (void)in; }
 void gte_canonicalize_cpu_state(CPUState *cpu) { (void)cpu; }
 
 /* ---- scheduler / interrupts ------------------------------------------------ */
@@ -77,6 +87,8 @@ void psx_guest_cycle_scale_snapshot(uint32_t out[3]) { out[0] = out[1] = out[2] 
 void psx_guest_cycle_scale_restore(const uint32_t in[3]) { (void)in; }
 void psx_devices_mmio_sync(void) {}
 void psx_devices_service_to_now(void) {}
+void spu_catch_up(void) {}
+int mod_runtime_snapshot_package_active(const char *id) { (void)id; return 0; }
 int  psx_get_in_exception(void) { return 0; }
 void psx_irq_raise(uint32_t bit, uint32_t detail) { (void)bit; (void)detail; }
 void psx_irq_refresh_cause_ip2(void) {}
@@ -161,6 +173,15 @@ STUB_SECTION(spu, 80u)
 STUB_SECTION(cdrom, 64u)
 STUB_SECTION(sio, 48u)
 STUB_SECTION(mdec, 400u)
+STUB_SECTION(spu_cd, 4u)
+int spu_snapshot_len_ok(uint32_t len) { return len == 80u; }
+/* This fixture's CD writer emits exactly 64 bytes of 0xA5. Validate that
+ * wire without counting a restore or mutating any device. */
+int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
+    if (!p || len != 64u) return 0;
+    for (uint32_t i = 0; i < len; ++i) if (p[i] != 0xA5) return 0;
+    return 1;
+}
 int sio_snapshot_validate(const uint8_t *p, uint32_t len) { return p && len == 48u; }
 int mdec_snapshot_validate(const uint8_t *p, uint32_t len) { return p && len == 400u; }
 

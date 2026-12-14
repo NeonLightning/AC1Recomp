@@ -16,10 +16,29 @@ set(PSX_PGO "" CACHE STRING "PGO mode: empty, generate, or use")
 set_property(CACHE PSX_PGO PROPERTY STRINGS "" generate use)
 include("${PSXRECOMP_ROOT}/cmake/psx_runtime_ipo.cmake")
 include("${PSXRECOMP_ROOT}/cmake/psx_execution_profile.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_native_cpu_spans.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_direct_guest_memory.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_observation_time.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_capture_jobs.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_native_idle_wait.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_present_images.cmake")
+option(PSX_HEADROOM_COUNTERS "Keep bounded per-frame cost counters in all builds" ON)
+include("${PSXRECOMP_ROOT}/cmake/psx_host_pacing.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_resident_preparation.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_openbios_read_job.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_media_jobs.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_frame_submission.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_block_audio.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_static_calls.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_precision_slices.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_pgxp_dataflow.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_precision_operations.cmake")
 include("${PSXRECOMP_ROOT}/cmake/psx_sha256_file.cmake")
+option(PSX_REQUIRED_HOST_PROFILES "Candidate required pre-guest host-profile admission" OFF)
 include("${PSXRECOMP_ROOT}/cmake/psx_build_revision.cmake")
 
 include("${PSXRECOMP_ROOT}/cmake/psx_dependency_archive.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_windows_manifest.cmake")
 include("${PSXRECOMP_ROOT}/runtime/chd_dependency.cmake")
 include("${PSXRECOMP_ROOT}/runtime/openxr_dependency.cmake")
 include("${PSXRECOMP_ROOT}/runtime/overlay_static_sources.cmake")
@@ -76,15 +95,16 @@ if(NOT DEFINED CMAKE_C_COMPILER_LAUNCHER)
     endif()
 endif()
 
-# PSX_DEBUG_TOOLS: TCP debug server + heartbeat + per-block recording.
+# PSX_DEBUG_TOOLS: development diagnostics and per-block recording.
 # Defaults ON for Debug/RelWithDebInfo, OFF for Release/MinSizeRel so
 # a plain cmake -DCMAKE_BUILD_TYPE=Release gives a lean production binary
-# with no TCP server and no debug console. Override explicitly with
+# with no automatic TCP listener and no debug console. Production can opt in
+# via the TCP Debug Server mod or PSX_DEBUG_SERVER=1. Override explicitly with
 # -DPSX_DEBUG_TOOLS=ON/OFF to force either way regardless of build type.
 if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
-    option(PSX_DEBUG_TOOLS "Build with TCP debug server + heartbeat + per-block recording" OFF)
+    option(PSX_DEBUG_TOOLS "Build with development diagnostics + per-block recording" OFF)
 else()
-    option(PSX_DEBUG_TOOLS "Build with TCP debug server + heartbeat + per-block recording" ON)
+    option(PSX_DEBUG_TOOLS "Build with development diagnostics + per-block recording" ON)
 endif()
 
 # A title may opt in only after auditing every trusted media preparer used by
@@ -121,6 +141,11 @@ endif()
 # Dev-only: the lobby browser lists every version of this title instead of
 # pinning to our exact game_version. Joining still requires an exact match.
 option(PSX_LOBBY_DEV_LIST "Lobby browser ignores game_version (dev testing only)" OFF)
+# Release channel (public | playtest | empty = dev) and the PSX_PUBLIC_RELEASE
+# it derives: the one build-level notion of a public production release. Today
+# Diagnostics recording defaults on in every channel, with explicit saved
+# choices preserved. See runtime/playtest_diagnostics.cmake.
+include("${CMAKE_CURRENT_LIST_DIR}/psx_release_channel.cmake")
 set(PSX_SDL_BACKEND "SDL3" CACHE STRING "SDL backend (SDL3 or SDL2)")
 set_property(CACHE PSX_SDL_BACKEND PROPERTY STRINGS SDL3 SDL2)
 string(TOUPPER "${PSX_SDL_BACKEND}" _psx_sdl_backend)
@@ -349,6 +374,7 @@ endif()
 # PSX_RECOMP_UI: wire the shared Dear ImGui launcher from the *game* repo's
 # root recomp-ui submodule (CMAKE_SOURCE_DIR/recomp-ui). Not vendored in
 # psxrecomp — games that need the launcher own the pin.
+option(PSX_MEMORY_CARD_MANAGER "Offer the optional PS1 memory-card editor" OFF)
 option(PSX_RECOMP_UI "Build the shared recomp-ui Dear ImGui launcher" ON)
 option(PSX_SHELLWIN_INTERP "Default the shell-window dirty-RAM interpreter to ON ( BIOS without shell seeds )" OFF)
 set(RECOMP_UI_ROOT "" CACHE PATH
@@ -365,10 +391,13 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/psx_window_icon.cpp
     ${PSXRECOMP_ROOT}/runtime/src/psx_sdl_audio.cpp
     ${PSXRECOMP_ROOT}/runtime/src/psx_stick.c
+    ${PSXRECOMP_ROOT}/runtime/src/psx_jogcon_ffb_sdl.cpp
     ${PSXRECOMP_ROOT}/runtime/src/local_mouse_policy.cpp
     ${PSXRECOMP_ROOT}/runtime/src/local_mouse_sdl.cpp
     ${PSXRECOMP_ROOT}/runtime/src/memory.c
+    ${PSXRECOMP_ROOT}/runtime/src/text_source_guard.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_ram_geometry.c
+    ${PSXRECOMP_ROOT}/runtime/src/program_set_lock.c
     ${PSXRECOMP_ROOT}/runtime/src/kernel_patch_ranges.c
     ${PSXRECOMP_ROOT}/runtime/src/guest_tty.c
     ${PSXRECOMP_ROOT}/runtime/src/gpu.c
@@ -379,19 +408,23 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/gpu_render.c
     ${PSXRECOMP_ROOT}/runtime/src/render_thread.c
     ${PSXRECOMP_ROOT}/runtime/src/present_thread.c
-    ${PSXRECOMP_ROOT}/runtime/src/frame_gen.c
     ${PSXRECOMP_ROOT}/runtime/src/gpu_gl_renderer.c
+    ${PSXRECOMP_ROOT}/runtime/src/gpu_fmv_hd.c
     ${PSXRECOMP_ROOT}/runtime/src/gl_batch_policy_lle.c
     ${PSXRECOMP_ROOT}/runtime/src/gl_batch_policy_hle.c
     ${PSXRECOMP_ROOT}/runtime/src/gl_batch_policy_select.c
+    ${PSXRECOMP_ROOT}/runtime/src/texture_pack_install.cpp
     ${PSXRECOMP_ROOT}/runtime/src/gpu_hd_textures.cpp
     ${PSXRECOMP_ROOT}/runtime/src/hd_texture_pack.cpp
     ${PSXRECOMP_ROOT}/runtime/src/duckstation_texture_pack.cpp
     ${PSXRECOMP_ROOT}/runtime/src/psx_openxr.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_controller_source.c
     ${PSXRECOMP_ROOT}/runtime/src/pad_external_input.c
+    ${PSXRECOMP_ROOT}/runtime/src/host_overlay.c
+    ${PSXRECOMP_ROOT}/runtime/src/psx_menu_host.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_pad_transform.c
     ${PSXRECOMP_ROOT}/runtime/src/vr_pose_math.c
+    ${PSXRECOMP_ROOT}/runtime/src/vr_geometry_math.c
     ${PSXRECOMP_ROOT}/runtime/src/gpu_vk_renderer.c
     ${PSXRECOMP_ROOT}/runtime/src/dma_gpu_ll.c
     ${PSXRECOMP_ROOT}/runtime/src/dma.c
@@ -400,26 +433,37 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/interrupts.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_video_timing.c
     ${PSXRECOMP_ROOT}/runtime/src/frame_pacing.c
-    ${PSXRECOMP_ROOT}/runtime/src/frame_interpolation.c
+    ${PSXRECOMP_ROOT}/runtime/src/presentation_scene.c
+    ${PSXRECOMP_ROOT}/runtime/src/presentation_draw.c
     ${PSXRECOMP_ROOT}/runtime/src/render_pass.c
     ${PSXRECOMP_ROOT}/runtime/src/render_pass_plan.c
-    ${PSXRECOMP_ROOT}/runtime/src/render_pass_motion.c
-    ${PSXRECOMP_ROOT}/runtime/src/render_pass_projection.cpp
     ${PSXRECOMP_ROOT}/runtime/src/render_pass_frame.c
     ${PSXRECOMP_ROOT}/runtime/src/dynamic_resolution.c
     ${PSXRECOMP_ROOT}/runtime/src/host_time.c
+    ${PSXRECOMP_ROOT}/runtime/src/netplay_host_profile.c
+    ${PSXRECOMP_ROOT}/runtime/src/netplay_host_gate.c
+    ${PSXRECOMP_ROOT}/runtime/src/netplay_host_cpu_sdl3.c
+    ${PSXRECOMP_ROOT}/runtime/src/host_executable_identity.cpp
+    ${PSXRECOMP_ROOT}/runtime/src/host_fp_environment.c
+    ${PSXRECOMP_ROOT}/runtime/src/host_session_nonce.c
+    ${PSXRECOMP_ROOT}/runtime/src/game_mode.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_fiber.c
     ${PSXRECOMP_ROOT}/runtime/src/sio.c
     ${PSXRECOMP_ROOT}/runtime/src/memcard.c
     ${PSXRECOMP_ROOT}/runtime/src/debug_server.c
     ${PSXRECOMP_ROOT}/runtime/src/host_sampler.c
+    ${PSXRECOMP_ROOT}/runtime/src/host_span_ring.c
+    ${PSXRECOMP_ROOT}/runtime/src/headroom_counters.c
     ${PSXRECOMP_ROOT}/runtime/src/debug_trace_ranges.c
     ${PSXRECOMP_ROOT}/runtime/src/dirty_ram_interp.c
     ${PSXRECOMP_ROOT}/runtime/src/draw_distance.c
+    ${PSXRECOMP_ROOT}/runtime/src/mod_immediate.c
     ${PSXRECOMP_ROOT}/runtime/src/game_dispatch_compat.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_segment_miss.c
     ${PSXRECOMP_ROOT}/runtime/src/fntrace.c
     ${PSXRECOMP_ROOT}/runtime/src/text_xlate.cpp
+    ${PSXRECOMP_ROOT}/runtime/src/native_text.cpp
+    ${PSXRECOMP_ROOT}/runtime/third_party/json11/json11.cpp
     ${PSXRECOMP_ROOT}/runtime/src/parity_trace.c
     ${PSXRECOMP_ROOT}/runtime/src/device_trace.c
     ${PSXRECOMP_ROOT}/runtime/src/boot_state.c
@@ -432,14 +476,20 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/bios_hle.c
     ${PSXRECOMP_ROOT}/runtime/src/bios_hle_plan.c
     ${PSXRECOMP_ROOT}/runtime/src/savestate.c
+    ${PSXRECOMP_ROOT}/runtime/src/video_telemetry.cpp
     ${PSXRECOMP_ROOT}/runtime/src/psx_savestate_menu.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_rewind.c
     ${PSXRECOMP_ROOT}/runtime/src/host_osd.c
+    ${PSXRECOMP_ROOT}/runtime/src/psx_disc_tray.c
+    ${PSXRECOMP_ROOT}/runtime/src/psx_runtime_menu.c
+    ${PSXRECOMP_ROOT}/runtime/src/psx_host_menu.c
     ${PSXRECOMP_ROOT}/runtime/src/host_keymap.c
     ${PSXRECOMP_ROOT}/runtime/src/cosim_state.c
     ${PSXRECOMP_ROOT}/runtime/src/cosim.c
     ${PSXRECOMP_ROOT}/runtime/src/traps.c
     ${PSXRECOMP_ROOT}/runtime/src/crash_trace.c
+    ${PSXRECOMP_ROOT}/runtime/src/interp_report.c
+    ${PSXRECOMP_ROOT}/runtime/src/bios_phase_report.c
     ${PSXRECOMP_ROOT}/runtime/src/freeze_dump_policy.c
     ${PSXRECOMP_ROOT}/runtime/src/freeze_heartbeat.c
     ${PSXRECOMP_ROOT}/runtime/src/gte.cpp
@@ -449,10 +499,13 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/nd_intro_ot.c
     ${PSXRECOMP_ROOT}/runtime/src/crc32.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_sha256.c
+    ${PSXRECOMP_ROOT}/runtime/src/source_stateio_identity.c
+    ${PSXRECOMP_ROOT}/runtime/src/tas_checkpoint.c
     ${PSXRECOMP_ROOT}/runtime/src/disc_identity.cpp
     ${PSXRECOMP_ROOT}/runtime/src/cue_sheet.cpp
     ${PSXRECOMP_ROOT}/runtime/src/disc_path.cpp
     ${PSXRECOMP_ROOT}/runtime/src/cdrom.c
+    ${PSXRECOMP_ROOT}/runtime/src/turbo_loads_gate.c
     ${PSXRECOMP_ROOT}/runtime/src/spu.c
     ${PSXRECOMP_ROOT}/runtime/src/spu_shadow.c
     ${PSXRECOMP_ROOT}/runtime/src/audio_shadow.c
@@ -460,11 +513,14 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/color_lut.c
     ${PSXRECOMP_ROOT}/runtime/src/iso_reader.cpp
     ${PSXRECOMP_ROOT}/runtime/src/iso_reader_c.cpp
+    ${PSXRECOMP_ROOT}/runtime/src/disc_boot_image.cpp
     ${PSXRECOMP_ROOT}/runtime/src/psx_cycles.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_icache.c
     ${PSXRECOMP_ROOT}/runtime/src/starvation_ring.c
     ${PSXRECOMP_ROOT}/runtime/src/guest_cycle_profile.c
     ${PSXRECOMP_ROOT}/runtime/src/latency_ring.c
+    ${PSXRECOMP_ROOT}/runtime/src/frame_trace.c
+    ${PSXRECOMP_ROOT}/runtime/src/stereo_shed_policy.c
     ${PSXRECOMP_ROOT}/runtime/src/present_image_ring.c
     ${PSXRECOMP_ROOT}/runtime/src/gpu_timeline.c
     ${PSXRECOMP_ROOT}/runtime/src/data_shards.c
@@ -479,20 +535,34 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/autocompile.c
     ${PSXRECOMP_ROOT}/runtime/src/code_provider.c
     ${PSXRECOMP_ROOT}/runtime/src/event_ring.c
+    ${PSXRECOMP_ROOT}/runtime/src/func_override.c
     ${PSXRECOMP_ROOT}/runtime/src/game_options.c
+    ${PSXRECOMP_ROOT}/runtime/src/audio_sync.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_speed.c
+    ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_debug.c
+    ${PSXRECOMP_ROOT}/runtime/src/debug_bulk_write.c
+    ${PSXRECOMP_ROOT}/runtime/src/debug_server_policy.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_pgxp.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_internal_resolution.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_bezel.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_ram.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_hd_textures.c
+    ${PSXRECOMP_ROOT}/runtime/src/host_enhancements.c
+    ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_crt_filter.c
+    ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_image_filtering.c
+    ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_enhanced_audio.c
+    ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_rewind.c
+    ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_internal_resolution.c
+    ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_post_processing.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_packages.cpp
     ${PSXRECOMP_ROOT}/runtime/src/mod_media.cpp
     ${PSXRECOMP_ROOT}/runtime/src/mod_runtime.cpp
+    ${PSXRECOMP_ROOT}/runtime/src/mod_snapshot.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_netplay.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_resident.cpp
     ${PSXRECOMP_ROOT}/runtime/src/mod_guest_services.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_texture_banks.c
+    ${PSXRECOMP_ROOT}/runtime/src/mod_function_replacements.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_keybinds.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_bios_backend.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_bios_module.c
@@ -502,14 +572,16 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/psx_lobby_client.c
     ${PSXRECOMP_ROOT}/runtime/src/netplay_bios_settle.c
     ${PSXRECOMP_ROOT}/runtime/src/netplay_exit_reason.c
+    ${PSXRECOMP_ROOT}/runtime/src/netplay_lan_version.c
     ${PSXRECOMP_ROOT}/runtime/src/netplay_ice_hub.c
+    ${PSXRECOMP_ROOT}/runtime/src/start_refusal.c
     ${PSXRECOMP_ROOT}/recompiler/src/config_loader.cpp
     ${PSXRECOMP_ROOT}/recompiler/src/ps1_exe_parser.cpp
     # (sljit Tier-2 in-process JIT backend removed 2026-07-15 — was disabled by
     # default since 2026-06-25; gaps fall to the interpreter, gcc/tcc unaffected.)
 )
-# TCP `disasm` command only (debug_server.c); stripped with the rest of the TCP
-# server when PSX_DEBUG_TOOLS is OFF.
+# TCP `disasm` command only (debug_server.c); development-only even when the
+# production TCP listener is opted in.
 if(PSX_DEBUG_TOOLS)
     list(APPEND PSXRECOMP_RUNTIME_SOURCES
         ${PSXRECOMP_ROOT}/recompiler/src/mips_decoder.cpp
@@ -618,7 +690,16 @@ endif()
 # primitive alone. HLE draws painter-ordered runs of opaque primitives and
 # blend modes 0/1/3 as one dual-source draw. Build-time only: use separate
 # build directories. Both tiers always compile.
-set(PSX_GL_BATCH_IMPL "LLE" CACHE STRING "OpenGL textured batching: LLE or HLE")
+# Fresh enhanced builds use the qualified ordered grouping policy. Keep a
+# separate reference build on the original policy and respect an explicit
+# cache choice supplied by the caller.
+if(PSX_EXECUTION_PROFILE STREQUAL "REFERENCE")
+    set(_psx_gl_batch_default "LLE")
+else()
+    set(_psx_gl_batch_default "HLE")
+endif()
+set(PSX_GL_BATCH_IMPL "${_psx_gl_batch_default}" CACHE STRING "OpenGL textured batching: LLE or HLE")
+unset(_psx_gl_batch_default)
 set_property(CACHE PSX_GL_BATCH_IMPL PROPERTY STRINGS LLE HLE)
 if(NOT PSX_GL_BATCH_IMPL MATCHES "^(LLE|HLE)$")
     message(FATAL_ERROR "PSX_GL_BATCH_IMPL must be LLE or HLE")
@@ -683,7 +764,12 @@ else()
     set(PSXRECOMP_LOBBY_INCLUDE_DIR "")
 endif()
 
+# Generated overlay_codegen_hash.h lives in this build tree, never in the
+# source tree, and comes first so a stale source-tree copy cannot shadow it.
+set(PSXRECOMP_CODEGEN_HASH_INCLUDE_DIR
+    "${CMAKE_CURRENT_BINARY_DIR}/psxrecomp_codegen_include")
 set(PSXRECOMP_RUNTIME_INCLUDE_DIRS
+    ${PSXRECOMP_CODEGEN_HASH_INCLUDE_DIR}
     ${PSXRECOMP_ROOT}/runtime/include
     ${PSXRECOMP_ROOT}/recompiler/src
     ${PSXRECOMP_ROOT}/recompiler/include
@@ -790,12 +876,18 @@ endif()
 option(PSXRECOMP_ALLOW_NO_BIOS
     "Allow linking the runtime with no recompiled BIOS backends (setup host)"
     OFF)
-if(NOT _psxrt_bios_linked)
-    if(PSXRECOMP_ALLOW_NO_BIOS)
+list(LENGTH _psxrt_bios_linked _psxrt_bios_count)
+
+# Discovery and registry generation are independent of a target's setup/full
+# mode. Validate only when a runtime is declared, after the high-level helper
+# has inspected its generated-game marker.
+function(_psxrt_validate_bios)
+    if(_psxrt_bios_linked)
+        message(STATUS "BIOS backends linked: ${_psxrt_bios_linked}")
+    elseif(PSXRECOMP_ALLOW_NO_BIOS)
         message(STATUS
             "BIOS backends linked: (none) — setup host; Generate & rebuild "
             "will emit BIOS C locally")
-        set(_psxrt_bios_count 0)
     else()
         message(FATAL_ERROR
             "No recompiled BIOS backend available. Wanted: ${PSXRECOMP_BIOS_STEMS}, "
@@ -806,10 +898,7 @@ if(NOT _psxrt_bios_linked)
             "(OpenBIOS is bundled and MIT-licensed, so this needs no BIOS dump.)\n"
             "Or configure a setup host with -DPSXRECOMP_ALLOW_NO_BIOS=ON.")
     endif()
-else()
-    message(STATUS "BIOS backends linked: ${_psxrt_bios_linked}")
-    list(LENGTH _psxrt_bios_linked _psxrt_bios_count)
-endif()
+endfunction()
 
 # ISO C requires at least one initializer. A setup host can intentionally have
 # zero linked BIOS backends, so give the generated array one unused null entry
@@ -823,7 +912,7 @@ endif()
 # Registry of the compiled-in backends, in preference order. Generated so the
 # stem list stays the single source of truth.
 set(_psxrt_registry_c "${CMAKE_BINARY_DIR}/psx_bios_registry.c")
-file(WRITE "${_psxrt_registry_c}"
+string(CONCAT _psxrt_registry_content
 "/* Generated by runtime.cmake from PSXRECOMP_BIOS_STEMS — do not edit. */
 "
 "#include \"psx_bios_backend.h\"
@@ -838,6 +927,7 @@ const PsxBiosBackend *const psx_bios_builtin_registry[] = {
 "
 "const uint32_t psx_bios_builtin_registry_count = ${_psxrt_bios_count}u;
 ")
+file(CONFIGURE OUTPUT "${_psxrt_registry_c}" CONTENT "@_psxrt_registry_content@" @ONLY)
 list(APPEND PSXRECOMP_BIOS_GENERATED "${_psxrt_registry_c}")
 
 # --- BIOS generated/ staleness check (hygiene) -----------------------------------
@@ -886,6 +976,13 @@ if(NOT PSXRECOMP_SKIP_BIOS_STALE_CHECK AND _psxrt_bios_linked)
                     else()
                         set(_psxrt_stale_sev WARNING)
                     endif()
+                    if(_psxrt_chk_stem MATCHES "^SCPH")
+                        set(_psxrt_stale_publish
+                            "Retail dump/generated outputs stay local and gitignored; do not commit them.")
+                    else()
+                        set(_psxrt_stale_publish
+                            "Commit the regenerated ${_psxrt_chk_stem}_*.c and .emitter.sha together.")
+                    endif()
                     message(${_psxrt_stale_sev}
                         "BIOS generated/${_psxrt_chk_stem}_*.c is STALE vs the recompiler "
                         "emitter (fingerprint mismatch).\n"
@@ -894,7 +991,7 @@ if(NOT PSXRECOMP_SKIP_BIOS_STALE_CHECK AND _psxrt_bios_linked)
                         "  The committed C may not match the current emitter source, "
                         "seeds or profile.\n"
                         "  Fix:  tools/regen_bios.sh --config bios/${_psxrt_chk_stem}.toml "
-                        "and commit generated/${_psxrt_chk_stem}_*.c + .emitter.sha\n"
+                        "\n  ${_psxrt_stale_publish}\n"
                         "  (Suppress locally: -DPSXRECOMP_SKIP_BIOS_STALE_CHECK=ON)")
                 endif()
             endif()
@@ -1201,6 +1298,18 @@ endfunction()
 # this title declines to ship (runtime/psx_mod_catalog_select.cmake).
 function(_psxrt_stage_mod_catalog target preloaded_dir)
     set(_excluded_builtins ${ARGN})
+    # A build without local rewind (-DPSX_REWIND=OFF) has no ring for the
+    # built-in Rewind mod to arm, so the package is declined like any other
+    # excluded builtin: absent from the catalog and recorded as excluded for
+    # the release packager, rather than listed as a switch that does nothing.
+    # A title that overrides the id with its own package keeps it.
+    if(NOT PSXRECOMP_HAS_RBENGINE_SNAP AND
+       EXISTS "${PSXRECOMP_ROOT}/mods/builtin/packages/psx.feature.rewind" AND
+       NOT "psx.feature.rewind" IN_LIST _excluded_builtins AND
+       NOT (NOT preloaded_dir STREQUAL "" AND NOT preloaded_dir STREQUAL "NONE" AND
+            IS_DIRECTORY "${preloaded_dir}/packages/psx.feature.rewind"))
+        list(APPEND _excluded_builtins "psx.feature.rewind")
+    endif()
     set(_out "$<TARGET_FILE_DIR:${target}>")
     set(_ids "")
     set(_copy "")
@@ -1425,6 +1534,18 @@ function(_psxrt_stage_mod_catalog target preloaded_dir)
     endif()
 endfunction()
 
+# Memory-card slots a title uses (MEMCARD_SLOTS, default 2). 1 for games that
+# only talk to port 1: the launcher hides slot 2 and the runtime leaves it empty.
+function(psxrt_resolve_memcard_slots out_var value)
+    if(value STREQUAL "")
+        set(value 2)
+    endif()
+    if(NOT "${value}" MATCHES "^[12]$")
+        message(FATAL_ERROR "MEMCARD_SLOTS must be 1 or 2 (got ${value})")
+    endif()
+    set(${out_var} ${value} PARENT_SCOPE)
+endfunction()
+
 function(psxrecomp_add_runtime_target target)
     # PGXP: build this target's objects with -DPSX_PGXP=1 so the PGXP_*()
     # hook macros the emitter writes into ALL generated C become real calls
@@ -1448,9 +1569,11 @@ function(psxrecomp_add_runtime_target target)
         LAUNCHER_BOXART
         LAUNCHER_PAD
         LAUNCHER_BRAND
+        LAUNCHER_THEME
         EXE_NAME
         GAME_VERSION
         MAX_PLAYERS
+        MEMCARD_SLOTS
         APP_ICON
         # The title's own mod catalog source directory -- the one shaped like
         # <repo>/mods/preloaded, holding packages/<id>/<version>/manifest.toml
@@ -1477,8 +1600,10 @@ function(psxrecomp_add_runtime_target target)
     # no bundled catalog ships, e.g. development-only packages. They are
     # audited, never staged.
     set(multiValueArgs EXTRAS_SOURCES GAME_GENERATED_FULL_C EXCLUDE_BUILTIN_MODS
-        AUDIT_MOD_DIRS)
+        AUDIT_MOD_DIRS NATIVE_IDLE_WAIT_SITES)
     cmake_parse_arguments(PSXRT "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+
+    _psxrt_validate_bios()
 
     # DEBUG_PORT and WINDOW_TITLE were previously required cmake-time defaults.
     # game.toml's [runtime] block is now the source of truth at run time; the
@@ -1573,6 +1698,13 @@ function(psxrecomp_add_runtime_target target)
             if(game_dispatch_native_ok_full_decl)
                 set(has_game_dispatch_native_ok_full TRUE)
             endif()
+            file(STRINGS "${PSXRT_GAME_GENERATED_DISPATCH_C}"
+                game_dispatch_source_page_crc32_decl
+                REGEX "psx_game_source_page_crc32\\("
+                LIMIT_COUNT 1)
+            if(game_dispatch_source_page_crc32_decl)
+                set(has_game_dispatch_source_page_crc32 TRUE)
+            endif()
         endif()
     endif()
     # Layer B: statically-compiled overlay dispatch, generated from the
@@ -1614,6 +1746,16 @@ function(psxrecomp_add_runtime_target target)
         ${PSXRT_EXTRAS_SOURCES}
     )
     target_link_libraries(${target} PRIVATE chdr-static psx_texture_image_decode)
+    if(PSX_MEMORY_CARD_MANAGER)
+        target_compile_definitions(${target} PRIVATE PSX_MEMORY_CARD_MANAGER=1)
+        if(WIN32)
+            target_link_libraries(${target} PRIVATE advapi32)
+        endif()
+    endif()
+    psxrecomp_windows_manifest(${target})
+    if(NOT PSX_HEADROOM_COUNTERS)
+        target_compile_definitions(${target} PRIVATE PSX_DISABLE_HEADROOM_COUNTERS=1)
+    endif()
     psxrecomp_sha256_file(${target})
     set(_execution_contract
         "${PSXRECOMP_ROOT}/runtime/src/gte.cpp"
@@ -1621,13 +1763,61 @@ function(psxrecomp_add_runtime_target target)
         "${PSXRECOMP_ROOT}/runtime/include/hle_gte.h"
         "${PSXRECOMP_ROOT}/runtime/include/cpu_state.h"
         "${PSXRECOMP_ROOT}/runtime/include/gte.h"
-        "${PSXRECOMP_ROOT}/runtime/include/pgxp.h"
-        "${PSXRECOMP_ROOT}/runtime/include/render_pass_projection.h")
+        "${PSXRECOMP_ROOT}/runtime/include/pgxp.h")
     if(PSXRT_ORACLE)
         psxrecomp_execution_profile(${target} PROFILE REFERENCE CONTRACT_FILES ${_execution_contract})
     else()
         psxrecomp_execution_profile(${target} CONTRACT_FILES ${_execution_contract})
     endif()
+    psxrecomp_native_idle_wait(${target} ${PSXRT_NATIVE_IDLE_WAIT_SITES})
+    psxrecomp_present_images(${target})
+    psxrecomp_host_pacing(${target})
+    psxrecomp_resident_preparation(${target})
+    psxrecomp_native_cpu_spans(${target} ${PSXRT_GAME_GENERATED_FULL_C})
+    psxrecomp_direct_guest_memory(${target} ${PSXRT_GAME_GENERATED_FULL_C})
+    psxrecomp_observation_time(${target}
+        GENERATED_SOURCES ${PSXRT_GAME_GENERATED_FULL_C}
+        WAIT_SITES ${PSXRT_NATIVE_IDLE_WAIT_SITES})
+    psxrecomp_openbios_read_job(${target})
+    psxrecomp_media_jobs(${target})
+    psxrecomp_frame_submission(${target})
+    psxrecomp_block_audio(${target})
+    psxrecomp_static_calls(${target} "${PSXRT_GAME_GENERATED_DISPATCH_C}")
+    psxrecomp_precision_slices(${target})
+    set(_pgxp_flow_generated ${PSXRT_GAME_GENERATED_FULL_C})
+    # Older titles pass only their primary shard above and the other generated
+    # game bodies through EXTRAS_SOURCES. Validate those shards as well.
+    foreach(_extra IN LISTS PSXRT_EXTRAS_SOURCES)
+        if(_extra MATCHES "_full(_[0-9]+)?[.]c$")
+            list(APPEND _pgxp_flow_generated "${_extra}")
+        endif()
+    endforeach()
+    psxrecomp_pgxp_dataflow(${target} GENERATED_SOURCES ${_pgxp_flow_generated})
+    psxrecomp_precision_operations(${target} GENERATED_SOURCES ${_pgxp_flow_generated})
+    target_compile_definitions(${target} PRIVATE PSX_REQUIRED_HOST_PROFILES=$<BOOL:${PSX_REQUIRED_HOST_PROFILES}>)
+    if(PSX_REQUIRED_HOST_PROFILES)
+        set(_host_required 1)
+    else()
+        set(_host_required 0)
+    endif()
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/host-profile/${target}")
+    set(_host_policy_source "${CMAKE_CURRENT_BINARY_DIR}/host-profile/${target}/selected.c")
+    file(CONFIGURE OUTPUT "${_host_policy_source}" CONTENT
+        "const unsigned psx_build_required_host_profiles = ${_host_required}u;\n" @ONLY)
+    psxrecomp_add_implementation(${target}
+        NAME host-profile-admission CONTRACT immutable-host-catalog-${_host_required}-v1
+        HLE_SOURCES "${_host_policy_source}" LLE_SOURCES "${_host_policy_source}"
+        CONTRACT_FILES "${PSXRECOMP_ROOT}/runtime/include/netplay_host_startup.hpp"
+                       "${PSXRECOMP_ROOT}/runtime/src/netplay_host_profile.c"
+                       "${PSXRECOMP_ROOT}/runtime/src/netplay_host_gate.c"
+                       "${PSXRECOMP_ROOT}/runtime/src/netplay_host_cpu_sdl3.c"
+                       "${PSXRECOMP_ROOT}/runtime/src/host_executable_identity.cpp"
+                       "${PSXRECOMP_ROOT}/runtime/src/host_fp_environment.c"
+                       "${PSXRECOMP_ROOT}/runtime/src/host_session_nonce.c")
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE bcrypt)
+    endif()
+    psxrecomp_capture_jobs(${target})
     # audio_trace.c uses C11 atomics. Make the runtime's actual language
     # requirement explicit instead of relying on a parent project's global
     # CMAKE_C_STANDARD setting. cxx_std_17 likewise — game CMakeLists may omit
@@ -1790,7 +1980,12 @@ function(psxrecomp_add_runtime_target target)
             if(CMAKE_RC_COMPILER)
                 string(REPLACE "\\" "/" _psxrt_ico_fwd "${PSXRT_APP_ICON}")
                 set(_psxrt_rc "${CMAKE_CURRENT_BINARY_DIR}/${target}_app_icon.rc")
-                file(WRITE "${_psxrt_rc}" "IDI_ICON1 ICON \"${_psxrt_ico_fwd}\"\n")
+                # Preserve the timestamp on no-op reconfiguration to avoid
+                # relinking all three LTO executables for an unchanged icon.
+                file(CONFIGURE OUTPUT "${_psxrt_rc}" CONTENT
+                    "IDI_ICON1 ICON \"@_psxrt_ico_fwd@\"\n" @ONLY)
+                set_property(SOURCE "${_psxrt_rc}" APPEND PROPERTY
+                    OBJECT_DEPENDS "${PSXRT_APP_ICON}")
                 # The icon has no dependency on runtime macros or headers.
                 # Compile it separately: windres launches a preprocessor through
                 # a shell, which cannot round-trip the executable's quoted
@@ -1809,27 +2004,31 @@ function(psxrecomp_add_runtime_target target)
         endif()
         # Stage PNG beside the exe when present (AppImage / desktop / SDL icon).
         get_filename_component(_psxrt_ico_dir "${PSXRT_APP_ICON}" DIRECTORY)
-        set(_psxrt_png "${_psxrt_ico_dir}/psxrecomp.png")
+        get_filename_component(_psxrt_icon_name "${PSXRT_APP_ICON}" NAME_WE)
+        set(_psxrt_png "${_psxrt_ico_dir}/${_psxrt_icon_name}.png")
         if(EXISTS "${_psxrt_png}")
             add_custom_command(TARGET ${target} POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E make_directory
                     "$<TARGET_FILE_DIR:${target}>/assets"
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     "${_psxrt_png}"
-                    "$<TARGET_FILE_DIR:${target}>/assets/psxrecomp.png"
-                COMMENT "Staging psxrecomp.png app icon"
+                    "$<TARGET_FILE_DIR:${target}>/assets/${_psxrt_icon_name}.png"
+                COMMENT "Staging ${_psxrt_icon_name}.png app icon"
                 VERBATIM)
         endif()
     endif()
 
     # ---- overlay codegen hash (auto cache key) -----------------------------
-    # Hash the recompiler's codegen sources into runtime/include/overlay_codegen_hash.h
-    # (gitignored) so the overlay cache path carries cg<N>_<hash>: any emitter change
+    # Hash the recompiler's codegen sources into a build-owned include directory
+    # (PSXRECOMP_CODEGEN_HASH_INCLUDE_DIR, never the source tree, so two build
+    # trees of one checkout cannot share one header) so the overlay cache path
+    # carries cg<N>_<hash>: any emitter change
     # auto-invalidates the cache instead of silently reusing a stale-but-cgN DLL (the
     # v0.3.0 black-screen). The loader (via overlay_api.h) and compile_overlays.py both
     # read the same generated PSX_OVERLAY_CODEGEN_HASH, so they never drift. Defined
     # once (shared across psx-runtime/psx-beetle); idempotent write avoids rebuilds.
-    set(_codegen_hash_hdr ${PSXRECOMP_ROOT}/runtime/include/overlay_codegen_hash.h)
+    set(_codegen_hash_hdr
+        ${PSXRECOMP_CODEGEN_HASH_INCLUDE_DIR}/overlay_codegen_hash.h)
     if(NOT TARGET psxrecomp_codegen_hash)
         # Canonical source list shared with recompiler/CMakeLists.txt (which bakes
         # the SAME hash into psxrecomp-game for the --codegen-hash staleness guard).
@@ -1838,6 +2037,8 @@ function(psxrecomp_add_runtime_target target)
         set(_codegen_srcs ${PSXRECOMP_CODEGEN_HASH_SRCS})
         add_custom_command(
             OUTPUT  ${_codegen_hash_hdr}
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                    ${PSXRECOMP_CODEGEN_HASH_INCLUDE_DIR}
             COMMAND ${CMAKE_COMMAND} -DOUT=${_codegen_hash_hdr} "-DSRCS=${_codegen_srcs}"
                     -P ${PSXRECOMP_ROOT}/runtime/hash_codegen.cmake
             DEPENDS ${_codegen_srcs} ${PSXRECOMP_ROOT}/runtime/hash_codegen.cmake
@@ -1981,6 +2182,8 @@ function(psxrecomp_add_runtime_target target)
     endif()
     message(STATUS "psxrecomp ${target}: PSX_MAX_PLAYERS=${PSXRT_MAX_PLAYERS}")
 
+    psxrt_resolve_memcard_slots(PSXRT_MEMCARD_SLOTS "${PSXRT_MEMCARD_SLOTS}")
+
     target_compile_definitions(${target} PRIVATE
         DEFAULT_DEBUG_PORT=${PSXRT_DEBUG_PORT}
         PSX_DEFAULT_BIOS_PATH="${PSXRT_DEFAULT_BIOS_PATH}"
@@ -1996,6 +2199,7 @@ function(psxrecomp_add_runtime_target target)
         PSX_DEFAULT_GAME_CONFIG_PATH="${PSXRT_DEFAULT_GAME_CONFIG_PATH}"
         PSX_WINDOW_TITLE="${PSXRT_WINDOW_TITLE}"
         PSX_MAX_PLAYERS=${PSXRT_MAX_PLAYERS}
+        PSX_MEMCARD_SLOTS=${PSXRT_MEMCARD_SLOTS}
         FMT_HEADER_ONLY=1
         $<$<PLATFORM_ID:Windows>:NOMINMAX>
         $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>
@@ -2047,10 +2251,12 @@ function(psxrecomp_add_runtime_target target)
 
     # OpenBIOS is part of the native runtime product, not a developer-machine
     # prerequisite. Stage both the exact ROM consumed by the compiled backend
-    # and its required MIT notice beside every native executable. Release
-    # packagers copy this directory as a unit.
+    # and its required MIT notice beside executables linking that backend.
+    # Desired stems may include unavailable backends; retail-only SDKs have
+    # no OpenBIOS backend or redistributable image. Packagers copy this
+    # directory as a unit when OpenBIOS is actually linked.
     if(NOT PSXRT_ORACLE)
-        list(FIND PSXRECOMP_BIOS_STEMS "OpenBIOS" _psxrt_openbios_index)
+        list(FIND _psxrt_bios_linked "OpenBIOS" _psxrt_openbios_index)
         if(NOT _psxrt_openbios_index EQUAL -1)
             if(NOT EXISTS "${PSXRECOMP_BUNDLED_BIOS_SOURCE}")
                 message(FATAL_ERROR
@@ -2113,6 +2319,11 @@ function(psxrecomp_add_runtime_target target)
             PSX_ENABLE_BLOCK_CYCLES=1
         )
     endif()
+    # Resource lifetime is an authored title contract, never a player toggle.
+    # Resolve the property at generation time so a caller can set it after the
+    # runtime target is created. Unset preserves existing cached handles.
+    target_compile_definitions(${target} PRIVATE
+        "PSX_MOD_SESSION_RESOURCES=$<BOOL:$<TARGET_PROPERTY:PSX_MOD_SESSION_RESOURCES>>")
     if(PSX_SHELLWIN_INTERP)
         target_compile_definitions(${target} PRIVATE PSX_SHELLWIN_INTERP_DEFAULT=1)
     endif()
@@ -2156,6 +2367,14 @@ function(psxrecomp_add_runtime_target target)
             ${PSXRECOMP_ROOT}/runtime/src/game_dispatch_compat.c
             APPEND PROPERTY COMPILE_DEFINITIONS
             PSX_GAME_DISPATCH_HAS_NATIVE_OK_FULL=1)
+    endif()
+    if(has_game_dispatch_source_page_crc32)
+        # The dispatcher carries the generated-from image's page CRCs; the
+        # compatibility unit must not define the empty fallback beside it.
+        set_property(SOURCE
+            ${PSXRECOMP_ROOT}/runtime/src/game_dispatch_compat.c
+            APPEND PROPERTY COMPILE_DEFINITIONS
+            PSX_GAME_DISPATCH_HAS_SOURCE_PAGE_CRC32=1)
     endif()
     if(has_overlay_dispatch)
         target_compile_definitions(${target} PRIVATE PSX_HAS_OVERLAY_DISPATCH=1)
@@ -2271,6 +2490,9 @@ function(psxrecomp_add_runtime_target target)
         if(PSXRT_LAUNCHER_BRAND)
             list(APPEND _psx_recomp_ui_args BRAND "${PSXRT_LAUNCHER_BRAND}")
         endif()
+        if(PSXRT_LAUNCHER_THEME)
+            list(APPEND _psx_recomp_ui_args THEME "${PSXRT_LAUNCHER_THEME}")
+        endif()
         recomp_target_launcher_ui(${target} ${_psx_recomp_ui_args})
         target_compile_definitions(${target} PRIVATE
             RECOMP_UI_PSX_HAS_REWIND=$<BOOL:${PSXRECOMP_HAS_RBENGINE_SNAP}>)
@@ -2285,7 +2507,7 @@ function(psxrecomp_add_runtime_target target)
         # by opengl32; Phase 2b will load modern GL via SDL_GL_GetProcAddress.
         # iphlpapi: GetAdaptersAddresses in the launcher's netplay
         # local-address discovery (MSVC does not link it implicitly).
-        target_link_libraries(${target} PRIVATE ws2_32 iphlpapi dbghelp comdlg32 opengl32)
+        target_link_libraries(${target} PRIVATE ws2_32 iphlpapi dbghelp comdlg32 opengl32 shell32)
         # Newer mingw-w64 maps clock_gettime → clock_gettime64 in libwinpthread.
         # Link it even when netplay code prefers Win32 clocks, so any residual
         # POSIX time refs (third-party / debug tools) resolve under -static.
@@ -2325,6 +2547,20 @@ function(psxrecomp_add_runtime_target target)
         # the lobby client all use pthread on Unix.
         find_package(Threads REQUIRED)
         target_link_libraries(${target} PRIVATE Threads::Threads)
+        # musl declares getcontext/makecontext/swapcontext (psx_fiber.c) but
+        # does not implement them; libucontext does.
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            include(CheckSymbolExists)
+            check_symbol_exists(getcontext "ucontext.h" PSX_HAVE_GETCONTEXT)
+            if(NOT PSX_HAVE_GETCONTEXT)
+                find_library(PSX_UCONTEXT_LIBRARY ucontext)
+                if(NOT PSX_UCONTEXT_LIBRARY)
+                    message(FATAL_ERROR
+                        "getcontext is missing (musl?): install libucontext")
+                endif()
+                target_link_libraries(${target} PRIVATE "${PSX_UCONTEXT_LIBRARY}")
+            endif()
+        endif()
     endif()
 
     # ---- Vulkan backend (gpu_vk_renderer.c) --------------------------------
@@ -2414,6 +2650,7 @@ function(psxrecomp_add_runtime_target target)
             target_include_directories(${target} PRIVATE "${_vk_inc}")
         endif()
         target_compile_definitions(${target} PRIVATE PSX_HAVE_VULKAN=1)
+        target_sources(${target} PRIVATE ${PSXRECOMP_ROOT}/runtime/src/gpu_vk_pipeline_file.cpp)
         # Compile every shader under runtime/shaders/ to SPIR-V (glslc) and embed
         # them into one generated header (vk_shaders_spv.h) of uint32_t arrays, so
         # gpu_vk_renderer.c creates shader modules with no runtime file deps.
@@ -2437,7 +2674,7 @@ function(psxrecomp_add_runtime_target target)
             endif()
         endif()
         if(NOT PSX_PYTHON)
-            find_program(PSX_PYTHON NAMES python python3)
+            find_program(PSX_PYTHON NAMES python3 python)
         endif()
         if(NOT PSX_PYTHON)
             message(FATAL_ERROR
@@ -2583,8 +2820,10 @@ endfunction()
 #     CODEGEN_SETUP_SOURCES codegen_setup.c
 #     DEFAULT_GAME_CONFIG_PATH "game.toml"
 #     LAUNCHER_BOXART "${CMAKE_CURRENT_SOURCE_DIR}/launcher_assets/img/boxart.tga"
+#     LAUNCHER_THEME "${CMAKE_CURRENT_SOURCE_DIR}/launcher_assets/theme.ini" # optional game colors
 #     APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/psxrecomp.ico"
 #     MAX_PLAYERS 2
+#     MEMCARD_SLOTS 1          # optional; title only uses memory card port 1
 #     ENABLE_NETPLAY_IF_PRESENT
 #     ENABLE_SETUP_WIZARD
 #     PRELOADED_MODS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded"
@@ -2614,7 +2853,8 @@ function(psxrecomp_add_game_runtime target)
     # EXCLUDE_BUILTIN_MODS is parsed here (not left in the unparsed tail) for
     # the same reason as PRELOADED_MODS_DIR: an unknown keyword written after
     # CODEGEN_SETUP_SOURCES would otherwise be swallowed as more source files.
-    set(multiValueArgs GEN_FULL_GLOB CODEGEN_SETUP_SOURCES EXCLUDE_BUILTIN_MODS)
+    set(multiValueArgs GEN_FULL_GLOB CODEGEN_SETUP_SOURCES EXCLUDE_BUILTIN_MODS
+        NATIVE_IDLE_WAIT_SITES)
     cmake_parse_arguments(PSXG "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
     if(NOT PSXRECOMP_ROOT)
@@ -2773,11 +3013,14 @@ function(psxrecomp_add_game_runtime target)
     endif()
 
     if(NOT _psxg_has_game_c)
-        set(PSXRECOMP_ALLOW_NO_BIOS ON CACHE BOOL
-            "Allow runtime with no BIOS backends (setup host)" FORCE)
+        # Inferred policy belongs to this target only. Caching it made a later
+        # full-runtime reconfigure silently retain the setup host's allowance.
+        set(PSXRECOMP_ALLOW_NO_BIOS ON)
     endif()
 
-    if(PSXRECOMP_REQUIRE_GAME_C AND NOT _psxg_has_game_c)
+    set(_psxg_required_target "${PSXRECOMP_REQUIRED_GAME_C_TARGET}")
+    if(PSXRECOMP_REQUIRE_GAME_C AND NOT _psxg_has_game_c AND
+       (NOT _psxg_required_target OR _psxg_required_target STREQUAL target))
         message(FATAL_ERROR
             "PSXRECOMP_REQUIRE_GAME_C=ON but ${_psxg_marker} is missing. "
             "Generate with psxrecomp-game, or leave REQUIRE_GAME_C off to "
@@ -2795,6 +3038,9 @@ function(psxrecomp_add_game_runtime target)
     endif()
 
     set(_psxg_forwarded_args ${PSXG_UNPARSED_ARGUMENTS})
+    if(PSXG_NATIVE_IDLE_WAIT_SITES)
+        list(APPEND _psxg_forwarded_args NATIVE_IDLE_WAIT_SITES ${PSXG_NATIVE_IDLE_WAIT_SITES})
+    endif()
     if(PSXG_PGXP)
         list(APPEND _psxg_forwarded_args PGXP)
     endif()
@@ -2866,6 +3112,7 @@ function(psxrecomp_add_game_runtime target)
             "first-run Generate & rebuild")
         psxrecomp_add_runtime_target(${target} ${_psxg_rt_args})
         set(_psxg_targets ${target})
+        target_compile_definitions(${target} PRIVATE PSX_GAME_SETUP_HOST=1)
     endif()
 
     foreach(_psxg_t IN LISTS _psxg_targets)

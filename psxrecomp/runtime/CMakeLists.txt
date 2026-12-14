@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD 17)
 
 # ---- Native/oracle runtime targets ----
 
-set(PSXRECOMP_ROOT "${CMAKE_SOURCE_DIR}/..")
+get_filename_component(PSXRECOMP_ROOT "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)
 include("${CMAKE_SOURCE_DIR}/runtime.cmake")
 
 psxrecomp_add_runtime_target(psx-runtime
@@ -23,6 +23,212 @@ psxrecomp_add_runtime_target(psx-runtime
 # (docs/ENHANCEMENTS.md G1.10). Titles get their <exe>_pgxp the same way.
 
 if(BUILD_TESTING)
+    add_executable(netplay_host_startup_test tests/test_netplay_host_startup.cpp
+        src/netplay_host_profile.c src/psx_sha256.c)
+    target_include_directories(netplay_host_startup_test PRIVATE include)
+    add_test(NAME netplay_host_startup_test COMMAND netplay_host_startup_test)
+    add_executable(host_fp_environment_test tests/test_host_fp_environment.c
+        src/host_fp_environment.c)
+    target_include_directories(host_fp_environment_test PRIVATE include)
+    if(MSVC)
+        target_compile_options(host_fp_environment_test PRIVATE /fp:strict)
+    else()
+        target_compile_options(host_fp_environment_test PRIVATE -frounding-math)
+        if(NOT WIN32)
+            target_link_libraries(host_fp_environment_test PRIVATE m)
+        endif()
+    endif()
+    add_test(NAME host_fp_environment_test COMMAND host_fp_environment_test)
+    add_executable(host_executable_identity_test tests/test_host_executable_identity.cpp
+        src/host_executable_identity.cpp src/psx_sha256_file.cpp src/psx_sha256.c)
+    target_include_directories(host_executable_identity_test PRIVATE include)
+    if(WIN32)
+        target_link_libraries(host_executable_identity_test PRIVATE bcrypt)
+    endif()
+    add_test(NAME host_executable_identity_test COMMAND host_executable_identity_test
+        "$<TARGET_FILE:host_executable_identity_test>")
+    add_executable(host_session_nonce_test tests/test_host_session_nonce.c src/host_session_nonce.c)
+    target_include_directories(host_session_nonce_test PRIVATE include)
+    if(WIN32)
+        target_link_libraries(host_session_nonce_test PRIVATE bcrypt)
+    endif()
+    add_test(NAME host_session_nonce_test COMMAND host_session_nonce_test)
+    add_executable(netplay_host_gate_test tests/test_netplay_host_gate.c
+        src/netplay_host_gate.c src/netplay_host_profile.c src/psx_sha256.c)
+    target_include_directories(netplay_host_gate_test PRIVATE include)
+    add_test(NAME netplay_host_gate_test COMMAND netplay_host_gate_test)
+    add_executable(netplay_host_profile_test tests/test_netplay_host_profile.c
+        src/netplay_host_profile.c src/psx_sha256.c)
+    target_include_directories(netplay_host_profile_test PRIVATE include)
+    add_test(NAME netplay_host_profile_test COMMAND netplay_host_profile_test)
+    if(TARGET SDL3::SDL3)
+        add_executable(netplay_host_cpu_sdl3_test tests/test_netplay_host_cpu_sdl3.c
+            src/netplay_host_cpu_sdl3.c src/netplay_host_profile.c src/psx_sha256.c)
+        target_include_directories(netplay_host_cpu_sdl3_test PRIVATE include)
+        target_compile_definitions(netplay_host_cpu_sdl3_test PRIVATE PSX_SDL3=1)
+        target_link_libraries(netplay_host_cpu_sdl3_test PRIVATE SDL3::SDL3)
+        add_test(NAME netplay_host_cpu_sdl3_test COMMAND netplay_host_cpu_sdl3_test)
+    endif()
+    add_executable(netplay_host_cpu_unknown_test tests/test_netplay_host_cpu_sdl3.c
+        src/netplay_host_cpu_sdl3.c src/netplay_host_profile.c src/psx_sha256.c)
+    target_include_directories(netplay_host_cpu_unknown_test PRIVATE include)
+    add_test(NAME netplay_host_cpu_unknown_test COMMAND netplay_host_cpu_unknown_test)
+    add_executable(pgxp_player_preferences_test tests/test_pgxp_player_preferences.c)
+    target_include_directories(pgxp_player_preferences_test PRIVATE include)
+    add_test(NAME pgxp_player_preferences_test COMMAND pgxp_player_preferences_test)
+    if(PSX_RECOMP_UI AND EXISTS "${RECOMP_UI_ROOT}/src/recomp_launcher.h")
+        add_executable(player_settings_provider_test tests/test_player_settings_provider.cpp
+            ../recompiler/src/config_loader.cpp ../recompiler/src/ps1_exe_parser.cpp)
+        target_include_directories(player_settings_provider_test PRIVATE include ../recompiler/src
+            ../recompiler/include ../recompiler/lib/fmt/include ../recompiler/lib/toml11 "${RECOMP_UI_ROOT}/src")
+        target_compile_definitions(player_settings_provider_test PRIVATE RECOMP_LAUNCHER FMT_HEADER_ONLY=1)
+        target_compile_options(player_settings_provider_test PRIVATE
+            $<$<CXX_COMPILER_ID:GNU,Clang>:-UNDEBUG> $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
+        add_test(NAME player_settings_provider_test COMMAND player_settings_provider_test)
+        if(EXISTS "${RECOMP_UI_ROOT}/tests/psx_settings_draw_test.cpp")
+            # The runtime target included this inside its function scope.
+            # Initialize UI source/asset variables in this fixture's scope too.
+            set(RECOMP_UI_SDL3 ${PSX_SDL3})
+            include("${RECOMP_UI_ROOT}/recomp_ui.cmake")
+            add_executable(player_settings_presets_test tests/test_player_settings_presets.cpp
+                ../recompiler/src/config_loader.cpp ../recompiler/src/ps1_exe_parser.cpp
+                src/mod_packages.cpp src/mod_media.cpp src/iso_reader.cpp src/cue_sheet.cpp
+                src/crc32.c src/psx_sha256.c)
+            target_include_directories(player_settings_presets_test PRIVATE include tests
+                ../recompiler/src ../recompiler/include ../recompiler/lib/fmt/include
+                ../recompiler/lib/toml11 "${RECOMP_UI_ROOT}/tests")
+            target_compile_definitions(player_settings_presets_test PRIVATE FMT_HEADER_ONLY=1
+                PSX_SETTINGS_UI_ROOT="${RECOMP_UI_ROOT}")
+            target_compile_options(player_settings_presets_test PRIVATE
+                $<$<CXX_COMPILER_ID:GNU,Clang>:-UNDEBUG> $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
+            target_link_libraries(player_settings_presets_test PRIVATE chdr-static ${PSX_SDL_LIBRARIES})
+            recomp_target_launcher_ui(player_settings_presets_test CONSOLE psx)
+            get_target_property(_preset_sources player_settings_presets_test SOURCES)
+            list(FILTER _preset_sources EXCLUDE REGEX "common/backends/imgui/launcher_imgui.cpp$")
+            set_property(TARGET player_settings_presets_test PROPERTY SOURCES "${_preset_sources}")
+            if(WIN32 AND TARGET SDL3::SDL3-shared)
+                add_custom_command(TARGET player_settings_presets_test POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        $<TARGET_FILE:SDL3::SDL3-shared>
+                        $<TARGET_FILE_DIR:player_settings_presets_test>)
+            endif()
+            add_test(NAME player_settings_presets_test COMMAND player_settings_presets_test
+                "${CMAKE_CURRENT_BINARY_DIR}/player-preset-fixture" "${PSXRECOMP_ROOT}")
+        else()
+            message(STATUS "Preset render integration test unavailable: paired UI draw fixture is absent")
+        endif()
+    endif()
+    add_executable(timers_test tests/test_timers.c src/timers.c src/psx_video_timing.c)
+    target_include_directories(timers_test PRIVATE include)
+    target_compile_definitions(timers_test PRIVATE PSX_ENABLE_BLOCK_CYCLES=1)
+    add_test(NAME timers_test COMMAND timers_test)
+    add_executable(interp_report_test tests/test_interp_report.c src/interp_report.c)
+    target_include_directories(interp_report_test PRIVATE include)
+    add_test(NAME interp_report_test COMMAND interp_report_test)
+    add_executable(bios_phase_report_test tests/test_bios_phase_report.c src/bios_phase_report.c)
+    target_include_directories(bios_phase_report_test PRIVATE include)
+    add_test(NAME bios_phase_report_test COMMAND bios_phase_report_test)
+    add_executable(digital_pad_snapshot_test tests/test_digital_pad_snapshot.c)
+    target_include_directories(digital_pad_snapshot_test PRIVATE include)
+    if(MSVC)
+        target_compile_options(digital_pad_snapshot_test PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(digital_pad_snapshot_test PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME digital_pad_snapshot_test COMMAND digital_pad_snapshot_test)
+    add_executable(break_vector_enter_test tests/test_break_vector_enter.c)
+    target_include_directories(break_vector_enter_test PRIVATE include)
+    add_test(NAME break_vector_enter_test COMMAND break_vector_enter_test)
+    # Fast Loading engage/hold gate.
+    add_executable(turbo_loads_gate_test tests/test_turbo_loads_gate.c src/turbo_loads_gate.c)
+    target_include_directories(turbo_loads_gate_test PRIVATE include)
+    add_test(NAME turbo_loads_gate_test COMMAND turbo_loads_gate_test)
+    foreach(_native IN ITEMS 0 1)
+        add_executable(host_deadline_${_native}_test tests/test_host_deadline.c)
+        target_include_directories(host_deadline_${_native}_test PRIVATE include)
+        target_compile_definitions(host_deadline_${_native}_test PRIVATE PSX_NATIVE_HOST_PACING=${_native})
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(host_deadline_${_native}_test PRIVATE -UNDEBUG)
+        elseif(MSVC)
+            target_compile_options(host_deadline_${_native}_test PRIVATE /UNDEBUG)
+        endif()
+        add_test(NAME host_deadline_${_native}_test COMMAND host_deadline_${_native}_test)
+    endforeach()
+    foreach(_span_mode native reference)
+        add_executable(psx_${_span_mode}_span_test tests/test_psx_native_span.c)
+        target_include_directories(psx_${_span_mode}_span_test PRIVATE include)
+        target_compile_definitions(psx_${_span_mode}_span_test PRIVATE PSX_ENABLE_BLOCK_CYCLES=1)
+        if(_span_mode STREQUAL "native")
+            target_compile_definitions(psx_${_span_mode}_span_test PRIVATE PSX_NATIVE_CPU_SPANS=1)
+        endif()
+        add_test(NAME psx_${_span_mode}_span_test COMMAND psx_${_span_mode}_span_test)
+    endforeach()
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        find_package(Python3 COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME direct_guest_memory
+                COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_direct_guest_memory.py
+                    --cc ${CMAKE_C_COMPILER})
+        endif()
+    endif()
+    add_executable(audio_sync_target_test tests/test_audio_sync_target.c src/audio_sync.c)
+    target_include_directories(audio_sync_target_test PRIVATE include)
+    add_test(NAME audio_sync_target_test COMMAND audio_sync_target_test)
+    add_executable(gpu_fmv_hd_test tests/test_gpu_fmv_hd.cpp src/gpu_fmv_hd.c)
+    target_include_directories(gpu_fmv_hd_test PRIVATE include ${PSX_SDL_INCLUDE_DIRS})
+    target_compile_definitions(gpu_fmv_hd_test PRIVATE SDL_MAIN_HANDLED PSX_FMV_HD_TESTING=1
+        $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    target_link_libraries(gpu_fmv_hd_test PRIVATE ${PSX_SDL_LIBRARIES})
+    add_test(NAME gpu_fmv_hd_test COMMAND gpu_fmv_hd_test)
+    set_tests_properties(gpu_fmv_hd_test PROPERTIES TIMEOUT 20)
+    add_executable(postfx_publication_test tests/test_postfx_publication.cpp)
+    target_include_directories(postfx_publication_test PRIVATE include)
+    add_test(NAME postfx_publication_test COMMAND postfx_publication_test)
+    # Windows UTF-8 text boundary (issue #371): the helpers legacy Windows
+    # relies on, and — with the shipped manifest — a UTF-8 process code page.
+    if(WIN32)
+        add_executable(host_time_threads_test tests/test_host_time_threads.c src/host_time.c)
+        target_include_directories(host_time_threads_test PRIVATE include)
+        add_test(NAME host_time_threads_test COMMAND host_time_threads_test)
+        set_tests_properties(host_time_threads_test PROPERTIES TIMEOUT 15)
+        add_executable(win_utf8_helpers_test tests/test_win_utf8.cpp)
+        target_include_directories(win_utf8_helpers_test PRIVATE include)
+        add_test(NAME win_utf8_helpers_test COMMAND win_utf8_helpers_test)
+        add_executable(win_utf8_manifest_test tests/test_win_utf8.cpp)
+        target_include_directories(win_utf8_manifest_test PRIVATE include)
+        psxrecomp_windows_manifest(win_utf8_manifest_test)
+        add_test(NAME win_utf8_manifest_test
+                 COMMAND win_utf8_manifest_test --expect-utf8-acp)
+    endif()
+
+    add_executable(debug_socket_shutdown_test tests/test_debug_socket_shutdown.cpp)
+    target_include_directories(debug_socket_shutdown_test PRIVATE src)
+    find_package(Threads REQUIRED)
+    target_link_libraries(debug_socket_shutdown_test PRIVATE Threads::Threads)
+    if(WIN32)
+        target_link_libraries(debug_socket_shutdown_test PRIVATE ws2_32)
+    endif()
+    add_test(NAME debug_socket_shutdown_test COMMAND debug_socket_shutdown_test)
+    set_tests_properties(debug_socket_shutdown_test PROPERTIES TIMEOUT 15)
+
+    add_executable(atomic_file_write_test tests/test_atomic_file_write.cpp)
+    target_include_directories(atomic_file_write_test PRIVATE include)
+    target_compile_features(atomic_file_write_test PRIVATE cxx_std_17)
+    add_test(NAME atomic_file_write_test COMMAND atomic_file_write_test)
+
+    add_executable(openxr_ready_state_test tests/test_openxr_ready_state.c)
+    target_include_directories(openxr_ready_state_test PRIVATE include)
+    add_test(NAME openxr_ready_state_test COMMAND openxr_ready_state_test)
+
+    add_executable(overlay_memory_address_test tests/test_overlay_memory_address.c)
+    target_include_directories(overlay_memory_address_test PRIVATE include)
+    add_test(NAME overlay_memory_address_test COMMAND overlay_memory_address_test)
+    add_executable(mod_snapshot_test tests/test_mod_snapshot.c src/mod_snapshot.c)
+    target_include_directories(mod_snapshot_test PRIVATE include)
+    target_compile_options(mod_snapshot_test PRIVATE
+        $<IF:$<C_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
+    add_test(NAME mod_snapshot_test COMMAND mod_snapshot_test)
     add_executable(mod_netplay_test tests/test_mod_netplay.c
         src/mod_netplay.c src/netplay_state_digest.c src/crc32.c src/psx_sha256.c)
     target_include_directories(mod_netplay_test PRIVATE include)
@@ -30,10 +236,18 @@ if(BUILD_TESTING)
     add_test(NAME mod_netplay_wide_test COMMAND mod_netplay_test --wide)
     add_test(NAME mod_netplay_optional_bank_test COMMAND mod_netplay_test --no-banks)
     add_test(NAME mod_netplay_options_policy_test COMMAND mod_netplay_test --options)
+    add_test(NAME mod_netplay_loading_policy_test COMMAND mod_netplay_test --loading)
     add_executable(savestate_title_policy_test tests/test_savestate_title_policy.c
         src/mod_netplay.c src/psx_sha256.c)
     target_include_directories(savestate_title_policy_test PRIVATE include)
     add_test(NAME savestate_title_policy_test COMMAND savestate_title_policy_test)
+    # A state of another disc of the set: its slot shows it, and a load mounts
+    # that disc first with no lid event, or is refused with disc 1 still in.
+    add_executable(savestate_disc_scope_test tests/test_savestate_disc_scope.c
+        src/mod_netplay.c src/psx_sha256.c)
+    target_include_directories(savestate_disc_scope_test PRIVATE include)
+    add_test(NAME savestate_disc_scope_test
+             COMMAND savestate_disc_scope_test ${CMAKE_CURRENT_BINARY_DIR})
     add_executable(mod_capcom_bg2d_test tests/test_mod_capcom_bg2d.c)
     target_include_directories(mod_capcom_bg2d_test PRIVATE include)
     add_test(NAME mod_capcom_bg2d_test COMMAND mod_capcom_bg2d_test)
@@ -55,6 +269,30 @@ if(BUILD_TESTING)
         add_test(NAME sha256_file_${_hash_variant}_test
             COMMAND sha256_file_${_hash_variant}_test)
     endforeach()
+    add_executable(debug_server_policy_test tests/test_debug_server_policy.c src/debug_server_policy.c)
+    target_include_directories(debug_server_policy_test PRIVATE include)
+    target_compile_definitions(debug_server_policy_test PRIVATE PSX_NO_DEBUG_TOOLS=1)
+    add_test(NAME debug_server_policy_test COMMAND debug_server_policy_test)
+    add_executable(debug_bulk_write_test tests/test_debug_bulk_write.c src/debug_bulk_write.c)
+    target_include_directories(debug_bulk_write_test PRIVATE include)
+    add_test(NAME debug_bulk_write_test COMMAND debug_bulk_write_test)
+    # Run the real production executable, including persisted mod activation.
+    # A static Windows player can be copied to a disposable profile without
+    # inheriting the developer's settings, DLL lookup paths or native saves.
+    if(NOT PSX_DEBUG_TOOLS AND WIN32 AND PSX_STATIC_RUNTIME
+       AND "OpenBIOS" IN_LIST _psxrt_bios_linked)
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_FOUND)
+            add_test(NAME debug_server_opt_in_test
+                COMMAND "${Python3_EXECUTABLE}" -I -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_debug_server_opt_in.py"
+                    --runtime "$<TARGET_FILE:psx-runtime>"
+                    --bios "${PSXRECOMP_ROOT}/bios/OpenBIOS.BIN"
+                    --manifest "${PSXRECOMP_ROOT}/mods/builtin/packages/psx.integration.debug-server/1.0.0/manifest.toml"
+                    --scratch "${CMAKE_CURRENT_BINARY_DIR}")
+            set_tests_properties(debug_server_opt_in_test PROPERTIES TIMEOUT 90)
+        endif()
+    endif()
     find_package(Threads REQUIRED)
     add_executable(host_launch_timing_test
         tests/test_host_launch_timing.cpp tests/host_launch_timing_helper.cpp)
@@ -81,6 +319,12 @@ if(BUILD_TESTING)
         src/netplay_exit_reason.c)
     target_include_directories(netplay_exit_reason_test PRIVATE include)
     add_test(NAME netplay_exit_reason_test COMMAND netplay_exit_reason_test)
+    # A LAN / Direct IP host refuses a guest on another build or game.
+    add_executable(netplay_lan_version_test
+        tests/test_netplay_lan_version.c
+        src/netplay_lan_version.c)
+    target_include_directories(netplay_lan_version_test PRIVATE include)
+    add_test(NAME netplay_lan_version_test COMMAND netplay_lan_version_test)
     add_executable(netplay_sim_pad_cache_test tests/test_netplay_sim_pad_cache.c)
     target_include_directories(netplay_sim_pad_cache_test PRIVATE include)
     target_compile_definitions(netplay_sim_pad_cache_test PRIVATE PSX_MAX_PLAYERS=4)
@@ -100,6 +344,24 @@ if(BUILD_TESTING)
         src/netplay_ice_hub.c)
     target_include_directories(netplay_ice_hub_test PRIVATE include)
     add_test(NAME netplay_ice_hub_test COMMAND netplay_ice_hub_test)
+    add_executable(ws_mixed_world_test tests/test_ws_mixed_world.c)
+    target_include_directories(ws_mixed_world_test PRIVATE include)
+    add_test(NAME ws_mixed_world COMMAND ws_mixed_world_test)
+    # Why a start ended before the first frame, for the run report.
+    add_executable(start_refusal_test
+        tests/test_start_refusal.c
+        src/start_refusal.c)
+    target_include_directories(start_refusal_test PRIVATE include)
+    add_test(NAME start_refusal_test COMMAND start_refusal_test)
+    # The missing-SBI warning in the run report.
+    add_executable(missing_sbi_report_test
+        ${PSXRECOMP_ROOT}/tools/tests/test_missing_sbi_report.cpp
+        src/start_refusal.c)
+    target_include_directories(missing_sbi_report_test PRIVATE include)
+    add_test(NAME missing_sbi_report_test COMMAND missing_sbi_report_test)
+    add_executable(mod_function_replacements_test tests/test_mod_function_replacements.c src/mod_function_replacements.c)
+    target_include_directories(mod_function_replacements_test PRIVATE include)
+    add_test(NAME mod_function_replacements_test COMMAND mod_function_replacements_test)
     add_executable(ws_scene_hold_test tests/test_ws_scene_hold.c)
     target_include_directories(ws_scene_hold_test PRIVATE include)
     add_test(NAME ws_scene_hold_test COMMAND ws_scene_hold_test)
@@ -109,6 +371,12 @@ if(BUILD_TESTING)
     add_executable(mdec_snapshot_activity_test tests/test_mdec_snapshot_activity.c)
     target_include_directories(mdec_snapshot_activity_test PRIVATE include src)
     add_test(NAME mdec_snapshot_activity_test COMMAND mdec_snapshot_activity_test)
+    add_executable(mdec_snapshot_capacity_test tests/test_mdec_snapshot_capacity.c)
+    target_include_directories(mdec_snapshot_capacity_test PRIVATE include src)
+    add_test(NAME mdec_snapshot_capacity_test COMMAND mdec_snapshot_capacity_test)
+    add_executable(mdec_mono_packing_test tests/test_mdec_mono_packing.c src/mdec.c)
+    target_include_directories(mdec_mono_packing_test PRIVATE include)
+    add_test(NAME mdec_mono_packing_test COMMAND mdec_mono_packing_test)
     add_executable(mod_texture_banks_test tests/test_mod_texture_banks.c src/mod_texture_banks.c)
     target_include_directories(mod_texture_banks_test PRIVATE include)
     add_test(NAME mod_texture_banks_test COMMAND mod_texture_banks_test)
@@ -117,6 +385,13 @@ if(BUILD_TESTING)
     add_executable(mod_session_baseline_test tests/test_mod_session_baseline.c)
     target_include_directories(mod_session_baseline_test PRIVATE include)
     add_test(NAME mod_session_baseline_test COMMAND mod_session_baseline_test)
+    add_executable(spu_shadow_normalization_test tests/test_spu_shadow_normalization.c
+        src/spu_shadow.c src/audio_shadow.c)
+    target_include_directories(spu_shadow_normalization_test PRIVATE include)
+    if(NOT WIN32)
+        target_link_libraries(spu_shadow_normalization_test PRIVATE m)
+    endif()
+    add_test(NAME spu_shadow_normalization_test COMMAND spu_shadow_normalization_test)
     # Netplay: libjuice resolves from third_party/ with the network sealed,
     # and a recomp-net pinning another libjuice stops the configure.
     foreach(_psx_juice_case same other)
@@ -155,14 +430,102 @@ if(BUILD_TESTING)
         target_compile_options(ws_backdrop_scene_test PRIVATE -O2 -flto -ffunction-sections -fdata-sections)
         target_link_options(ws_backdrop_scene_test PRIVATE -flto -Wl,--gc-sections)
         add_test(NAME ws_backdrop_scene_test COMMAND ws_backdrop_scene_test)
-        add_executable(boot_state_handoff_test tests/test_boot_state_handoff.c)
+        add_executable(boot_state_handoff_test tests/test_boot_state_handoff.c src/mod_snapshot.c)
         target_include_directories(boot_state_handoff_test PRIVATE include src)
         target_compile_definitions(boot_state_handoff_test PRIVATE PSX_COSIM=1)
         target_compile_options(boot_state_handoff_test PRIVATE -O2 -flto -ffunction-sections -fdata-sections -UNDEBUG)
         target_link_options(boot_state_handoff_test PRIVATE -flto -Wl,--gc-sections)
         target_link_libraries(boot_state_handoff_test PRIVATE ZLIB::ZLIB)
         add_test(NAME boot_state_handoff_test COMMAND boot_state_handoff_test)
-        add_executable(boot_state_impl_tag_test tests/test_boot_state_handoff.c)
+        add_executable(boot_state_resume_sections_test tests/test_boot_state_resume_sections.c src/mod_snapshot.c)
+        target_include_directories(boot_state_resume_sections_test PRIVATE include src)
+        target_compile_definitions(boot_state_resume_sections_test PRIVATE PSX_COSIM=1)
+        target_compile_options(boot_state_resume_sections_test PRIVATE -O2 -flto -ffunction-sections -fdata-sections -UNDEBUG)
+        target_link_options(boot_state_resume_sections_test PRIVATE -flto -Wl,--gc-sections)
+        target_link_libraries(boot_state_resume_sections_test PRIVATE ZLIB::ZLIB)
+        add_test(NAME boot_state_resume_sections_test COMMAND boot_state_resume_sections_test)
+        add_executable(boot_state_resume_sections_nodebug_test tests/test_boot_state_resume_sections.c src/mod_snapshot.c)
+        target_include_directories(boot_state_resume_sections_nodebug_test PRIVATE include src)
+        target_compile_definitions(boot_state_resume_sections_nodebug_test PRIVATE PSX_COSIM=1 PSX_NO_DEBUG_TOOLS=1)
+        target_compile_options(boot_state_resume_sections_nodebug_test PRIVATE -O2 -flto -ffunction-sections -fdata-sections -UNDEBUG)
+        target_link_options(boot_state_resume_sections_nodebug_test PRIVATE -flto -Wl,--gc-sections)
+        target_link_libraries(boot_state_resume_sections_nodebug_test PRIVATE ZLIB::ZLIB)
+        add_test(NAME boot_state_resume_sections_nodebug_test COMMAND boot_state_resume_sections_nodebug_test)
+        add_executable(tas_checkpoint_roundtrip_test tests/test_tas_checkpoint_roundtrip.c src/mod_snapshot.c
+            src/tas_checkpoint.c src/source_stateio_identity.c src/psx_sha256.c)
+        target_include_directories(tas_checkpoint_roundtrip_test PRIVATE include src)
+        target_compile_definitions(tas_checkpoint_roundtrip_test PRIVATE PSX_COSIM=1)
+        target_compile_options(tas_checkpoint_roundtrip_test PRIVATE -O2 -flto -ffunction-sections -fdata-sections -UNDEBUG)
+        target_link_options(tas_checkpoint_roundtrip_test PRIVATE -flto -Wl,--gc-sections)
+        target_link_libraries(tas_checkpoint_roundtrip_test PRIVATE ZLIB::ZLIB)
+        add_test(NAME tas_checkpoint_roundtrip_test COMMAND tas_checkpoint_roundtrip_test)
+        add_executable(tas_checkpoint_roundtrip_nodebug_test tests/test_tas_checkpoint_roundtrip.c src/mod_snapshot.c
+            src/tas_checkpoint.c src/source_stateio_identity.c src/psx_sha256.c)
+        target_include_directories(tas_checkpoint_roundtrip_nodebug_test PRIVATE include src)
+        target_compile_definitions(tas_checkpoint_roundtrip_nodebug_test PRIVATE PSX_COSIM=1 PSX_NO_DEBUG_TOOLS=1)
+        target_compile_options(tas_checkpoint_roundtrip_nodebug_test PRIVATE -O2 -flto -ffunction-sections -fdata-sections -UNDEBUG)
+        target_link_options(tas_checkpoint_roundtrip_nodebug_test PRIVATE -flto -Wl,--gc-sections)
+        target_link_libraries(tas_checkpoint_roundtrip_nodebug_test PRIVATE ZLIB::ZLIB)
+        add_test(NAME tas_checkpoint_roundtrip_nodebug_test COMMAND tas_checkpoint_roundtrip_nodebug_test)
+        add_executable(boot_state_native_capture_test tests/test_capture_writer.c src/mod_snapshot.c)
+        target_include_directories(boot_state_native_capture_test PRIVATE include src)
+        target_compile_definitions(boot_state_native_capture_test PRIVATE PSX_COSIM=1 PSX_NATIVE_CAPTURE_JOBS=1)
+        target_compile_options(boot_state_native_capture_test PRIVATE -O2 -flto -ffunction-sections -fdata-sections -UNDEBUG)
+        target_link_options(boot_state_native_capture_test PRIVATE -flto -Wl,--gc-sections)
+        target_link_libraries(boot_state_native_capture_test PRIVATE ZLIB::ZLIB)
+        add_test(NAME boot_state_native_capture_test COMMAND boot_state_native_capture_test)
+        add_executable(boot_state_reference_capture_test tests/test_capture_writer.c src/mod_snapshot.c)
+        target_include_directories(boot_state_reference_capture_test PRIVATE include src)
+        target_compile_definitions(boot_state_reference_capture_test PRIVATE PSX_COSIM=1 PSX_NATIVE_CAPTURE_JOBS=0)
+        target_compile_options(boot_state_reference_capture_test PRIVATE -O2 -flto -ffunction-sections -fdata-sections -UNDEBUG)
+        target_link_options(boot_state_reference_capture_test PRIVATE -flto -Wl,--gc-sections)
+        target_link_libraries(boot_state_reference_capture_test PRIVATE ZLIB::ZLIB)
+        add_test(NAME boot_state_reference_capture_test COMMAND boot_state_reference_capture_test)
+        foreach(_native IN ITEMS 0 1)
+            set(_capture_test "boot_state_capture_o0_${_native}_test")
+            add_executable(${_capture_test} tests/test_capture_writer.c src/mod_snapshot.c)
+            target_include_directories(${_capture_test} PRIVATE include src)
+            target_compile_definitions(${_capture_test} PRIVATE PSX_COSIM=1 PSX_NATIVE_CAPTURE_JOBS=${_native})
+            target_compile_options(${_capture_test} PRIVATE -O0 -ffunction-sections -fdata-sections -UNDEBUG)
+            target_link_options(${_capture_test} PRIVATE -Wl,--gc-sections)
+            target_link_libraries(${_capture_test} PRIVATE ZLIB::ZLIB)
+            add_test(NAME ${_capture_test} COMMAND ${_capture_test})
+        endforeach()
+        if(EXISTS "${RECOMP_RBENGINE_ROOT}/src/snap/rbe_snap_ring.c")
+            file(READ "${RECOMP_RBENGINE_ROOT}/include/retcomm_rbengine/snap_ring.h" _capture_ring_header)
+            foreach(_native IN ITEMS 0 1)
+                if(_native AND NOT _capture_ring_header MATCHES "RBE_SNAP_CAPTURE_API_VERSION")
+                    continue() # Old dependency remains a supported reference build.
+                endif()
+                set(_ring_test "netplay_capture_ring_${_native}_test")
+                add_executable(${_ring_test} tests/test_netplay_capture_ring.c
+                    src/mod_snapshot.c
+                    src/netplay_snap_ring.c
+                    "${RECOMP_RBENGINE_ROOT}/src/snap/rbe_snap_ring.c")
+                if(_native)
+                    target_sources(${_ring_test} PRIVATE src/capture_ring.c)
+                endif()
+                target_include_directories(${_ring_test} PRIVATE include src
+                    "${RECOMP_RBENGINE_ROOT}/include")
+                target_compile_definitions(${_ring_test} PRIVATE PSX_COSIM=1
+                    PSX_HAS_RECOMP_NET=1 PSX_NATIVE_CAPTURE_JOBS=${_native})
+                target_compile_options(${_ring_test} PRIVATE -O2 -ffunction-sections -fdata-sections -UNDEBUG)
+                target_link_options(${_ring_test} PRIVATE -Wl,--gc-sections)
+                target_link_libraries(${_ring_test} PRIVATE ZLIB::ZLIB)
+                add_test(NAME ${_ring_test} COMMAND ${_ring_test})
+            endforeach()
+        endif()
+        add_executable(mod_snapshot_boot_state_test
+            tests/test_mod_snapshot_boot_state.c src/mod_snapshot.c)
+        target_include_directories(mod_snapshot_boot_state_test PRIVATE include src)
+        target_compile_definitions(mod_snapshot_boot_state_test PRIVATE
+            PSX_COSIM=1 PSX_NATIVE_CAPTURE_JOBS=1)
+        target_compile_options(mod_snapshot_boot_state_test PRIVATE
+            -O2 -flto -ffunction-sections -fdata-sections -UNDEBUG)
+        target_link_options(mod_snapshot_boot_state_test PRIVATE -flto -Wl,--gc-sections)
+        target_link_libraries(mod_snapshot_boot_state_test PRIVATE ZLIB::ZLIB)
+        add_test(NAME mod_snapshot_boot_state_test COMMAND mod_snapshot_boot_state_test)
+        add_executable(boot_state_impl_tag_test tests/test_boot_state_handoff.c src/mod_snapshot.c)
         target_include_directories(boot_state_impl_tag_test PRIVATE include src)
         target_compile_definitions(boot_state_impl_tag_test PRIVATE PSX_COSIM=1 PSX_SAVESTATE_IMPL_TAG=0x54474801u)
         target_compile_options(boot_state_impl_tag_test PRIVATE -O2 -flto -ffunction-sections -fdata-sections -UNDEBUG)
@@ -170,7 +533,7 @@ if(BUILD_TESTING)
         target_link_libraries(boot_state_impl_tag_test PRIVATE ZLIB::ZLIB)
         add_test(NAME boot_state_impl_tag_test COMMAND boot_state_impl_tag_test)
 
-        add_executable(boot_state_execution_test tests/test_boot_state_handoff.c)
+        add_executable(boot_state_execution_test tests/test_boot_state_handoff.c src/mod_snapshot.c)
         target_include_directories(boot_state_execution_test PRIVATE include src)
         target_compile_definitions(boot_state_execution_test PRIVATE PSX_COSIM=1)
         target_compile_options(boot_state_execution_test PRIVATE -O2 -flto -ffunction-sections -fdata-sections -UNDEBUG)
@@ -180,7 +543,7 @@ if(BUILD_TESTING)
         add_test(NAME boot_state_execution_test COMMAND boot_state_execution_test)
 
         add_executable(static_match_cache_test tests/test_static_match_cache.c
-            src/overlay_loader.c src/crc32.c)
+            src/overlay_loader.c src/host_span_ring.c src/crc32.c)
         target_include_directories(static_match_cache_test PRIVATE include)
         target_compile_definitions(static_match_cache_test PRIVATE
             PSX_HAS_OVERLAY_DISPATCH PSX_NO_DEBUG_TOOLS)
@@ -195,6 +558,15 @@ if(BUILD_TESTING)
         target_link_options(mod_memory_snapshot_test PRIVATE -flto -Wl,--gc-sections)
         add_test(NAME mod_memory_snapshot_test COMMAND mod_memory_snapshot_test)
     endif()
+    add_executable(sio1_latch_test tests/test_sio1_latch.c)
+    target_include_directories(sio1_latch_test PRIVATE include)
+    add_test(NAME sio1_latch_test COMMAND sio1_latch_test)
+add_executable(sio_dualshock_p2_p3_test tests/test_sio_dualshock_p2_p3.c)
+target_include_directories(sio_dualshock_p2_p3_test PRIVATE include)
+add_test(NAME sio_dualshock_p2_p3_test COMMAND sio_dualshock_p2_p3_test)
+add_executable(sio_dualshock_config_replies_test tests/test_sio_dualshock_config_replies.c)
+target_include_directories(sio_dualshock_config_replies_test PRIVATE include)
+add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_replies_test)
     add_executable(sio_card_irq_integrity_test tests/test_sio_card_irq_integrity.c)
     target_include_directories(sio_card_irq_integrity_test PRIVATE include)
     foreach(scenario absent deselect pending coarse)
@@ -211,6 +583,94 @@ if(BUILD_TESTING)
     set(PSX_GL_READBACK_COMPILER_BIN "${_gl_test_default_bin}" CACHE PATH "GCC/MinGW bin for GL fixture")
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        # Every writer of guest RAM that bypasses psx_write_* tells the
+        # kernel-bless table (psx_kernel_bless_note_range) next to the write.
+        add_test(NAME raw_ram_writers_test COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_raw_ram_writers.py"
+            --src "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            --include "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        # Each generated BIOS profile's kernel-bless table fits the runtime;
+        # a larger one runs with bless off for the whole run.
+        add_test(NAME kbless_table_capacity_test COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_kbless_table_capacity.py"
+            --generated "${PSXRECOMP_ROOT}/generated"
+            --memory-c "${CMAKE_CURRENT_SOURCE_DIR}/src/memory.c")
+        set_tests_properties(kbless_table_capacity_test PROPERTIES SKIP_RETURN_CODE 77)
+        if(PSX_RECOMP_UI AND EXISTS "${RECOMP_UI_ROOT}/src/recomp_launcher.h")
+            add_test(NAME player_settings_composition COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_player_settings_composition.py"
+                --compiler "${CMAKE_CXX_COMPILER}" --ui "${RECOMP_UI_ROOT}"
+                --work "${CMAKE_CURRENT_BINARY_DIR}/player-settings-composition")
+        endif()
+        if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+            # Production fixtures test_static_code_validity.c and test_static_native_entry.c.
+            add_test(NAME static_code_validity_test COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_static_code_validity.py --cc ${CMAKE_C_COMPILER})
+            # test_headroom_counters.c compiles production history and RPC.
+            add_test(NAME headroom_counters_test COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_headroom_counters.py --cc ${CMAKE_C_COMPILER})
+            # test_display_history.c is built by the production-adapter runner.
+            add_test(NAME display_history_test COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_display_history.py --cc ${CMAKE_C_COMPILER})
+            add_test(NAME rfe_host_reads_test COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rfe_host_reads.py --cc ${CMAKE_C_COMPILER})
+            add_test(NAME rfe_irq_context_test COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rfe_irq_context.py --cc ${CMAKE_C_COMPILER})
+            add_test(NAME rfe_syscall_depth_test COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rfe_syscall_depth.py --cc ${CMAKE_C_COMPILER})
+            add_test(NAME changethread_in_handler_test COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_changethread_in_handler.py --cc ${CMAKE_C_COMPILER})
+            add_test(NAME deferred_switch_interp_spin_test COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_deferred_switch_interp_spin.py --cc ${CMAKE_C_COMPILER})
+            add_test(NAME break_guest_vector_interp_test COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_break_guest_vector_interp.py --cc ${CMAKE_C_COMPILER})
+        endif()
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+            add_test(NAME display_ring_capture_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_display_ring_capture.py"
+                --cc "${CMAKE_C_COMPILER}" --work-dir "${CMAKE_CURRENT_BINARY_DIR}/display-ring-fixture")
+            set_tests_properties(display_ring_capture_test PROPERTIES RUN_SERIAL TRUE)
+        endif()
+        if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+            add_test(NAME kseg2_inline_load_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_kseg2_inline_load.py"
+                --cc "${CMAKE_C_COMPILER}")
+        endif()
+        # A disc of a multi-disc set can carry the program with a per-disc
+        # code byte. The page where the loaded executable differs from the
+        # generated-from image is refused native dispatch by the real
+        # memory.c guard, so its code runs from RAM.
+        if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+            add_test(NAME text_source_guard_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_text_source_guard.py"
+                --cc "${CMAKE_C_COMPILER}")
+        endif()
+        if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+            add_test(NAME dma_mdec_jobs_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dma_mdec_jobs.py"
+                --cc "${CMAKE_C_COMPILER}")
+            set_tests_properties(dma_mdec_jobs_test PROPERTIES RUN_SERIAL TRUE)
+        endif()
+        # msvcrt (MSYS2 MINGW64) rejects the fopen exclusive-create flag "x".
+        # The driver builds test_file_create_new.c at O0/O2 against
+        # psx_file_create_new.h and fails when a runtime or recompiler source
+        # opens a stream with that flag.
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+            add_test(NAME file_create_new_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_file_create_new.py"
+                --cc "${CMAKE_C_COMPILER}")
+        endif()
+        if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+            add_test(NAME dma_otc_start_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dma_otc_start.py"
+                --cc "${CMAKE_C_COMPILER}")
+        endif()
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+            add_test(NAME resolved_pad_guard_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_resolved_pad_guard.py"
+                --cxx "${CMAKE_CXX_COMPILER}")
+        endif()
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            add_test(NAME menu_video_snapshot_test COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_menu_video_snapshot.py
+                --cxx ${CMAKE_CXX_COMPILER})
+            add_test(NAME menu_launcher_callbacks_test COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_menu_launcher_callbacks.py)
+            add_test(NAME host_pause_first_present_test COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_pause_first_present.py
+                --cxx ${CMAKE_CXX_COMPILER})
+        endif()
         add_test(NAME guest_implementation_binding_test COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_guest_implementation.py"
             --cmake "${CMAKE_COMMAND}" --compiler "${CMAKE_C_COMPILER}"
@@ -218,11 +678,51 @@ if(BUILD_TESTING)
             --work-root "${CMAKE_CURRENT_BINARY_DIR}/hle-binding-fixtures")
         find_program(PSX_PROFILE_TEST_NINJA NAMES ninja ninja.exe)
         if(PSX_PROFILE_TEST_NINJA)
+            add_test(NAME present_image_selection_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_present_image_selection.py"
+                --cmake "${CMAKE_COMMAND}" --cc "${CMAKE_C_COMPILER}"
+                --ninja "${PSX_PROFILE_TEST_NINJA}")
+            set_tests_properties(present_image_selection_test PROPERTIES RUN_SERIAL TRUE)
             add_test(NAME execution_profile_test COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_execution_profile.py"
                 --cmake "${CMAKE_COMMAND}" --cc "${CMAKE_C_COMPILER}"
                 --ninja "${PSX_PROFILE_TEST_NINJA}")
             set_tests_properties(execution_profile_test PROPERTIES RUN_SERIAL TRUE)
+            add_test(NAME capture_policy_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_capture_policy.py"
+                --cmake "${CMAKE_COMMAND}" --cc "${CMAKE_C_COMPILER}"
+                --ninja "${PSX_PROFILE_TEST_NINJA}")
+            set_tests_properties(capture_policy_test PROPERTIES RUN_SERIAL TRUE)
+            add_test(NAME native_idle_wait_policy_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_idle_wait.py"
+                --cmake "${CMAKE_COMMAND}" --cc "${CMAKE_C_COMPILER}"
+                --ninja "${PSX_PROFILE_TEST_NINJA}")
+            set_tests_properties(native_idle_wait_policy_test PROPERTIES RUN_SERIAL TRUE)
+            add_test(NAME native_cpu_spans_policy_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_cpu_spans.py"
+                --cmake "${CMAKE_COMMAND}" --cc "${CMAKE_C_COMPILER}"
+                --ninja "${PSX_PROFILE_TEST_NINJA}")
+            set_tests_properties(native_cpu_spans_policy_test PROPERTIES RUN_SERIAL TRUE)
+            add_test(NAME openbios_read_selection_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_openbios_read_selection.py"
+                --cmake "${CMAKE_COMMAND}" --cc "${CMAKE_C_COMPILER}"
+                --ninja "${PSX_PROFILE_TEST_NINJA}"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/openbios-read-selection")
+            set_tests_properties(openbios_read_selection_test PROPERTIES RUN_SERIAL TRUE)
+            add_test(NAME media_jobs_policy_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_media_jobs_policy.py"
+                --cmake "${CMAKE_COMMAND}" --cc "${CMAKE_C_COMPILER}"
+                --ninja "${PSX_PROFILE_TEST_NINJA}")
+            set_tests_properties(media_jobs_policy_test PROPERTIES RUN_SERIAL TRUE)
+        endif()
+        if(NOT MSVC AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND
+           EXISTS "${PSXRECOMP_ROOT}/generated/OpenBIOS_full.c")
+            add_test(NAME openbios_read_contract_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_openbios_read_job.py"
+                --generated "${PSXRECOMP_ROOT}/generated/OpenBIOS_full.c"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/openbios-read-contract"
+                --cc "${CMAKE_C_COMPILER}" --cxx "${CMAKE_CXX_COMPILER}")
+            set_tests_properties(openbios_read_contract_test PROPERTIES RUN_SERIAL TRUE)
         endif()
         add_test(NAME host_launch_timings_protocol_test COMMAND ${CMAKE_COMMAND} -E env
             "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}" "${Python3_EXECUTABLE}"
@@ -238,10 +738,14 @@ if(BUILD_TESTING)
             "${PSXRECOMP_ROOT}/tools/tests/test_counted_mips_relocations.py")
         add_test(NAME interp_mod_entry_guards_test COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_interp_mod_entry_guards.py")
+        add_test(NAME interp_mod_immediate_guards_test COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_interp_mod_immediate_guards.py")
         add_test(NAME mirror_pc_preserved_guards_test COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mirror_pc_preserved_guards.py")
         add_test(NAME segment_miss_wiring_test COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_segment_miss_wiring.py")
+        add_test(NAME overlay_unit_defer_wiring_test COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_overlay_unit_defer_wiring.py")
         if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
             add_test(NAME ws_screen_tags_exec_test COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ws_screen_tags_exec.py"
@@ -253,6 +757,20 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gpu_textured_dot_nw_shift.py")
         add_test(NAME gl_readback_runner_test COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_readback_runner.py")
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+            add_test(NAME depth24_upload_span_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_depth24_upload_span.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/.."
+                --compiler "${CMAKE_C_COMPILER}"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/depth24-upload-span")
+        endif()
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+            add_test(NAME depth24_transition_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_depth24_transition.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/.."
+                --compiler "${CMAKE_C_COMPILER}"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/depth24-transition")
+        endif()
     endif()
     if(MINGW AND PSX_GL_READBACK_SDL_ROOT
             AND EXISTS "${PSX_GL_READBACK_COMPILER_BIN}/gcc.exe"
@@ -268,6 +786,20 @@ if(BUILD_TESTING)
                 --sdl-root "${PSX_GL_READBACK_SDL_ROOT}"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-readback-results")
         set_tests_properties(gl_readback_region_test PROPERTIES LABELS "gpu;opengl;hardware" TIMEOUT 180)
+        add_test(NAME gl_display_history_test
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_readback_region.py"
+                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_display_history.c"
+                --compiler-bin "${PSX_GL_READBACK_COMPILER_BIN}"
+                --sdl-root "${PSX_GL_READBACK_SDL_ROOT}"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-display-history-results")
+        set_tests_properties(gl_display_history_test PROPERTIES LABELS "gpu;opengl;hardware" TIMEOUT 180)
+        add_test(NAME gl_presentation_rate_test
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_readback_region.py"
+                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_presentation_rate.c"
+                --compiler-bin "${PSX_GL_READBACK_COMPILER_BIN}"
+                --sdl-root "${PSX_GL_READBACK_SDL_ROOT}"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-presentation-rate-results")
+        set_tests_properties(gl_presentation_rate_test PROPERTIES LABELS "gpu;opengl;hardware" TIMEOUT 180)
     else()
         message(STATUS "gl_readback_region_test: not registered (requires MinGW, SDL3 headers/static library in PSX_GL_READBACK_SDL_ROOT and gcc.exe/g++.exe in PSX_GL_READBACK_COMPILER_BIN)")
     endif()
@@ -309,20 +841,6 @@ if(BUILD_TESTING)
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-render-thread-results")
         set_tests_properties(gl_render_thread_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 300 SKIP_RETURN_CODE 77)
-        # Frame generation ([video] frame_generation): the real presented
-        # images are identical with it off and on (VRAM and native-wide
-        # presents), generated frames are presented, and an in-between frame
-        # at phase 1 / 0 equals the newer / older real frame.
-        add_test(NAME gl_frame_gen_test
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_frame_gen.py"
-                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_frame_gen.c"
-                --cc "${CMAKE_C_COMPILER}"
-                --sdl-include "${_gl_scale_sdl_inc}"
-                --sdl-library "$<TARGET_FILE:SDL3::SDL3>"
-                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-frame-gen-results")
-        set_tests_properties(gl_frame_gen_test PROPERTIES
-            LABELS "gpu;opengl;hardware" TIMEOUT 300 SKIP_RETURN_CODE 77)
         # [video] texture_lod / anisotropic_filtering: off and untracked/
         # magnified prims are unchanged; minified world textures average
         # inside their UV bounds; render thread and PGXP depth agree.
@@ -361,11 +879,37 @@ if(BUILD_TESTING)
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-xbr-results")
         set_tests_properties(gl_xbr_filter_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
+        # [video] dithering: off ignores the guest's dither bit (byte-identical
+        # true colour); on/scaled add the PS1 pattern to shaded/modulated draws
+        # only, through the facade, the render thread, PGXP depth and wide.
+        add_test(NAME gl_dithering_test
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_render_thread.py" --single
+                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_dithering.c"
+                --cc "${CMAKE_C_COMPILER}"
+                --sdl-include "${_gl_scale_sdl_inc}"
+                --sdl-library "$<TARGET_FILE:SDL3::SDL3>"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-dithering-results")
+        set_tests_properties(gl_dithering_test PROPERTIES
+            LABELS "gpu;opengl;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
         unset(_gl_scale_sdl_inc)
     else()
         message(STATUS "gl_scale_invariance_test: not registered (needs macOS, Linux or MinGW, Python 3 and SDL3)")
     endif()
     if(Python3_Interpreter_FOUND AND TARGET SDL3::SDL3-static)
+        foreach(_depth_window 0 1)
+            add_test(NAME gl_depth_clear_${_depth_window}_test
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_texture_filter.py"
+                    --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_depth_clear.c"
+                    --cc "${CMAKE_C_COMPILER}"
+                    --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
+                    --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
+                    --output "${CMAKE_CURRENT_BINARY_DIR}/gl-depth-clear-${_depth_window}")
+            set_tests_properties(gl_depth_clear_${_depth_window}_test PROPERTIES
+                LABELS "gpu;opengl;hardware"
+                ENVIRONMENT "PSX_GL_HIRES_WINDOW=${_depth_window}")
+        endforeach()
         add_test(NAME gl_texture_filter_test
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_texture_filter.py"
@@ -384,6 +928,16 @@ if(BUILD_TESTING)
                 --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-post-aa-results")
         set_tests_properties(gl_post_aa_test PROPERTIES
+            LABELS "gpu;opengl;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
+        add_test(NAME gl_bloom_test
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_texture_filter.py"
+                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_bloom.c"
+                --cc "${CMAKE_C_COMPILER}"
+                --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
+                --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-bloom-results")
+        set_tests_properties(gl_bloom_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
         add_test(NAME gl_hd_texture_pack_test
             COMMAND "${Python3_EXECUTABLE}"
@@ -407,6 +961,18 @@ if(BUILD_TESTING)
                 --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-fmv-chroma-results")
         set_tests_properties(gl_fmv_chroma_test PROPERTIES
+            LABELS "gpu;opengl;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
+        # Debug present ring: GL names do not outlive a renderer restart.
+        add_test(NAME gl_present_ring_restart_test
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_texture_filter.py"
+                --debug-tools
+                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_present_ring_restart.c"
+                --cc "${CMAKE_C_COMPILER}"
+                --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
+                --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-present-ring-restart-results")
+        set_tests_properties(gl_present_ring_restart_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
     endif()
     add_executable(launcher_device_roundtrip_test
@@ -519,9 +1085,12 @@ if(BUILD_TESTING)
             tests/test_psx_ram_runtime_map.c
             tests/psx_ram_runtime_map_stubs.c
             src/memory.c
+            src/text_source_guard.c
+            src/crc32.c
             src/dma.c
             src/gpu_timeline.c
             src/boot_state.c
+            src/mod_snapshot.c
             src/psx_ram_geometry.c)
         target_include_directories(psx_ram_runtime_map_test PRIVATE include src)
         target_compile_options(psx_ram_runtime_map_test PRIVATE
@@ -540,9 +1109,12 @@ if(BUILD_TESTING)
             tests/test_isc_store.c
             tests/psx_ram_runtime_map_stubs.c
             src/memory.c
+            src/text_source_guard.c
+            src/crc32.c
             src/dma.c
             src/gpu_timeline.c
             src/boot_state.c
+            src/mod_snapshot.c
             src/psx_icache.c
             src/psx_ram_geometry.c)
         target_include_directories(isc_store_test PRIVATE include src)
@@ -563,9 +1135,12 @@ if(BUILD_TESTING)
             tests/test_pgxp_untracked_store.c
             tests/psx_ram_runtime_map_stubs.c
             src/memory.c
+            src/text_source_guard.c
+            src/crc32.c
             src/dma.c
             src/gpu_timeline.c
             src/boot_state.c
+            src/mod_snapshot.c
             src/pgxp.cpp
             src/psx_ram_geometry.c)
         target_include_directories(pgxp_untracked_store_test PRIVATE include src)
@@ -577,6 +1152,26 @@ if(BUILD_TESTING)
             $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
         target_link_libraries(pgxp_untracked_store_test PRIVATE ZLIB::ZLIB)
         add_test(NAME pgxp_untracked_store_test COMMAND pgxp_untracked_store_test)
+        add_executable(pgxp_write_owned_store_test
+            tests/test_pgxp_untracked_store.c
+            tests/psx_ram_runtime_map_stubs.c
+            src/memory.c
+            src/dma.c
+            src/gpu_timeline.c
+            src/boot_state.c
+            src/mod_snapshot.c
+            src/pgxp.cpp
+            src/psx_icache.c
+            src/psx_ram_geometry.c)
+        target_include_directories(pgxp_write_owned_store_test PRIVATE include src)
+        target_compile_definitions(pgxp_write_owned_store_test PRIVATE
+            PSX_STUBS_REAL_PGXP=1 PSX_STUBS_REAL_ICACHE=1 PSX_PGXP_DEMAND_REGIONS=1)
+        target_compile_options(pgxp_write_owned_store_test PRIVATE
+            -O2 -flto -ffunction-sections -fdata-sections -Wno-lto-type-mismatch)
+        target_link_options(pgxp_write_owned_store_test PRIVATE -flto -Wno-lto-type-mismatch
+            $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
+        target_link_libraries(pgxp_write_owned_store_test PRIVATE ZLIB::ZLIB)
+        add_test(NAME pgxp_write_owned_store_test COMMAND pgxp_write_owned_store_test)
     endif()
 
     # Loadable BIOS backends (psx_bios_module.h): the host loader against
@@ -610,6 +1205,35 @@ if(BUILD_TESTING)
         add_test(NAME bios_module_host_test COMMAND bios_module_host_test)
     endif()
 
+    if(EXISTS "${RECOMP_UI_ROOT}/src/recomp_runtime_ui.h")
+        add_executable(runtime_disc_menu_test
+            tests/test_runtime_disc_menu.c src/psx_runtime_menu.c src/psx_disc_tray.c
+            "${RECOMP_UI_ROOT}/src/common/recomp_runtime_ui.c")
+        target_include_directories(runtime_disc_menu_test PRIVATE
+            include "${RECOMP_UI_ROOT}/src")
+        target_compile_definitions(runtime_disc_menu_test PRIVATE RECOMP_LAUNCHER=1)
+        # Assertions are the test oracle even in a Release validation build.
+        if(MSVC)
+            target_compile_options(runtime_disc_menu_test PRIVATE /UNDEBUG)
+        else()
+            target_compile_options(runtime_disc_menu_test PRIVATE -UNDEBUG)
+        endif()
+        add_test(NAME runtime_disc_menu_test COMMAND runtime_disc_menu_test)
+
+        add_executable(runtime_menu_settings_test
+            tests/test_runtime_menu_settings.c src/psx_runtime_menu.c src/psx_disc_tray.c
+            "${RECOMP_UI_ROOT}/src/common/recomp_runtime_ui.c")
+        target_include_directories(runtime_menu_settings_test PRIVATE
+            include "${RECOMP_UI_ROOT}/src")
+        target_compile_definitions(runtime_menu_settings_test PRIVATE RECOMP_LAUNCHER=1)
+        if(MSVC)
+            target_compile_options(runtime_menu_settings_test PRIVATE /UNDEBUG)
+        else()
+            target_compile_options(runtime_menu_settings_test PRIVATE -UNDEBUG)
+        endif()
+        add_test(NAME runtime_menu_settings_test COMMAND runtime_menu_settings_test)
+    endif()
+
     add_executable(host_keymap_test
         tests/test_host_keymap.c
         src/host_keymap.c)
@@ -620,6 +1244,10 @@ if(BUILD_TESTING)
         $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
     target_link_libraries(host_keymap_test PRIVATE ${PSX_SDL_LIBRARIES})
     add_test(NAME host_keymap_test COMMAND host_keymap_test)
+
+    add_executable(host_osd_wrap_test tests/test_host_osd_wrap.c)
+    target_include_directories(host_osd_wrap_test PRIVATE include)
+    add_test(NAME host_osd_wrap_test COMMAND host_osd_wrap_test)
 
     add_executable(host_osd_diagnostics_test
         tests/test_host_osd_diagnostics.c src/host_osd.c)
@@ -666,6 +1294,17 @@ if(BUILD_TESTING)
     target_link_libraries(duckstation_texture_pack_test PRIVATE Threads::Threads)
     target_link_libraries(duckstation_texture_pack_test PRIVATE psx_texture_image_decode)
     add_test(NAME duckstation_texture_pack_test COMMAND duckstation_texture_pack_test)
+    # Exercise real discovery/decode (including its Unicode directory) with
+    # char8_t enabled, as in newer default consumer compiler dialects (#823).
+    add_executable(duckstation_texture_pack_cpp20_test
+        tests/test_duckstation_texture_pack.cpp
+        src/duckstation_texture_pack.cpp)
+    target_include_directories(duckstation_texture_pack_cpp20_test PRIVATE include)
+    set_target_properties(duckstation_texture_pack_cpp20_test PROPERTIES
+        CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_link_libraries(duckstation_texture_pack_cpp20_test PRIVATE
+        Threads::Threads psx_texture_image_decode)
+    add_test(NAME duckstation_texture_pack_cpp20_test COMMAND duckstation_texture_pack_cpp20_test)
     add_executable(texture_image_decode_test tests/test_texture_image_decode.cpp)
     target_link_libraries(texture_image_decode_test PRIVATE psx_texture_image_decode)
     add_test(NAME texture_image_decode_test COMMAND texture_image_decode_test
@@ -673,6 +1312,37 @@ if(BUILD_TESTING)
 
     # Standalone serial-pad protocol tests use explicit SIO/device stubs; they
     # cover both DualShock rumble and JogCon wire/state behavior.
+    add_executable(sio_digital_command_test
+        tests/test_sio_digital_command.c
+        src/sio.c)
+    target_include_directories(sio_digital_command_test PRIVATE include)
+    add_test(NAME sio_digital_command_test COMMAND sio_digital_command_test)
+    add_executable(sio_digital_command_multitap_test
+        tests/test_sio_digital_command.c
+        src/sio.c)
+    target_include_directories(sio_digital_command_multitap_test PRIVATE include)
+    target_compile_definitions(sio_digital_command_multitap_test PRIVATE
+        PSX_MAX_PLAYERS=5)
+    add_test(NAME sio_digital_command_multitap_test
+             COMMAND sio_digital_command_multitap_test)
+    add_executable(sio_digital_command_dual_multitap_test
+        tests/test_sio_digital_command.c
+        src/sio.c)
+    target_include_directories(sio_digital_command_dual_multitap_test PRIVATE include)
+    target_compile_definitions(sio_digital_command_dual_multitap_test PRIVATE
+        PSX_MAX_PLAYERS=8)
+    add_test(NAME sio_digital_command_dual_multitap_test
+             COMMAND sio_digital_command_dual_multitap_test)
+    foreach(players 1 2 5)
+        add_executable(sio_port_swap_${players}p_test
+            tests/test_sio_port_swap.c
+            src/sio.c)
+        target_include_directories(sio_port_swap_${players}p_test PRIVATE include)
+        target_compile_definitions(sio_port_swap_${players}p_test PRIVATE
+            PSX_MAX_PLAYERS=${players})
+        add_test(NAME sio_port_swap_${players}p_test
+                 COMMAND sio_port_swap_${players}p_test)
+    endforeach()
     add_executable(sio_dualshock_rumble_test
         tests/test_sio_dualshock_rumble.c
         src/sio.c)
@@ -683,6 +1353,36 @@ if(BUILD_TESTING)
         src/sio.c)
     target_include_directories(sio_jogcon_protocol_test PRIVATE include)
     add_test(NAME sio_jogcon_protocol_test COMMAND sio_jogcon_protocol_test)
+    add_executable(guncon_keybinds_test tests/test_guncon_keybinds.c src/psx_keybinds.c)
+    target_include_directories(guncon_keybinds_test PRIVATE include ${PSX_SDL_INCLUDE_DIRS})
+    target_compile_definitions(guncon_keybinds_test PRIVATE SDL_MAIN_HANDLED $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    target_link_libraries(guncon_keybinds_test PRIVATE ${PSX_SDL_LIBRARIES})
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/guncon-keybinds-scratch")
+    add_test(NAME guncon_keybinds_test COMMAND guncon_keybinds_test "${CMAKE_CURRENT_BINARY_DIR}/guncon-keybinds-scratch")
+    if(Python3_Interpreter_FOUND AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        add_test(NAME native_mouse_host_test COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_mouse_host.py
+            --cc ${CMAKE_C_COMPILER} --cxx ${CMAKE_CXX_COMPILER})
+        add_test(NAME native_guncon_host_test COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_guncon_host.py
+            --cc ${CMAKE_C_COMPILER} --cxx ${CMAKE_CXX_COMPILER})
+    endif()
+    add_executable(guncon_map_test tests/test_guncon_map.c)
+    target_include_directories(guncon_map_test PRIVATE include)
+    if(NOT MSVC)
+        target_link_libraries(guncon_map_test PRIVATE m)
+    endif()
+    add_test(NAME guncon_map_test COMMAND guncon_map_test)
+    foreach(players 2 5)
+        add_executable(sio_guncon_p${players}_test tests/test_sio_guncon.c src/sio.c)
+        target_include_directories(sio_guncon_p${players}_test PRIVATE include)
+        target_compile_definitions(sio_guncon_p${players}_test PRIVATE PSX_MAX_PLAYERS=${players})
+        add_test(NAME sio_guncon_p${players}_test COMMAND sio_guncon_p${players}_test)
+        add_executable(sio_mouse_p${players}_test tests/test_sio_mouse.c src/sio.c)
+        target_include_directories(sio_mouse_p${players}_test PRIVATE include)
+        target_compile_definitions(sio_mouse_p${players}_test PRIVATE PSX_MAX_PLAYERS=${players})
+        add_test(NAME sio_mouse_p${players}_test COMMAND sio_mouse_p${players}_test)
+    endforeach()
     add_executable(sio_negcon_protocol_test
         tests/test_sio_negcon_protocol.c
         src/sio.c)
@@ -709,6 +1409,20 @@ if(BUILD_TESTING)
     add_executable(host_rumble_test tests/test_host_rumble.c)
     target_include_directories(host_rumble_test PRIVATE include)
     add_test(NAME host_rumble_test COMMAND host_rumble_test)
+    # JogCon motor byte -> host wheel haptics ([controller] jogcon_force_feedback).
+    add_executable(jogcon_ffb_test tests/test_jogcon_ffb.c)
+    target_include_directories(jogcon_ffb_test PRIVATE include)
+    add_test(NAME jogcon_ffb_test COMMAND jogcon_ffb_test)
+    # The SDL haptic backend against an SDL3 virtual wheel (no virtual haptic
+    # device exists in SDL; see the test). Skips (77) on SDL2.
+    add_executable(jogcon_ffb_sdl_test tests/test_jogcon_ffb_sdl.cpp
+                   src/psx_jogcon_ffb_sdl.cpp)
+    target_include_directories(jogcon_ffb_sdl_test PRIVATE include)
+    target_link_libraries(jogcon_ffb_sdl_test PRIVATE ${PSX_SDL_LIBRARIES})
+    target_compile_definitions(jogcon_ffb_sdl_test PRIVATE
+        $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    add_test(NAME jogcon_ffb_sdl_test COMMAND jogcon_ffb_sdl_test)
+    set_tests_properties(jogcon_ffb_sdl_test PROPERTIES SKIP_RETURN_CODE 77)
 
     add_executable(controller_type_test tests/test_controller_type.cpp)
     target_include_directories(controller_type_test PRIVATE include)
@@ -724,12 +1438,32 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME openxr_input_test COMMAND openxr_input_test)
 
+    add_executable(openxr_override_release_test
+        tests/test_openxr_override_release.c src/psx_openxr.c)
+    target_include_directories(openxr_override_release_test PRIVATE include)
+    target_compile_definitions(openxr_override_release_test PRIVATE
+        PSX_NO_DEBUG_TOOLS=1)
+    if(NOT MSVC)
+        target_link_libraries(openxr_override_release_test PRIVATE m)
+    endif()
+    add_test(NAME openxr_override_release_test
+             COMMAND openxr_override_release_test)
+
     add_executable(vr_pose_math_test tests/test_vr_pose_math.c src/vr_pose_math.c)
     target_include_directories(vr_pose_math_test PRIVATE include)
     if(NOT MSVC)
         target_link_libraries(vr_pose_math_test PRIVATE m)
     endif()
     add_test(NAME vr_pose_math_test COMMAND vr_pose_math_test)
+
+    add_executable(vr_geometry_math_test
+        tests/test_vr_geometry_math.c
+        src/vr_geometry_math.c)
+    target_include_directories(vr_geometry_math_test PRIVATE include)
+    if(NOT MSVC)
+        target_link_libraries(vr_geometry_math_test PRIVATE m)
+    endif()
+    add_test(NAME vr_geometry_math_test COMMAND vr_geometry_math_test)
 
     add_executable(projection_scale_config_test
         tests/test_projection_scale_config.cpp src/projection_scale_config.cpp)
@@ -748,6 +1482,9 @@ if(BUILD_TESTING)
     add_executable(psx_hotkey_pad_test tests/test_psx_hotkey_pad.c)
     target_include_directories(psx_hotkey_pad_test PRIVATE include)
     add_test(NAME psx_hotkey_pad_test COMMAND psx_hotkey_pad_test)
+    add_executable(psx_stick_fold_test tests/test_psx_stick_fold.c)
+    target_include_directories(psx_stick_fold_test PRIVATE include)
+    add_test(NAME psx_stick_fold_test COMMAND psx_stick_fold_test)
     add_executable(psx_trigger_values_test tests/test_psx_trigger_values.c)
     target_include_directories(psx_trigger_values_test PRIVATE include)
     add_test(NAME psx_trigger_values_test COMMAND psx_trigger_values_test)
@@ -755,6 +1492,17 @@ if(BUILD_TESTING)
         tests/test_pad_external_input.c src/pad_external_input.c)
     target_include_directories(pad_external_input_test PRIVATE include src)
     add_test(NAME pad_external_input_test COMMAND pad_external_input_test)
+    add_executable(host_overlay_test tests/test_host_overlay.c src/host_overlay.c)
+    target_include_directories(host_overlay_test PRIVATE include src)
+    find_package(Threads REQUIRED)
+    target_link_libraries(host_overlay_test PRIVATE Threads::Threads)
+    if(WIN32)
+        target_link_libraries(host_overlay_test PRIVATE shell32)
+    endif()
+    add_test(NAME host_overlay_test COMMAND host_overlay_test)
+    add_executable(psx_menu_host_test tests/test_psx_menu_host.c src/psx_menu_host.c)
+    target_include_directories(psx_menu_host_test PRIVATE include src)
+    add_test(NAME psx_menu_host_test COMMAND psx_menu_host_test)
 
     add_executable(gte_register_access_test
         tests/test_gte_register_access.cpp
@@ -787,11 +1535,19 @@ if(BUILD_TESTING)
         src/psx_ram_geometry.c)
     target_include_directories(pgxp_test PRIVATE include)
     add_test(NAME pgxp_test COMMAND pgxp_test)
+    target_compile_definitions(pgxp_test PRIVATE PSX_PGXP=1)
+
 
     add_executable(pgxp_word_shadow_test tests/test_pgxp_word_shadow.cpp
         src/pgxp.cpp src/psx_ram_geometry.c)
     target_include_directories(pgxp_word_shadow_test PRIVATE include)
     add_test(NAME pgxp_word_shadow_test COMMAND pgxp_word_shadow_test)
+
+    add_executable(pgxp_demand_receipts_test tests/test_pgxp_word_shadow.cpp
+        src/pgxp.cpp src/psx_ram_geometry.c)
+    target_include_directories(pgxp_demand_receipts_test PRIVATE include)
+    target_compile_definitions(pgxp_demand_receipts_test PRIVATE PSX_PGXP_DEMAND_REGIONS=1)
+    add_test(NAME pgxp_demand_receipts_test COMMAND pgxp_demand_receipts_test)
 
     # psx.enhancement.pgxp at session start (docs/ENHANCEMENTS.md G1.11): the
     # real builtin activation (mod API stubbed) and the pgxp_session.h
@@ -805,9 +1561,11 @@ if(BUILD_TESTING)
     # Run the same session fixture in both real compilation flavors.
     foreach(_pgxp_session_test IN ITEMS pgxp_session_test pgxp_session_hooks_test)
         add_executable(${_pgxp_session_test} tests/test_pgxp_session.cpp
+            src/mod_immediate.c src/func_override.c
+            src/host_overlay.c src/host_span_ring.c
             src/pgxp_session.cpp src/mod_builtin_pgxp.c src/pgxp.cpp
             src/psx_ram_geometry.c
-            src/mod_runtime.cpp
+            src/mod_runtime.cpp src/mod_function_replacements.c
             src/mod_packages.cpp
             src/mod_media.cpp
             src/disc_path.cpp
@@ -838,7 +1596,7 @@ if(BUILD_TESTING)
     endforeach()
 
     foreach(_pgxp_isolated_test
-            gte_register_access_test gte_hle_contract_test pgxp_test pgxp_session_test)
+            gte_register_access_test gte_hle_contract_test pgxp_test pgxp_session_test pgxp_session_hooks_test)
         target_sources(${_pgxp_isolated_test} PRIVATE tests/pgxp_test_mod_memory.cpp)
     endforeach()
 
@@ -871,6 +1629,11 @@ if(BUILD_TESTING)
     target_include_directories(ws_hud_anchor_test PRIVATE include)
     add_test(NAME ws_hud_anchor_test COMMAND ws_hud_anchor_test)
 
+    add_executable(ws_gte_sxy_test
+        tests/test_ws_gte_sxy.c)
+    target_include_directories(ws_gte_sxy_test PRIVATE include)
+    add_test(NAME ws_gte_sxy_test COMMAND ws_gte_sxy_test)
+
     add_executable(gpu_textured_dot_nw_shift_exec_test
         tests/test_gpu_textured_dot_nw_shift_exec.c
         src/psx_video_timing.c
@@ -898,6 +1661,9 @@ if(BUILD_TESTING)
     target_include_directories(ws_auto_ui_untextured_exec_test PRIVATE
         include
         src)
+    if(UNIX)
+        target_link_libraries(ws_auto_ui_untextured_exec_test PRIVATE m)
+    endif()
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(ws_auto_ui_untextured_exec_test PRIVATE
             -ffunction-sections -fdata-sections)
@@ -906,6 +1672,19 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ws_auto_ui_untextured_exec_test
              COMMAND ws_auto_ui_untextured_exec_test)
+
+    add_executable(gpu_native_ui_submission_test
+        tests/test_gpu_native_ui_submission.c
+        src/ws_ui_group.c src/psx_video_timing.c src/gpu_timeline.c)
+    target_include_directories(gpu_native_ui_submission_test PRIVATE include src)
+    if(UNIX)
+        target_link_libraries(gpu_native_ui_submission_test PRIVATE m)
+    endif()
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(gpu_native_ui_submission_test PRIVATE -ffunction-sections -fdata-sections)
+        target_link_options(gpu_native_ui_submission_test PRIVATE -Wl,--gc-sections)
+    endif()
+    add_test(NAME gpu_native_ui_submission_test COMMAND gpu_native_ui_submission_test)
 
     add_executable(ws_shared_split_ui_exec_test
         tests/test_ws_shared_split_ui_exec.c
@@ -933,6 +1712,59 @@ if(BUILD_TESTING)
             $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
     endif()
     add_test(NAME ws_local_view_margin_test COMMAND ws_local_view_margin_test)
+
+    add_executable(ws_cull_margin_width_test
+        tests/test_ws_cull_margin_width.c
+        src/psx_video_timing.c
+        src/gpu_timeline.c)
+    target_include_directories(ws_cull_margin_width_test PRIVATE include src)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(ws_cull_margin_width_test PRIVATE
+            -ffunction-sections -fdata-sections)
+        target_link_options(ws_cull_margin_width_test PRIVATE
+            $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
+    endif()
+    add_test(NAME ws_cull_margin_width_test COMMAND ws_cull_margin_width_test)
+
+    # Depth24 GP1(07h) present hold (#636): hold count, upload span and the
+    # staged frame agree across windowed/headless/deferred presents, rollback
+    # replay and disk loads; stale trailing FMV pixels never reach a frame.
+    add_executable(depth24_present_hold_exec_test
+        tests/test_depth24_present_hold_exec.c
+        src/psx_video_timing.c
+        src/gpu_timeline.c)
+    target_include_directories(depth24_present_hold_exec_test PRIVATE include src)
+    if(MINGW)
+        target_compile_options(depth24_present_hold_exec_test PRIVATE -flto)
+        target_link_options(depth24_present_hold_exec_test PRIVATE -flto)
+    endif()
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(depth24_present_hold_exec_test PRIVATE
+            -ffunction-sections -fdata-sections)
+        target_link_options(depth24_present_hold_exec_test PRIVATE
+            $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
+    endif()
+    add_test(NAME depth24_present_hold_exec_test COMMAND depth24_present_hold_exec_test)
+
+    # Depth24 movie row record: rows the current movie has not uploaded since
+    # MDEC activity began present black; stills, depth changes and save-state
+    # loads behave as documented in the test header.
+    add_executable(depth24_row_policy_test
+        tests/test_depth24_row_policy.c
+        src/psx_video_timing.c
+        src/gpu_timeline.c)
+    target_include_directories(depth24_row_policy_test PRIVATE include src)
+    if(MINGW)
+        target_compile_options(depth24_row_policy_test PRIVATE -flto)
+        target_link_options(depth24_row_policy_test PRIVATE -flto)
+    endif()
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(depth24_row_policy_test PRIVATE
+            -ffunction-sections -fdata-sections)
+        target_link_options(depth24_row_policy_test PRIVATE
+            $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
+    endif()
+    add_test(NAME depth24_row_policy_test COMMAND depth24_row_policy_test)
 
     add_executable(ws_view_anchor_test tests/test_ws_view_anchor.c)
     add_executable(ws_view_anchor_gpu_test tests/test_ws_view_anchor_gpu.c
@@ -966,12 +1798,34 @@ if(BUILD_TESTING)
     add_executable(ws_repeat_rect_test tests/test_ws_repeat_rect.c)
     target_include_directories(ws_repeat_rect_test PRIVATE include)
     add_test(NAME ws_repeat_rect_test COMMAND ws_repeat_rect_test)
+    add_executable(ws_feedback_rect_test tests/test_ws_feedback_rect.c)
+    target_include_directories(ws_feedback_rect_test PRIVATE include)
+    add_test(NAME ws_feedback_rect_test COMMAND ws_feedback_rect_test)
     add_executable(ws_screen_mask_test tests/test_ws_screen_mask.c)
     target_include_directories(ws_screen_mask_test PRIVATE include)
     if(UNIX)
         target_link_libraries(ws_screen_mask_test PRIVATE m)
     endif()
     add_test(NAME ws_screen_mask_test COMMAND ws_screen_mask_test)
+    add_executable(ws_reveal_edge_test tests/test_ws_reveal_edge.c)
+    target_include_directories(ws_reveal_edge_test PRIVATE include)
+    add_test(NAME ws_reveal_edge_test COMMAND ws_reveal_edge_test)
+    # Reveal-edge quads through the real GP0 flat/textured quad handlers.
+    add_executable(ws_reveal_edge_exec_test
+        tests/test_ws_reveal_edge_exec.c
+        src/psx_video_timing.c
+        src/gpu_timeline.c)
+    target_include_directories(ws_reveal_edge_exec_test PRIVATE include src)
+    if(UNIX)
+        target_link_libraries(ws_reveal_edge_exec_test PRIVATE m)
+    endif()
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(ws_reveal_edge_exec_test PRIVATE
+            -ffunction-sections -fdata-sections)
+        target_link_options(ws_reveal_edge_exec_test PRIVATE
+            $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
+    endif()
+    add_test(NAME ws_reveal_edge_exec_test COMMAND ws_reveal_edge_exec_test)
 
     add_executable(mod_gpu_dma_aperture_test
         tests/test_mod_gpu_dma_aperture.c
@@ -993,13 +1847,50 @@ if(BUILD_TESTING)
         target_compile_options(exit_critical_section_test PRIVATE -O3 -flto -ffunction-sections)
         target_link_options(exit_critical_section_test PRIVATE -flto -Wl,--gc-sections)
         add_test(NAME exit_critical_section_test COMMAND exit_critical_section_test)
+        add_executable(critical_tcb_state_test tests/test_critical_tcb_state.c)
+        target_include_directories(critical_tcb_state_test PRIVATE include)
+        target_compile_definitions(critical_tcb_state_test PRIVATE PSX_NO_DEBUG_TOOLS=1)
+        target_compile_options(critical_tcb_state_test PRIVATE
+            -O3 -flto=1 -fwhole-program -ffunction-sections -fdata-sections)
+        target_link_options(critical_tcb_state_test PRIVATE -flto=1 -Wl,--gc-sections)
+        add_test(NAME critical_tcb_state_test COMMAND critical_tcb_state_test)
     else()
         add_test(NAME exit_critical_section_test
             COMMAND "${CMAKE_COMMAND}" -E echo
                 "SKIP: real-handler LTO fixture is verified only on Windows x64 MinGW GCC 16.1.0; current compiler is ${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}")
         set_tests_properties(exit_critical_section_test PROPERTIES
             SKIP_REGULAR_EXPRESSION "^SKIP:")
+        add_test(NAME critical_tcb_state_test
+            COMMAND "${CMAKE_COMMAND}" -E echo
+                "SKIP: real-handler LTO fixture is verified only on Windows x64 MinGW GCC 16.1.0; current compiler is ${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}")
+        set_tests_properties(critical_tcb_state_test PROPERTIES
+            SKIP_REGULAR_EXPRESSION "^SKIP:")
     endif()
+
+    # #636 / PR #660: restore-vs-live IRQ delivery at the restore edge, over
+    # the real scheduler (traps.c) and IRQ delivery (interrupts.c). Compiled
+    # game, BIOS ROM, CPS continuation and interpreted resumes; no pending
+    # IRQ; I_MASK/SR gating; same-edge dedup; null-PC recovery.
+    add_executable(same_thread_rfe_k0_test
+        tests/test_same_thread_rfe_k0.c
+        tests/restore_edge_irq_stubs.c
+        src/traps.c
+        src/interrupts.c)
+    target_include_directories(same_thread_rfe_k0_test PRIVATE include src)
+    foreach(_rfe_mode RANGE 0 3)
+        add_test(NAME same_thread_rfe_k0_mode${_rfe_mode}
+            COMMAND same_thread_rfe_k0_test ${_rfe_mode})
+        set_tests_properties(same_thread_rfe_k0_mode${_rfe_mode} PROPERTIES
+            ENVIRONMENT "PSX_SAME_THREAD_RESTORE=${_rfe_mode}" TIMEOUT 30)
+    endforeach()
+    add_executable(restore_edge_irq_replay_test
+        tests/test_restore_edge_irq_replay.c
+        tests/restore_edge_irq_stubs.c
+        src/traps.c
+        src/interrupts.c)
+    target_include_directories(restore_edge_irq_replay_test PRIVATE include src)
+    add_test(NAME restore_edge_irq_replay_test COMMAND restore_edge_irq_replay_test)
+    set_tests_properties(restore_edge_irq_replay_test PROPERTIES TIMEOUT 60)
 
     add_executable(dma_gpu_linked_list_timing_test
         tests/test_dma_gpu_linked_list_timing.c
@@ -1020,17 +1911,17 @@ if(BUILD_TESTING)
     add_executable(spu_fidelity_test tests/test_spu_fidelity.c src/crc32.c)
     target_include_directories(spu_fidelity_test PRIVATE include)
     add_test(NAME spu_fidelity_test COMMAND spu_fidelity_test)
-    # Same story as sio_dualshock_rumble_test: registered but unlinkable on
-    # origin/master (crc32_update undefined), so it never ran. With crc32 linked
-    # it now runs 137 checks and fails 4, all in one ADSR sweep region
-    # (mid > 0, late > mid, fall_mid < 0x7FFE, fall_late < fall_mid). Rebuilding
-    # it against a zero-returning crc32 stub reproduces exactly those 4, so the
-    # crc32 linkage is not the cause — the envelope sweep genuinely disagrees.
-    set_tests_properties(spu_fidelity_test PROPERTIES DISABLED TRUE)
+    add_executable(spu_irq_enable_test tests/test_spu_irq_enable.c src/crc32.c)
+    target_include_directories(spu_irq_enable_test PRIVATE include)
+    add_test(NAME spu_irq_enable_test COMMAND spu_irq_enable_test)
+    add_executable(spu_signed_nibble_test tests/test_spu_signed_nibble.c src/crc32.c)
+    target_include_directories(spu_signed_nibble_test PRIVATE include)
+    add_test(NAME spu_signed_nibble_test COMMAND spu_signed_nibble_test)
 
     add_executable(overlay_capture_retry_test
         tests/test_overlay_capture_retry.cpp
         src/overlay_capture.c
+        src/host_span_ring.c
         src/psx_ram_geometry.c)
     target_include_directories(overlay_capture_retry_test PRIVATE
         include ${PSX_SDL_INCLUDE_DIRS})
@@ -1039,6 +1930,53 @@ if(BUILD_TESTING)
         $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
     target_link_libraries(overlay_capture_retry_test PRIVATE ${PSX_SDL_LIBRARIES})
     add_test(NAME overlay_capture_retry_test COMMAND overlay_capture_retry_test)
+
+    # The queue of outgoing snapshots (a 2 MiB RAM copy each) stops at its cap,
+    # also when the store cannot be written, and the store holds the same files
+    # with the cap as without it. Unbounded, a cold start grew by many GB.
+    add_executable(overlay_capture_queue_bound_test
+        tests/test_overlay_capture_queue_bound.cpp
+        src/overlay_capture.c
+        src/host_span_ring.c
+        src/psx_ram_geometry.c)
+    target_include_directories(overlay_capture_queue_bound_test PRIVATE
+        include ${PSX_SDL_INCLUDE_DIRS})
+    target_compile_definitions(overlay_capture_queue_bound_test PRIVATE
+        SDL_MAIN_HANDLED PSX_OVERLAY_CAPTURE_TEST=1
+        $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    target_link_libraries(overlay_capture_queue_bound_test PRIVATE ${PSX_SDL_LIBRARIES})
+    add_test(NAME overlay_capture_queue_bound_test COMMAND overlay_capture_queue_bound_test)
+
+    # The durable capture history (overlay_capture_history = true) keeps one
+    # whole record per snapshot, with unique sequence numbers in line order,
+    # while the emulation thread, the queue's writer and the periodic
+    # capture's writer commit at the same time.
+    add_executable(overlay_capture_history_test
+        tests/test_overlay_capture_history.cpp
+        src/overlay_capture.c
+        src/host_span_ring.c
+        src/psx_ram_geometry.c)
+    target_include_directories(overlay_capture_history_test PRIVATE
+        include ${PSX_SDL_INCLUDE_DIRS})
+    target_compile_definitions(overlay_capture_history_test PRIVATE
+        SDL_MAIN_HANDLED PSX_OVERLAY_CAPTURE_TEST=1
+        $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    target_link_libraries(overlay_capture_history_test PRIVATE ${PSX_SDL_LIBRARIES})
+    add_test(NAME overlay_capture_history_test COMMAND overlay_capture_history_test)
+
+    # PC evidence stays inside the dirty-page run: nothing recorded in the
+    # trailing delay-slot guard word (bead beads-eio.3.190).
+    add_executable(overlay_capture_guard_word_test
+        tests/test_overlay_capture_guard_word.cpp
+        src/overlay_capture.c)
+    target_include_directories(overlay_capture_guard_word_test PRIVATE
+        include ${PSX_SDL_INCLUDE_DIRS})
+    target_compile_definitions(overlay_capture_guard_word_test PRIVATE
+        SDL_MAIN_HANDLED $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    target_link_libraries(overlay_capture_guard_word_test PRIVATE
+        ${PSX_SDL_LIBRARIES})
+    add_test(NAME overlay_capture_guard_word_test
+             COMMAND overlay_capture_guard_word_test)
 
     add_executable(overlay_path_canon_test
         tests/test_overlay_path_canon.c
@@ -1057,6 +1995,36 @@ if(BUILD_TESTING)
     target_include_directories(kernel_patch_ranges_test PRIVATE include)
     add_test(NAME kernel_patch_ranges_test COMMAND kernel_patch_ranges_test)
 
+    # Kernel bless: the verify state of each row follows RAM writes only.
+    # Marking a range executable writes no RAM and must not reset the table;
+    # the generated BIOS dispatch does it on every RAM-alias dispatch of an
+    # exception-handler key. Drives the real memory.c bless code.
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        add_executable(kernel_bless_state_test tests/test_kernel_bless_state.c
+            src/kernel_patch_ranges.c src/psx_ram_geometry.c)
+        target_include_directories(kernel_bless_state_test PRIVATE include)
+        target_compile_options(kernel_bless_state_test PRIVATE
+            -O2 -UNDEBUG -flto -fwhole-program -ffunction-sections -fdata-sections)
+        target_link_options(kernel_bless_state_test PRIVATE -flto -Wl,--gc-sections)
+        add_test(NAME kernel_bless_state_test COMMAND kernel_bless_state_test)
+        add_test(NAME kernel_bless_overflow_test
+            COMMAND kernel_bless_state_test overflow)
+        set_tests_properties(kernel_bless_overflow_test PROPERTIES
+            PASS_REGULAR_EXPRESSION "kernel_bless_state: PASS overflow")
+        add_test(NAME kernel_bless_paranoid_test
+            COMMAND kernel_bless_state_test paranoid)
+        set_tests_properties(kernel_bless_paranoid_test PROPERTIES
+            PASS_REGULAR_EXPRESSION "kernel_bless_state: PASS paranoid")
+    endif()
+
+    # Two programs of one multi-program set share the memory cards, so the
+    # second one to start is refused while the first runs.
+    add_executable(program_set_lock_test
+        tests/test_program_set_lock.c
+        src/program_set_lock.c)
+    target_include_directories(program_set_lock_test PRIVATE include)
+    add_test(NAME program_set_lock_test COMMAND program_set_lock_test)
+
     # The player-facing "skip the BIOS" flag must resolve to the same boot
     # behaviour on retail SCPH-1001 and on the bundled OpenBIOS, whose
     # kernel-call HLE is (correctly) refused for want of a DeliverEvent anchor.
@@ -1065,6 +2033,16 @@ if(BUILD_TESTING)
         src/bios_hle_plan.c)
     target_include_directories(bios_hle_plan_test PRIVATE include)
     add_test(NAME bios_hle_plan_test COMMAND bios_hle_plan_test)
+
+    # Every func_override failure mode is silent at runtime: a registration
+    # that is never consulted, a package override that survives clear-mods
+    # (a netplay divergence), a residency guard that corrupts instead of
+    # declining. Drives the real g_psx_func_override_hook pointer.
+    add_executable(func_override_test
+        tests/test_func_override.c
+        src/func_override.c)
+    target_include_directories(func_override_test PRIVATE include)
+    add_test(NAME func_override_test COMMAND func_override_test)
 
     # A cue, conventional raw image, or Steam .car image is a valid pick; each
     # must mount the same disc and identify off the same data track.
@@ -1080,6 +2058,13 @@ if(BUILD_TESTING)
     target_include_directories(disc_path_resolve_test PRIVATE include ${PSXRECOMP_ROOT}/recompiler/include)
     target_link_libraries(disc_path_resolve_test PRIVATE chdr-static)
     add_test(NAME disc_path_resolve_test COMMAND disc_path_resolve_test)
+
+    add_executable(regional_selection_test tests/test_regional_selection.cpp)
+    target_compile_features(regional_selection_test PRIVATE cxx_std_17)
+    target_include_directories(regional_selection_test PRIVATE include
+        ${PSXRECOMP_ROOT}/recompiler/lib/toml11)
+    add_test(NAME regional_selection_test COMMAND regional_selection_test
+        ${CMAKE_CURRENT_BINARY_DIR}/regional-selection-fixture)
 
     # Both BIOS filename conventions (bare vs region-qualified) resolve, in
     # both directions, so a config and a dump folder may disagree.
@@ -1121,6 +2106,16 @@ if(BUILD_TESTING)
     target_link_libraries(iso_reader_pregap_test PRIVATE chdr-static)
     add_test(NAME iso_reader_pregap_test COMMAND iso_reader_pregap_test)
 
+    # Raw vs cooked geometry comes from the cue TRACK mode / sector-0 sync,
+    # never from file length.
+    add_executable(iso_reader_geometry_test
+        tests/test_iso_reader_geometry.cpp
+        src/iso_reader.cpp
+        src/cue_sheet.cpp)
+    target_include_directories(iso_reader_geometry_test PRIVATE include ${PSXRECOMP_ROOT}/recompiler/include)
+    target_link_libraries(iso_reader_geometry_test PRIVATE chdr-static)
+    add_test(NAME iso_reader_geometry_test COMMAND iso_reader_geometry_test)
+
     add_executable(iso_reader_sbi_test
         tests/test_iso_reader_sbi.cpp
         src/iso_reader.cpp
@@ -1128,6 +2123,19 @@ if(BUILD_TESTING)
     target_include_directories(iso_reader_sbi_test PRIVATE include ${PSXRECOMP_ROOT}/recompiler/include)
     target_link_libraries(iso_reader_sbi_test PRIVATE chdr-static)
     add_test(NAME iso_reader_sbi_test COMMAND iso_reader_sbi_test)
+
+    # The boot executable is read from where SYSTEM.CNF says it is,
+    # also in a subdirectory of the disc. The text image guard has no reference
+    # image without it, and then no statically compiled game function runs.
+    add_executable(disc_boot_image_test
+        tests/test_disc_boot_image.cpp
+        src/disc_boot_image.cpp
+        src/iso_reader.cpp
+        src/cue_sheet.cpp)
+    target_include_directories(disc_boot_image_test PRIVATE include ${PSXRECOMP_ROOT}/recompiler/include)
+    target_link_libraries(disc_boot_image_test PRIVATE chdr-static)
+    add_test(NAME disc_boot_image_test COMMAND disc_boot_image_test
+        ${CMAKE_CURRENT_BINARY_DIR})
 
     add_executable(mod_packages_test
         tests/test_mod_packages.cpp
@@ -1141,13 +2149,24 @@ if(BUILD_TESTING)
         ../recompiler/lib/toml11)
     target_link_libraries(mod_packages_test PRIVATE chdr-static)
     add_test(NAME mod_packages_test COMMAND mod_packages_test)
+    add_executable(mod_command_startup_test tests/test_mod_command_startup.cpp)
+    target_include_directories(mod_command_startup_test PRIVATE include)
+    add_test(NAME mod_command_startup_test COMMAND mod_command_startup_test)
+    add_executable(mod_binding_options_test
+        tests/test_mod_binding_options.cpp src/mod_packages.cpp src/mod_media.cpp
+        src/iso_reader.cpp src/cue_sheet.cpp src/crc32.c src/psx_sha256.c)
+    target_include_directories(mod_binding_options_test PRIVATE
+        include ../recompiler/include ../recompiler/lib/toml11)
+    target_link_libraries(mod_binding_options_test PRIVATE chdr-static)
+    add_test(NAME mod_binding_options_test COMMAND mod_binding_options_test)
 
     add_executable(builtin_mod_manifests_test
         tests/test_builtin_mod_manifests.cpp
         src/mod_packages.cpp
         src/mod_media.cpp src/iso_reader.cpp src/cue_sheet.cpp
         src/crc32.c
-        src/psx_sha256.c)
+        src/psx_sha256.c
+        src/host_enhancements.c)
     target_include_directories(builtin_mod_manifests_test PRIVATE
         include
         ../recompiler/include
@@ -1172,6 +2191,20 @@ if(BUILD_TESTING)
         include
         ../recompiler/lib/toml11)
     add_test(NAME text_xlate_fix_only_test COMMAND text_xlate_fix_only_test)
+    # Translation patches write RAM directly; they must report it to the
+    # kernel-bless table.
+    add_executable(text_xlate_kernel_bless_test
+        tests/test_text_xlate_kernel_bless.cpp
+        src/text_xlate.cpp
+        src/psx_ram_geometry.c)
+    target_include_directories(text_xlate_kernel_bless_test PRIVATE
+        include
+        ../recompiler/lib/toml11)
+    add_test(NAME text_xlate_kernel_bless_test COMMAND text_xlate_kernel_bless_test)
+    add_executable(native_text_test tests/test_native_text.cpp
+        src/native_text.cpp third_party/json11/json11.cpp)
+    target_include_directories(native_text_test PRIVATE include)
+    add_test(NAME native_text_test COMMAND native_text_test)
 
     add_executable(netplay_peer_frontier_test tests/test_netplay_peer_frontier.c)
     target_include_directories(netplay_peer_frontier_test PRIVATE include)
@@ -1182,9 +2215,13 @@ if(BUILD_TESTING)
     add_test(NAME netplay_content_gate_test COMMAND netplay_content_gate_test)
 
     add_executable(mod_runtime_test
+        src/mod_immediate.c
+        src/host_overlay.c
         tests/test_mod_runtime.cpp
+        src/func_override.c
         src/iso_reader_c.cpp
-        src/mod_runtime.cpp
+        src/host_span_ring.c
+        src/mod_runtime.cpp src/mod_function_replacements.c
         src/mod_netplay.c
         src/mod_packages.cpp
         src/mod_media.cpp
@@ -1197,6 +2234,10 @@ if(BUILD_TESTING)
         include
         ../recompiler/include
         ../recompiler/lib/toml11)
+    if(PSX_RECOMP_UI AND EXISTS "${RECOMP_UI_ROOT}/src/recomp_launcher.h")
+        target_compile_definitions(mod_runtime_test PRIVATE RECOMP_LAUNCHER=1)
+        target_include_directories(mod_runtime_test PRIVATE "${RECOMP_UI_ROOT}/src")
+    endif()
     target_link_libraries(mod_runtime_test PRIVATE chdr-static)
     psxrecomp_sha256_file(mod_runtime_test)
     # Match the runtime's stack allowance for the remaining disc/mod helpers.
@@ -1208,10 +2249,12 @@ if(BUILD_TESTING)
         endif()
     endif()
     add_test(NAME mod_runtime_test COMMAND mod_runtime_test)
+    add_test(NAME mod_commands_test COMMAND mod_runtime_test --commands-only)
     add_test(NAME mod_netplay_missing_plugin_test COMMAND mod_runtime_test --missing-profile)
     add_test(NAME mod_netplay_missing_renderer_test COMMAND mod_runtime_test --missing-renderer)
     add_test(NAME mod_netplay_profile_options_test COMMAND mod_runtime_test --profile-options)
     add_test(NAME mod_netplay_option_renderer_missing_test COMMAND mod_runtime_test --option-renderer-missing)
+    add_test(NAME mod_native_loader_bridge_test COMMAND mod_runtime_test --native-loading)
 
     add_executable(neversoft_helpers_test tests/test_neversoft_helpers.cpp)
     target_include_directories(neversoft_helpers_test PRIVATE include)
@@ -1229,8 +2272,10 @@ if(BUILD_TESTING)
     add_test(NAME resident_sector_test COMMAND resident_sector_test)
     add_executable(netplay_view_mods_test
         tests/test_netplay_view_mods.cpp
+        src/mod_immediate.c src/func_override.c src/host_overlay.c
         src/iso_reader_c.cpp
-        src/mod_runtime.cpp
+        src/host_span_ring.c
+        src/mod_runtime.cpp src/mod_function_replacements.c
         src/mod_netplay.c
         src/mod_packages.cpp
         src/mod_media.cpp
@@ -1238,7 +2283,8 @@ if(BUILD_TESTING)
         src/cue_sheet.cpp
         src/iso_reader.cpp
         src/crc32.c
-        src/psx_sha256.c)
+        src/psx_sha256.c
+        src/sio.c)
     target_include_directories(netplay_view_mods_test PRIVATE
         include
         ../recompiler/include
@@ -1272,8 +2318,11 @@ if(BUILD_TESTING)
 
     add_executable(mod_resident_test
         tests/test_mod_resident.cpp
+        src/mod_immediate.c
+        src/host_overlay.c
+        src/func_override.c
         src/mod_resident.cpp
-        src/mod_runtime.cpp
+        src/mod_runtime.cpp src/mod_function_replacements.c
         src/mod_netplay.c
         src/mod_packages.cpp
         src/mod_media.cpp
@@ -1296,11 +2345,48 @@ if(BUILD_TESTING)
         endif()
     endif()
     add_test(NAME mod_resident_test COMMAND mod_resident_test)
+    # Run the existing real ISO/effective-mod integration against owned blobs.
+    target_compile_definitions(mod_resident_test PRIVATE PSX_NATIVE_RESIDENT_PREPARATION=1)
+    foreach(_resident_mode 0 1)
+        add_executable(resident_preparation_${_resident_mode}_test
+            tests/test_resident_preparation.cpp src/psx_sha256.c)
+        target_include_directories(resident_preparation_${_resident_mode}_test PRIVATE include)
+        target_compile_features(resident_preparation_${_resident_mode}_test PRIVATE cxx_std_17)
+        target_compile_definitions(resident_preparation_${_resident_mode}_test PRIVATE
+            PSX_NATIVE_RESIDENT_PREPARATION=${_resident_mode} PSX_DISABLE_NATIVE_SHA256=1)
+    endforeach()
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME resident_preparation_whole_job COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_resident_preparation.py"
+            --reference $<TARGET_FILE:resident_preparation_0_test>
+            --native $<TARGET_FILE:resident_preparation_1_test>)
+        set_tests_properties(resident_preparation_whole_job PROPERTIES RUN_SERIAL TRUE)
+        if(PSX_PROFILE_TEST_NINJA)
+            add_test(NAME resident_preparation_policy COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_resident_preparation_policy.py"
+                --cmake "${CMAKE_COMMAND}" --cc "${CMAKE_C_COMPILER}"
+                --ninja "${PSX_PROFILE_TEST_NINJA}")
+            set_tests_properties(resident_preparation_policy PROPERTIES RUN_SERIAL TRUE)
+        endif()
+    endif()
+
+    add_executable(mod_disc_read_session_test tests/test_mod_disc_read_session.cpp
+        src/iso_reader.cpp src/cue_sheet.cpp)
+    target_include_directories(mod_disc_read_session_test PRIVATE include ../recompiler/include)
+    target_compile_features(mod_disc_read_session_test PRIVATE cxx_std_17)
+    target_link_libraries(mod_disc_read_session_test PRIVATE chdr-static)
+    add_test(NAME mod_disc_read_session_test COMMAND mod_disc_read_session_test
+        "${CMAKE_CURRENT_BINARY_DIR}/disc-read-session-fixture")
 
     if(WIN32)
+        add_executable(autocompile_child_env_test tests/test_autocompile_child_env.c)
+        target_include_directories(autocompile_child_env_test PRIVATE src)
+        add_test(NAME autocompile_child_env_test COMMAND autocompile_child_env_test)
+
         add_executable(autocompile_publication_test
             tests/test_autocompile_publication.c
-            src/autocompile.c)
+            src/autocompile.c
+            src/host_span_ring.c)
         target_include_directories(autocompile_publication_test PRIVATE include)
         target_compile_definitions(autocompile_publication_test PRIVATE
             PSX_AUTOCOMPILE_TEST=1)
@@ -1312,11 +2398,66 @@ if(BUILD_TESTING)
         # broken autocompile silently degrades the whole run to the interpreter.
         add_executable(autocompile_degraded_test
             tests/test_autocompile_degraded.c
-            src/autocompile.c)
+            src/autocompile.c
+            src/host_span_ring.c)
         target_include_directories(autocompile_degraded_test PRIVATE include)
         add_test(NAME autocompile_degraded_test
                  COMMAND autocompile_degraded_test)
+
+        # A toolchain staged from a different emitter writes shards into a cache directory the
+        # runtime never reads (LoD playtest 2026-10-12); the runtime must refuse it loudly.
+        add_executable(autocompile_toolchain_hash_test
+            tests/test_autocompile_toolchain_hash.c
+            src/autocompile.c
+            src/host_span_ring.c)
+        target_include_directories(autocompile_toolchain_hash_test PRIVATE include)
+        add_test(NAME autocompile_toolchain_hash_test
+                 COMMAND autocompile_toolchain_hash_test)
     endif()
+
+    # The compiler child must inherit its log pipe and nothing else, or an
+    # open save, replay or settings file cannot be renamed while a compile
+    # runs. The fault is a Windows one (a held file does not block rename()
+    # on POSIX), so the test is registered everywhere and reports itself
+    # skipped, with the reason, off Windows.
+    add_executable(autocompile_handle_inherit_test
+        tests/test_autocompile_handle_inherit.c)
+    if(WIN32)
+        target_sources(autocompile_handle_inherit_test PRIVATE
+            src/autocompile.c src/host_span_ring.c)
+        target_include_directories(autocompile_handle_inherit_test PRIVATE include)
+    endif()
+    add_test(NAME autocompile_handle_inherit_test
+             COMMAND autocompile_handle_inherit_test)
+    set_tests_properties(autocompile_handle_inherit_test PROPERTIES
+        SKIP_RETURN_CODE 77 TIMEOUT 120)
+
+    # Always-on wall-time frame/span rings (host_span_ring.h): the hitch-attribution
+    # rings every runtime stall probe reads.
+    add_executable(host_span_ring_test
+        tests/test_host_span_ring.c
+        src/host_span_ring.c)
+    target_include_directories(host_span_ring_test PRIVATE include)
+    if(UNIX)
+        find_package(Threads REQUIRED)
+        target_link_libraries(host_span_ring_test PRIVATE Threads::Threads)
+    endif()
+    add_test(NAME host_span_ring_test COMMAND host_span_ring_test)
+
+    # The compile results of a start reach the run report. A driver
+    # that prints compile_overlays.py's own lines runs through the real spawn,
+    # pipe and parser on every platform.
+    add_executable(autocompile_report_test
+        tests/test_autocompile_report.c
+        src/autocompile.c
+        src/host_span_ring.c)
+    target_include_directories(autocompile_report_test PRIVATE include)
+    if(NOT WIN32)
+        find_package(Threads REQUIRED)
+        target_link_libraries(autocompile_report_test PRIVATE Threads::Threads)
+    endif()
+    add_test(NAME autocompile_report_test COMMAND autocompile_report_test)
+    set_tests_properties(autocompile_report_test PROPERTIES TIMEOUT 120)
 
     # ---- previously-unregistered standalone tests -------------------------
     # These 16 existed in runtime/tests/ with no add_test() entry. Their only
@@ -1342,9 +2483,42 @@ if(BUILD_TESTING)
     # comments were reduced to a `ctest -R <name>` pointer so there is exactly
     # one description of how a test is built, and it is one the build executes.
 
+    add_executable(disc_roster_test tests/test_disc_roster.cpp)
+    target_include_directories(disc_roster_test PRIVATE include)
+    target_compile_features(disc_roster_test PRIVATE cxx_std_17)
+    add_test(NAME disc_roster_test COMMAND disc_roster_test)
+
     add_executable(cdrom_irq_mask_test tests/test_cdrom_irq_mask.c)
     target_include_directories(cdrom_irq_mask_test PRIVATE src)
     add_test(NAME cdrom_irq_mask_test COMMAND cdrom_irq_mask_test)
+
+    add_executable(cdrom_sector_fifo_test tests/test_cdrom_sector_fifo.c)
+    target_include_directories(cdrom_sector_fifo_test PRIVATE include src)
+    add_test(NAME cdrom_sector_fifo_test COMMAND cdrom_sector_fifo_test)
+
+    add_executable(cdrom_read_motor_test tests/test_cdrom_read_motor.c)
+    target_include_directories(cdrom_read_motor_test PRIVATE include src)
+    add_test(NAME cdrom_read_motor_test COMMAND cdrom_read_motor_test)
+
+    add_executable(cdrom_getlocl_test tests/test_cdrom_getlocl.c)
+    target_include_directories(cdrom_getlocl_test PRIVATE include src)
+    add_test(NAME cdrom_getlocl_test COMMAND cdrom_getlocl_test)
+    add_executable(cdrom_getlocl_no_header_test tests/test_cdrom_getlocl_no_header.c)
+    target_include_directories(cdrom_getlocl_no_header_test PRIVATE include src)
+    add_test(NAME cdrom_getlocl_no_header_test COMMAND cdrom_getlocl_no_header_test)
+    add_executable(cdrom_subq_position_test tests/test_cdrom_subq_position.c)
+    target_include_directories(cdrom_subq_position_test PRIVATE include src)
+    add_test(NAME cdrom_subq_position_test COMMAND cdrom_subq_position_test)
+
+    add_executable(cdrom_resident_sector_test tests/test_cdrom_resident_sector.c)
+    target_include_directories(cdrom_resident_sector_test PRIVATE include src)
+    add_test(NAME cdrom_resident_sector_test COMMAND cdrom_resident_sector_test)
+
+    # Read streams that end before their first sector are counted for the
+    # run report (docs/RUN_REPORT_CDROM.md).
+    add_executable(cdrom_silent_read_counter_test tests/test_cdrom_silent_read_counter.c)
+    target_include_directories(cdrom_silent_read_counter_test PRIVATE include src)
+    add_test(NAME cdrom_silent_read_counter_test COMMAND cdrom_silent_read_counter_test)
 
     add_executable(cdrom_lid_state_test tests/test_cdrom_lid_state.c)
     target_include_directories(cdrom_lid_state_test PRIVATE src)
@@ -1374,14 +2548,39 @@ if(BUILD_TESTING)
     # Bug B: the pacing decision must take ONE counter sample, so the unsigned
     # subtraction cannot underflow into a ~24.7-day SDL_Delay.
     add_executable(frame_pacing_test tests/test_frame_pacing.c)
+    add_executable(launcher_vsync_vrr_test tests/test_launcher_vsync.c)
+    target_include_directories(launcher_vsync_vrr_test PRIVATE include)
+    target_compile_definitions(launcher_vsync_vrr_test PRIVATE RECOMP_LAUNCHER_HAS_VSYNC_VRR=1)
+    add_test(NAME launcher_vsync_vrr_test COMMAND launcher_vsync_vrr_test)
+    add_executable(launcher_vsync_test tests/test_launcher_vsync.c)
+    target_include_directories(launcher_vsync_test PRIVATE include)
+    add_test(NAME launcher_vsync_test COMMAND launcher_vsync_test)
+    add_executable(present_sync_test tests/test_present_sync.c)
+    target_include_directories(present_sync_test PRIVATE include)
+    add_test(NAME present_sync_test COMMAND present_sync_test)
     target_include_directories(frame_pacing_test PRIVATE include)
     add_test(NAME frame_pacing_test COMMAND frame_pacing_test)
+    # Opt-in stereo/OpenXR frame-trace ring (frame_trace.c): disabled-by-default,
+    # ring wrap, timestamp monotonicity, missing telemetry, export validity.
+    add_executable(frame_trace_test tests/test_frame_trace.c src/frame_trace.c)
+    target_include_directories(frame_trace_test PRIVATE include)
+    add_test(NAME frame_trace_test COMMAND frame_trace_test)
+    # Stereo shedding/recovery policy (docs/STEREO_RENDERING.md): bounded streaks,
+    # authoritative probes, hysteresis, pair age separate from the estimate.
+    add_executable(stereo_shed_policy_test tests/test_stereo_shed_policy.c
+                   src/stereo_shed_policy.c)
+    target_include_directories(stereo_shed_policy_test PRIVATE include)
+    add_test(NAME stereo_shed_policy_test COMMAND stereo_shed_policy_test)
     # Render thread core ([video] render_thread, docs/RENDER_THREAD.md):
     # ordering across ring wraps, the frame bound, stale-frame detection and
     # the drain + context hand-off sync point, against a fake executor.
     # The fixture itself uses POSIX threads and nanosleep (MinGW has both;
     # the core takes its Win32 path there).
     if(NOT MSVC)
+        add_executable(latency_ring_test tests/test_latency_ring.c src/latency_ring.c)
+        target_include_directories(latency_ring_test PRIVATE include)
+        target_compile_definitions(latency_ring_test PRIVATE PSX_LATENCY_RING_TEST=1)
+        add_test(NAME latency_ring_test COMMAND latency_ring_test)
         add_executable(render_thread_test tests/test_render_thread.c src/render_thread.c)
         target_include_directories(render_thread_test PRIVATE include)
         find_package(Threads REQUIRED)
@@ -1409,15 +2608,66 @@ if(BUILD_TESTING)
     target_include_directories(freeze_dump_policy_test PRIVATE src)
     add_test(NAME freeze_dump_policy_test COMMAND freeze_dump_policy_test)
 
-    add_executable(frame_interpolation_schedule_test
-        tests/test_frame_interpolation_schedule.c
-        src/frame_interpolation.c)
-    target_include_directories(frame_interpolation_schedule_test PRIVATE include)
-    if(NOT MSVC)
-        target_link_libraries(frame_interpolation_schedule_test PRIVATE m)
+    # The heartbeat unit itself, one sample per call, with the production
+    # dump policy. Each scenario writes psx_freeze_heartbeat.json and its
+    # dumps into the working directory, so each has a directory of its own.
+    add_executable(freeze_heartbeat_wedge_test
+        tests/test_freeze_heartbeat_wedge.c
+        src/freeze_dump_policy.c
+        src/psx_ram_geometry.c)
+    target_include_directories(freeze_heartbeat_wedge_test PRIVATE include src)
+    if(WIN32)
+        target_link_libraries(freeze_heartbeat_wedge_test PRIVATE dbghelp)
+    else()
+        find_package(Threads REQUIRED)
+        target_link_libraries(freeze_heartbeat_wedge_test PRIVATE
+            Threads::Threads ${CMAKE_DL_LIBS})
     endif()
-    add_test(NAME frame_interpolation_schedule_test
-             COMMAND frame_interpolation_schedule_test)
+    foreach(_scenario IN ITEMS
+            spin-ends-only spin-wait-ends spin-real spin-video
+            spin-pause-restarts budget-after-startup dump-at-frame
+            dump-at-frame-bad-value)
+        file(MAKE_DIRECTORY
+            ${CMAKE_CURRENT_BINARY_DIR}/freeze_heartbeat_wedge_scratch/${_scenario})
+        add_test(NAME freeze_heartbeat_wedge_${_scenario}
+                 COMMAND freeze_heartbeat_wedge_test ${_scenario}
+                 WORKING_DIRECTORY
+                     ${CMAKE_CURRENT_BINARY_DIR}/freeze_heartbeat_wedge_scratch/${_scenario})
+    endforeach()
+
+    add_executable(presentation_scene_test
+        tests/test_presentation_scene.c src/presentation_scene.c)
+    target_include_directories(presentation_scene_test PRIVATE include)
+    if(MSVC)
+        target_compile_options(presentation_scene_test PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(presentation_scene_test PRIVATE -UNDEBUG)
+    endif()
+    if(NOT MSVC)
+        target_link_libraries(presentation_scene_test PRIVATE m)
+    endif()
+    add_test(NAME presentation_scene_test COMMAND presentation_scene_test)
+
+    add_executable(presentation_draw_test tests/test_presentation_draw.c
+        src/presentation_scene.c src/presentation_draw.c)
+    target_include_directories(presentation_draw_test PRIVATE include)
+    if(MSVC)
+        target_compile_options(presentation_draw_test PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(presentation_draw_test PRIVATE -UNDEBUG)
+        target_link_libraries(presentation_draw_test PRIVATE m)
+    endif()
+    add_test(NAME presentation_draw_test COMMAND presentation_draw_test)
+
+    add_executable(retired_render_pass_test
+        tests/test_retired_render_pass.c src/render_pass_frame.c)
+    target_include_directories(retired_render_pass_test PRIVATE include)
+    if(MSVC)
+        target_compile_options(retired_render_pass_test PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(retired_render_pass_test PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME retired_render_pass_test COMMAND retired_render_pass_test)
 
     add_executable(render_pass_plan_test
         tests/test_render_pass_plan.c
@@ -1434,26 +2684,28 @@ if(BUILD_TESTING)
     target_include_directories(mod_internal_resolution_test PRIVATE include)
     add_test(NAME mod_internal_resolution_test COMMAND mod_internal_resolution_test)
 
-    # Motion kit and per-frame driver for render-pass plugins: blending,
-    # identity matching, limits and the crossfade fallback, on mock RAM.
-    add_executable(render_pass_motion_test
-        tests/test_render_pass_motion.c
-        src/render_pass_motion.c
-        src/render_pass_frame.c)
-    target_include_directories(render_pass_motion_test PRIVATE include)
-    if(NOT MSVC)
-        target_link_libraries(render_pass_motion_test PRIVATE m)
-    endif()
-    add_test(NAME render_pass_motion_test COMMAND render_pass_motion_test)
-    add_executable(render_pass_projection_test
-        tests/test_render_pass_projection.cpp
-        src/render_pass_projection.cpp
-        src/render_pass_motion.c)
-    target_include_directories(render_pass_projection_test PRIVATE include)
-    if(NOT MSVC)
-        target_link_libraries(render_pass_projection_test PRIVATE m)
-    endif()
-    add_test(NAME render_pass_projection_test COMMAND render_pass_projection_test)
+    # The built-in host enhancement mods (CRT Filter, Image Filtering,
+    # Enhanced Audio, Rewind, Internal Resolution): the real plugins and their
+    # session requests against a fake mod runtime (host_enhancements.h).
+    add_executable(host_enhancements_test
+        tests/test_host_enhancements.c
+        src/host_enhancements.c
+        src/mod_builtin_crt_filter.c
+        src/mod_builtin_image_filtering.c
+        src/mod_builtin_enhanced_audio.c
+        src/mod_builtin_rewind.c
+        src/mod_builtin_internal_resolution.c
+        src/mod_builtin_post_processing.c)
+    target_include_directories(host_enhancements_test PRIVATE include)
+    add_test(NAME host_enhancements_test COMMAND host_enhancements_test)
+
+    add_executable(memcard_extensions_test
+        tests/test_memcard_extensions.c src/memcard.c)
+    target_include_directories(memcard_extensions_test PRIVATE include)
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/memcard_extensions_scratch)
+    add_test(NAME memcard_extensions_test COMMAND memcard_extensions_test
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/memcard_extensions_scratch)
+
     # Dynamic resolution's controller against synthetic load: step rules,
     # hysteresis, transient spikes, CPU-bound stretches, holds, the floor.
     add_executable(dynamic_resolution_test
@@ -1464,6 +2716,10 @@ if(BUILD_TESTING)
         target_link_libraries(dynamic_resolution_test PRIVATE m)
     endif()
     add_test(NAME dynamic_resolution_test COMMAND dynamic_resolution_test)
+    # Game Mode (Steam Deck / gamescope) detection and precedence.
+    add_executable(game_mode_test tests/test_game_mode.c src/game_mode.c)
+    target_include_directories(game_mode_test PRIVATE include)
+    add_test(NAME game_mode_test COMMAND game_mode_test)
     # The render-thread controller (dynrt_*) against a synthetic pipeline.
     add_executable(dynamic_resolution_rt_test
         tests/test_dynamic_resolution_rt.c
@@ -1473,13 +2729,12 @@ if(BUILD_TESTING)
         target_link_libraries(dynamic_resolution_rt_test PRIVATE m)
     endif()
     add_test(NAME dynamic_resolution_rt_test COMMAND dynamic_resolution_rt_test)
-    # Frame generation's matching, interpolation, plan and breaker.
-    add_executable(frame_gen_test tests/test_frame_gen.c src/frame_gen.c)
-    target_include_directories(frame_gen_test PRIVATE include)
-    if(NOT MSVC)
-        target_link_libraries(frame_gen_test PRIVATE m)
-    endif()
-    add_test(NAME frame_gen_test COMMAND frame_gen_test)
+
+    # Post-effect chain presets (postfx_chain.c alone; no GL).
+    add_executable(postfx_chain_test tests/test_postfx_chain.c src/postfx_chain.c)
+    target_include_directories(postfx_chain_test PRIVATE include)
+    add_test(NAME postfx_chain_test COMMAND postfx_chain_test
+             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
     # Render-pass time freeze against mock devices (psx_cycles.c only).
     add_executable(render_pass_freeze_test
@@ -1504,6 +2759,8 @@ if(BUILD_TESTING)
         add_executable(render_pass_abort_test
             tests/test_render_pass_abort.c
             src/render_pass.c
+            src/frame_trace.c
+            src/stereo_shed_policy.c
             src/psx_cycles.c)
         target_include_directories(render_pass_abort_test PRIVATE include)
         add_test(NAME render_pass_abort_test COMMAND render_pass_abort_test)
@@ -1515,6 +2772,8 @@ if(BUILD_TESTING)
     add_executable(render_pass_sandbox_test
         tests/test_render_pass_sandbox.c
         src/render_pass.c
+        src/frame_trace.c
+        src/stereo_shed_policy.c
         src/render_pass_plan.c
         src/psx_cycles.c
         src/timers.c
@@ -1560,6 +2819,14 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME sw_faithful_authority_test COMMAND sw_faithful_authority_test)
 
+    # Bilinear neighbours clamp inside the base texel's 256-texel page.
+    add_executable(sw_bilinear_page_edge_test tests/test_sw_bilinear_page_edge.c)
+    target_include_directories(sw_bilinear_page_edge_test PRIVATE include src)
+    if(NOT WIN32)
+        target_link_libraries(sw_bilinear_page_edge_test PRIVATE m)
+    endif()
+    add_test(NAME sw_bilinear_page_edge_test COMMAND sw_bilinear_page_edge_test)
+
     add_executable(gpu_vk_upload_alignment_test
         tests/test_gpu_vk_upload_alignment.c)
     target_include_directories(gpu_vk_upload_alignment_test PRIVATE src)
@@ -1602,6 +2869,16 @@ if(BUILD_TESTING)
     add_test(NAME netplay_load_probe_test COMMAND netplay_load_probe_test)
 
     if(PSXRECOMP_TEST_HAS_RBENGINE)
+        if(NOT MSVC)
+            add_executable(rewind_load_context_test tests/test_rewind_load_context.c)
+            target_include_directories(rewind_load_context_test PRIVATE include src)
+            target_compile_definitions(rewind_load_context_test PRIVATE PSX_HAS_RBENGINE_SNAP=1)
+            target_compile_options(rewind_load_context_test PRIVATE
+                -O2 -flto -ffunction-sections -fdata-sections -UNDEBUG)
+            target_link_options(rewind_load_context_test PRIVATE -flto -Wl,--gc-sections)
+            target_link_libraries(rewind_load_context_test PRIVATE retcomm_rbengine)
+            add_test(NAME rewind_load_context_test COMMAND rewind_load_context_test)
+        endif()
         add_executable(netplay_hash_confirm_test
             tests/test_netplay_hash_confirm.c)
         target_include_directories(netplay_hash_confirm_test PRIVATE include)
@@ -1673,6 +2950,18 @@ if(BUILD_TESTING)
         add_test(NAME netplay_input_hist_test COMMAND netplay_input_hist_test)
     endif()
 
+    # IRQ policy for nested overlay call units: IRQs are delivered inside a
+    # unit (a callee that polls for an IRQ-set flag, libcard MemCardSync, must
+    # not starve: LoD "Checking MEMORY CARD" hang). Header-only, no runtime link.
+    add_executable(overlay_unit_defer_test tests/test_overlay_unit_defer.c)
+    target_include_directories(overlay_unit_defer_test PRIVATE src)
+    if(MSVC)
+        target_compile_options(overlay_unit_defer_test PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(overlay_unit_defer_test PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME overlay_unit_defer_test COMMAND overlay_unit_defer_test)
+
     add_executable(overlay_store_cycle_barrier_test
         tests/test_overlay_store_cycle_barrier.c)
     target_include_directories(overlay_store_cycle_barrier_test PRIVATE include)
@@ -1701,11 +2990,71 @@ if(BUILD_TESTING)
     add_test(NAME psx_cycle_event_boundaries_test
              COMMAND psx_cycle_event_boundaries_test)
 
+    if(Python3_EXECUTABLE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND CMAKE_GENERATOR MATCHES "Ninja")
+        add_test(NAME observation_time_policy_test COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_observation_time.py"
+            --cc "${CMAKE_C_COMPILER}" --cmake "${CMAKE_COMMAND}"
+            --ninja "${CMAKE_MAKE_PROGRAM}")
+        set_tests_properties(observation_time_policy_test PROPERTIES RUN_SERIAL TRUE)
+    endif()
+
+    # idle_skip store-counter loops: PsyQ v_wait skips, near misses do not.
+    add_executable(idle_skip_store_counter_test
+        tests/test_idle_skip_store_counter.c
+        src/psx_cycles.c)
+    target_include_directories(idle_skip_store_counter_test PRIVATE include)
+    add_test(NAME idle_skip_store_counter_test COMMAND idle_skip_store_counter_test)
+
     add_executable(psx_vblank_clock_test
         tests/test_psx_vblank_clock.c
         src/psx_vblank_clock.c)
     target_include_directories(psx_vblank_clock_test PRIVATE include)
     add_test(NAME psx_vblank_clock_test COMMAND psx_vblank_clock_test)
+
+    # A state save goes through a temporary and replaces the old file only
+    # when complete; a failed or uncreatable save keeps it byte for byte.
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        add_executable(boot_state_replace_test tests/test_boot_state_replace.c)
+        target_include_directories(boot_state_replace_test PRIVATE include src)
+        target_compile_definitions(boot_state_replace_test PRIVATE
+            PSX_ENABLE_BLOCK_CYCLES=1 PSX_NO_DEBUG_TOOLS=1)
+        target_compile_options(boot_state_replace_test PRIVATE -O2)
+        add_test(NAME boot_state_replace_test COMMAND boot_state_replace_test
+            ${CMAKE_CURRENT_BINARY_DIR})
+    endif()
+
+    # GPUSTAT bit 31 reads 0 in vertical blanking. The test includes gpu.c;
+    # whole-program optimization drops the unrelated renderer machinery.
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        add_executable(gpu_interlace_status_test tests/test_gpu_interlace_status.c)
+        target_include_directories(gpu_interlace_status_test PRIVATE include)
+        target_compile_definitions(gpu_interlace_status_test PRIVATE
+            PSX_ENABLE_BLOCK_CYCLES=1 PSX_NO_DEBUG_TOOLS=1)
+        target_compile_options(gpu_interlace_status_test PRIVATE -O2 -fwhole-program)
+        add_test(NAME gpu_interlace_status_test COMMAND gpu_interlace_status_test)
+    endif()
+
+    # A data shard replay marks its RAM writes executable by physical address.
+    # The test includes data_shards.c; whole-program optimization drops the rest.
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        add_executable(data_shard_exec_mark_test tests/test_data_shard_exec_mark.c)
+        target_include_directories(data_shard_exec_mark_test PRIVATE include)
+        target_compile_definitions(data_shard_exec_mark_test PRIVATE
+            PSX_ENABLE_BLOCK_CYCLES=1 PSX_NO_DEBUG_TOOLS=1)
+        target_compile_options(data_shard_exec_mark_test PRIVATE -O2 -fwhole-program)
+        add_test(NAME data_shard_exec_mark_test COMMAND data_shard_exec_mark_test)
+    endif()
+
+    # Device time runs inside an exception handler. The test includes the
+    # owning sources; whole-program optimization drops unrelated machinery.
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        add_executable(vblank_in_exception_test tests/test_vblank_in_exception.c)
+        target_include_directories(vblank_in_exception_test PRIVATE include)
+        target_compile_definitions(vblank_in_exception_test PRIVATE
+            PSX_ENABLE_BLOCK_CYCLES=1 PSX_NO_DEBUG_TOOLS=1)
+        target_compile_options(vblank_in_exception_test PRIVATE -O2 -fwhole-program)
+        add_test(NAME vblank_in_exception_test COMMAND vblank_in_exception_test)
+    endif()
 
     add_executable(psx_video_timing_test
         tests/test_psx_video_timing.c
@@ -1719,16 +3068,45 @@ if(BUILD_TESTING)
     add_test(NAME spu_end_without_repeat_test
              COMMAND spu_end_without_repeat_test)
 
+    add_executable(spu_silent_fetch_test tests/test_spu_silent_fetch.c)
+    target_include_directories(spu_silent_fetch_test PRIVATE include)
+    add_test(NAME spu_silent_fetch_test COMMAND spu_silent_fetch_test)
+
     add_executable(spu_pitch_zero_test
         tests/test_spu_pitch_zero.c)
     target_include_directories(spu_pitch_zero_test PRIVATE include)
     add_test(NAME spu_pitch_zero_test
              COMMAND spu_pitch_zero_test)
 
+    add_executable(spu_pitch_modulation_test tests/test_spu_pitch_modulation.c)
+    target_include_directories(spu_pitch_modulation_test PRIVATE include)
+    add_test(NAME spu_pitch_modulation_test COMMAND spu_pitch_modulation_test)
+
+    add_executable(spu_noise_clock_test tests/test_spu_noise_clock.c)
+    target_include_directories(spu_noise_clock_test PRIVATE include)
+    add_test(NAME spu_noise_clock_test COMMAND spu_noise_clock_test)
+
     # Guest-clocked SPU: accesses advance it to the current cycle (beads-eio.3.321).
     add_executable(spu_guest_clock_test tests/test_spu_guest_clock.c)
     target_include_directories(spu_guest_clock_test PRIVATE include)
     add_test(NAME spu_guest_clock_test COMMAND spu_guest_clock_test)
+    add_executable(host_sampler_test tests/test_host_sampler.c src/host_sampler.c)
+    target_include_directories(host_sampler_test PRIVATE include)
+    target_compile_definitions(host_sampler_test PRIVATE PSX_NO_DEBUG_TOOLS=1)
+    if(UNIX)
+        find_package(Threads REQUIRED)
+        target_link_libraries(host_sampler_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    endif()
+    add_test(NAME host_sampler_test COMMAND host_sampler_test)
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        find_package(Python3 COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME spu_block_audio
+                COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_spu_block_audio.py
+                    --cc ${CMAKE_C_COMPILER})
+        endif()
+    endif()
     add_executable(spu_sample_banks_test tests/test_spu_sample_banks.c)
     target_include_directories(spu_sample_banks_test PRIVATE include)
     add_test(NAME spu_sample_banks_test COMMAND spu_sample_banks_test)
@@ -1739,6 +3117,12 @@ if(BUILD_TESTING)
 
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME replay_observation_compare_test
+                 COMMAND ${Python3_EXECUTABLE} -B
+                         ${PSXRECOMP_ROOT}/tools/tasreplays/test_stream_compare.py)
+        add_test(NAME checkpoint_tools_test
+                 COMMAND ${Python3_EXECUTABLE} -B
+                         ${PSXRECOMP_ROOT}/tools/tasreplays/test_checkpoint_tools.py)
         if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC
            AND NOT CMAKE_CROSSCOMPILING)
             add_test(NAME audio_trace_pcm_guard_test
@@ -1749,39 +3133,110 @@ if(BUILD_TESTING)
                      COMMAND ${Python3_EXECUTABLE}
                              ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gpu_gp0_history_guard.py
                              --cc ${CMAKE_C_COMPILER})
+            add_test(NAME gpu_native_submission_test
+                     COMMAND ${Python3_EXECUTABLE}
+                             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gpu_native_submission.py
+                             --cc ${CMAKE_C_COMPILER})
+            add_test(NAME gpu_native_dma_submission_test
+                     COMMAND ${Python3_EXECUTABLE}
+                             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dma_gpu_list_cpu_hold.py
+                             --cc ${CMAKE_C_COMPILER})
+            if(CMAKE_GENERATOR MATCHES "Ninja")
+                add_test(NAME build_manifest_test
+                         COMMAND ${Python3_EXECUTABLE}
+                                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_build_manifest.py
+                                 --cmake ${CMAKE_COMMAND}
+                                 --cc ${CMAKE_C_COMPILER}
+                                 --cxx ${CMAKE_CXX_COMPILER}
+                                 --ninja ${CMAKE_MAKE_PROGRAM})
+            endif()
+            add_test(NAME debug_input_route_test
+                     COMMAND ${Python3_EXECUTABLE}
+                             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_debug_input_route.py
+                             --cc ${CMAKE_C_COMPILER})
             add_test(NAME memory_debug_trace_guard_test
                      COMMAND ${Python3_EXECUTABLE}
                              ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_memory_debug_trace_guard.py
                              --cc ${CMAKE_C_COMPILER})
+            add_test(NAME memory_byte_recorder_test
+                     COMMAND ${Python3_EXECUTABLE}
+                             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_memory_byte_recorder.py
+                             --cc ${CMAKE_C_COMPILER})
+            # The frame-trace record path must stay allocation- and IO-free, or
+            # it perturbs the frame it measures and no functional test notices.
+            add_test(NAME frame_trace_guard_test
+                     COMMAND ${Python3_EXECUTABLE}
+                             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_trace_guard.py)
         endif()
         add_test(NAME fntrace_c_linkage_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fntrace_c_linkage.py)
-        add_test(NAME launcher_boot_setting_sync_test
-             COMMAND ${Python3_EXECUTABLE}
-                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_launcher_boot_setting_sync.py)
+        add_test(NAME depth24_present_hold_vblank_test
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_depth24_present_hold_vblank.py)
         add_test(NAME netplay_load_apply_flow_test
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_netplay_load_apply_flow.py)
+        add_test(NAME restore_edge_irq_check_test
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_restore_edge_irq_check.py)
         if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
             add_test(NAME netplay_rb_session_reset_test
                      COMMAND ${Python3_EXECUTABLE}
                              ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_netplay_rb_session_reset.py
                              --compiler ${CMAKE_C_COMPILER})
+            if(PSXRECOMP_TEST_HAS_RBENGINE)
+                # Multi-seat Verify with a lost POST (#636): production Verify
+                # code, controlled clock and lossy transport.
+                add_test(NAME netplay_rb_verify_lost_post_test
+                         COMMAND ${Python3_EXECUTABLE}
+                                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_netplay_rb_verify_lost_post.py
+                                 --compiler ${CMAKE_C_COMPILER}
+                                 --recomp-net ${_RNET_ROOT})
+            endif()
+            add_test(NAME overlay_abi_message_test COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_overlay_abi_message.py --cc ${CMAKE_C_COMPILER})
             add_test(NAME overlay_retry_c11_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_overlay_retry_c11.py --compiler ${CMAKE_C_COMPILER})
         endif()
         add_test(NAME setup_bios_assets_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_setup_bios_assets.py)
+        add_test(NAME cli_generate_bios_profile_test COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_generate_bios_profile.py)
+        # The hand-over to the product forces the launcher for a player and
+        # honours a headless start. Without recomp-ui or a C compiler it
+        # cannot run and exits 77: "Skipped", not "Passed".
+        add_test(NAME codegen_host_handover_launcher_test
+                 COMMAND ${Python3_EXECUTABLE} -B
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_codegen_host_handover_launcher.py)
+        set_tests_properties(codegen_host_handover_launcher_test PROPERTIES
+                 SKIP_RETURN_CODE 77
+                 ENVIRONMENT "RECOMP_UI_ROOT=${RECOMP_UI_ROOT}")
+        add_test(NAME compile_overlays_publish_marker_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compile_overlays_publish_marker.py)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             add_test(NAME launch_disc_path_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_launch_disc_path.py --compiler ${CMAKE_CXX_COMPILER})
             add_test(NAME persisted_settings_paths_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_persisted_settings_paths.py --compiler ${CMAKE_CXX_COMPILER})
+            if(WIN32)
+                add_test(NAME shared_overlay_compiler_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shared_overlay_compiler.py --compiler ${CMAKE_CXX_COMPILER})
+            endif()
+            add_test(NAME overlay_compiler_path_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_overlay_compiler_path.py --compiler ${CMAKE_CXX_COMPILER})
         endif()
         add_test(NAME disc_picker_ascii_test COMMAND ${Python3_EXECUTABLE}
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_disc_picker_ascii.py)
+        add_test(NAME host_input_focus_guards_test COMMAND ${Python3_EXECUTABLE}
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_input_focus_guards.py)
+        add_test(NAME gl_swap_self_heal_test COMMAND ${Python3_EXECUTABLE}
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_swap_self_heal.py
+                 --cc ${CMAKE_C_COMPILER})
         add_test(NAME disc_companion_test COMMAND ${Python3_EXECUTABLE} ${PSXRECOMP_ROOT}/tools/tests/test_disc_companion.py)
         add_test(NAME sbi_registry_test COMMAND ${Python3_EXECUTABLE} ${PSXRECOMP_ROOT}/tools/tests/test_sbi_registry.py)
         add_test(NAME perf_campaign_test COMMAND ${Python3_EXECUTABLE} ${PSXRECOMP_ROOT}/tools/tests/test_perf_campaign.py)
         add_test(NAME perf_host_test COMMAND ${Python3_EXECUTABLE} ${PSXRECOMP_ROOT}/tools/tests/test_perf_host.py)
-        add_test(NAME frame_interpolation_context_ownership_test
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+            add_test(NAME missing_sbi_reason_test COMMAND ${Python3_EXECUTABLE}
+                ${PSXRECOMP_ROOT}/tools/tests/test_missing_sbi_reason.py
+                --cxx ${CMAKE_CXX_COMPILER})
+        endif()
+        add_test(NAME host_pacing_policy_test
                  COMMAND ${Python3_EXECUTABLE}
-                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_interpolation_context_ownership.py)
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_pacing_policy.py
+                         --cmake ${CMAKE_COMMAND} --cc ${CMAKE_C_COMPILER}
+                         --generator "${CMAKE_GENERATOR}"
+                         --make-program "${CMAKE_MAKE_PROGRAM}")
         add_test(NAME present_skip_cadence_guard_test
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_present_skip_cadence_guard.py)
@@ -1812,9 +3267,16 @@ if(BUILD_TESTING)
         add_test(NAME cdrom_lid_integration_test
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cdrom_lid_integration.py)
+        add_test(NAME cdrom_audio_disc_read_test
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cdrom_audio_disc_read.py
+                         ${CMAKE_C_COMPILER} ${CMAKE_CURRENT_BINARY_DIR}/audio-disc-read)
         add_test(NAME bios_registry_zero_entry_guard_test
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bios_registry_zero_entry.py)
+        add_test(NAME game_runtime_bios_test
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_game_runtime_bios.py)
         # Exercises runtime/psx_check_mod_catalog.cmake -- the build-time guard
         # that fails a build when a title's mod packages land in the legacy
         # mods/packages layout instead of mods/bundled (bead beads-eio.3.101).
@@ -1829,6 +3291,10 @@ if(BUILD_TESTING)
         add_test(NAME game_runtime_pgxp_test
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_game_runtime_pgxp.py
+                         --cmake ${CMAKE_COMMAND})
+        add_test(NAME game_runtime_memcard_slots_test
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_game_runtime_memcard_slots.py
                          --cmake ${CMAKE_COMMAND})
         # tools/mod_channel_filter.py strips developer features from a staged
         # catalog; every entry that served one ([[requirement]] included) must
@@ -1870,6 +3336,13 @@ if(BUILD_TESTING)
         if(NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
             set_tests_properties(package_appimage_test PROPERTIES DISABLED TRUE)
         endif()
+        # The Linux release's bundled tcc + musl headers build and load a real
+        # shard with nothing from the host (x86_64 Linux; skips elsewhere).
+        add_test(NAME linux_tcc_bundle_smoke_test
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_linux_tcc_bundle_smoke.py)
+        set_tests_properties(linux_tcc_bundle_smoke_test PROPERTIES
+            SKIP_RETURN_CODE 77 TIMEOUT 900)
         # Overlay shards and BIOS modules are compiled for the RUNTIME's
         # architecture: an x86_64 macOS runtime under Rosetta used to get arm64
         # shards (arm64-only Xcode clang, no -arch) in its macos-x64 cache and
@@ -2010,4 +3483,54 @@ if(NOT MSVC AND EXISTS "${BEETLE_LIB}")
     endif()
 elseif(NOT MSVC)
     message(STATUS "psx-beetle: libmednafen_psx.a not found - skipping psx-beetle")
+endif()
+
+# Fixtures compiling the real mod runtime also need its read-only installer.
+if(BUILD_TESTING)
+    foreach(fixture pgxp_session_test pgxp_session_hooks_test mod_runtime_test netplay_view_mods_test mod_runtime_cache_test mod_resident_test)
+        target_sources(${fixture} PRIVATE src/texture_pack_install.cpp src/duckstation_texture_pack.cpp tests/texture_install_stb.cpp)
+        target_link_libraries(${fixture} PRIVATE psx_texture_image_decode Threads::Threads)
+    endforeach()
+endif()
+
+if(BUILD_TESTING)
+    add_executable(audio_catchup_test tests/test_audio_catchup.c)
+    target_include_directories(audio_catchup_test PRIVATE include)
+    add_test(NAME audio_catchup_test COMMAND audio_catchup_test)
+    add_executable(audio_sink_resume_test tests/test_audio_sink_resume.c)
+    target_include_directories(audio_sink_resume_test PRIVATE src)
+    if(NOT WIN32)
+        target_link_libraries(audio_sink_resume_test PRIVATE m)
+    endif()
+    add_test(NAME audio_sink_resume_test COMMAND audio_sink_resume_test)
+endif()
+
+# Focused GPUSTAT fixture: whole-program optimization discards unused renderer paths.
+if(BUILD_TESTING AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    add_executable(gpu_texture_disable_status_test tests/test_gpu_texture_disable_status.c)
+    target_include_directories(gpu_texture_disable_status_test PRIVATE include)
+    target_compile_definitions(gpu_texture_disable_status_test PRIVATE PSX_ENABLE_BLOCK_CYCLES=1 PSX_NO_DEBUG_TOOLS=1)
+    target_compile_options(gpu_texture_disable_status_test PRIVATE -O2 -fwhole-program)
+    if(NOT WIN32)
+        target_link_libraries(gpu_texture_disable_status_test PRIVATE m)
+    endif()
+    add_test(NAME gpu_texture_disable_status_test COMMAND gpu_texture_disable_status_test)
+    # GPUREAD after a VRAM-to-CPU transfer and the GP1(10h) info latch.
+    add_executable(gpu_gpuread_latch_test tests/test_gpu_gpuread_latch.c)
+    target_include_directories(gpu_gpuread_latch_test PRIVATE include)
+    target_compile_definitions(gpu_gpuread_latch_test PRIVATE PSX_ENABLE_BLOCK_CYCLES=1 PSX_NO_DEBUG_TOOLS=1)
+    target_compile_options(gpu_gpuread_latch_test PRIVATE -O2 -fwhole-program)
+    if(NOT WIN32)
+        target_link_libraries(gpu_gpuread_latch_test PRIVATE m)
+    endif()
+    add_test(NAME gpu_gpuread_latch_test COMMAND gpu_gpuread_latch_test)
+endif()
+
+# Focused memory-map fixture: whole-program optimization discards unused device paths.
+if(BUILD_TESTING AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    add_executable(memory_cd_register_mirror_test tests/test_memory_cd_register_mirror.c)
+    target_include_directories(memory_cd_register_mirror_test PRIVATE include)
+    target_compile_definitions(memory_cd_register_mirror_test PRIVATE PSX_ENABLE_BLOCK_CYCLES=1 PSX_NO_DEBUG_TOOLS=1)
+    target_compile_options(memory_cd_register_mirror_test PRIVATE -O2 -fwhole-program)
+    add_test(NAME memory_cd_register_mirror_test COMMAND memory_cd_register_mirror_test)
 endif()

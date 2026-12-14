@@ -5,17 +5,33 @@
 #include "overlay_backend.h"
 #include "crc32.h"
 #include "dirty_ram_interp.h"
+#include "interp_report.h"
 #include "interrupts.h"
+#include "mod_plugins.h"
 #include "debug_server.h"
 #include "psx_cycles.h"
+#include "overlay_unit_defer.h"
+#include "host_span_ring.h"
 
 /* Out-of-line copy of the header-inline CPU charge for the overlay callback
  * table: overlay DLLs publish their accumulated CPU charge here, into the
  * same function native code charges (no scaling at this boundary). */
-static void overlay_cpu_charge(uint32_t cycles) { psx_cpu_charge(cycles); }
+static void overlay_cpu_charge(uint32_t cycles) {
+    psx_cpu_charge(cycles);
+#if defined(PSX_OBSERVATION_TIME) && PSX_OBSERVATION_TIME
+    /* DLLs keep the eager device policy: their IRQ callbacks can return before
+     * the host block edge when no source is latched yet. A charge must raise
+     * any due device edge first, including the completion a guest is polling.
+     * The maintained observer retains replay/freeze/reentrancy exclusions. */
+    if (!psx_in_device_service &&
+        (psx_next_service_cycle == 0u || psx_cycle_count >= psx_next_service_cycle))
+        psx_devices_observe();
+#endif
+}
 #include "lockstep.h"
 #include "overlay_posix.h"
 #include "psx_memory.h"
+#include "psx_direct_memory.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -456,6 +472,36 @@ static int cand_selected_for_diff(const Candidate *c) {
  * guest clocks. */
 static int s_load_freeze = 0;
 
+/* Bit0 seals dispatch/load policy; increments of2 own an in-flight prepare.
+ * The CAS prevents a concurrent prepare from passing a check then mapping a
+ * DLL after startup sealing succeeds. No mapped module is unloaded here. */
+#ifdef _WIN32
+static volatile LONG s_session_gate;
+static int session_gate_read(void) { return (int)InterlockedCompareExchange(&s_session_gate, 0, 0); }
+static int session_gate_cas(int old, int next) { return InterlockedCompareExchange(&s_session_gate, next, old) == old; }
+#else
+static int s_session_gate;
+static int session_gate_read(void) { return __atomic_load_n(&s_session_gate, __ATOMIC_SEQ_CST); }
+static int session_gate_cas(int old, int next) { return __atomic_compare_exchange_n(&s_session_gate, &old, next, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); }
+#endif
+static int s_session_dispatch_seen;
+static unsigned s_session_dispatch_depth;
+int overlay_loader_session_interpreted_sealed(void) { return session_gate_read() & 1; }
+int overlay_loader_session_can_seal_interpreted(void) {
+    return !s_session_dispatch_seen && !s_session_dispatch_depth && session_gate_read() == 0;
+}
+int overlay_loader_session_set_interpreted(int sealed) {
+    if (sealed) {
+        if (overlay_loader_session_interpreted_sealed()) return 1;
+        return overlay_loader_session_can_seal_interpreted() && session_gate_cas(0, 1);
+    }
+    if (s_session_dispatch_depth) return 0;
+    if (session_gate_read() == 0) return 1;
+    if (!session_gate_cas(1, 0)) return 0;
+    s_session_dispatch_seen = 0;
+    return 1;
+}
+
 void overlay_loader_set_load_freeze(int freeze)
 {
     s_load_freeze = freeze ? 1 : 0;
@@ -464,7 +510,7 @@ int overlay_loader_load_frozen(void) { return s_load_freeze; }
 
 static int overlay_loads_allowed(void)
 {
-    if (s_load_freeze)
+    if (s_load_freeze || overlay_loader_session_interpreted_sealed())
         return 0;
     {
         extern int psx_netplay_is_resimulating(void);
@@ -482,6 +528,11 @@ static uint64_t s_load_last_us   = 0;
 static int      s_valid_count    = 0;   /* candidates currently VALID         */
 static uint64_t s_disp_native    = 0;
 static uint64_t s_disp_interp    = 0;
+static uint64_t s_disp_miss[2][PSX_INTERP_MISS_REASONS];
+static void record_interp_miss(uint32_t phys,int reason) {
+    s_disp_miss[phys < DIRTY_RAM_KERNEL_WINDOW_END ? 1 : 0][reason]++;
+}
+
 /* Small diagnostic-only native-owner sampler. A logical softlock can continue
  * presenting at 60 Hz while executing a tiny bad native loop, so FPS alone is
  * not correctness evidence. This is enabled only with the existing runtime
@@ -630,6 +681,14 @@ typedef struct {
 } StaticMatchCache;
 
 static StaticMatchCache s_static_match_cache[STATIC_MATCH_CACHE_CAP];
+/* Union of every [lo_min, hi_max) ever stored in the cache (it only
+ * widens, so it stays a superset after evictions). A PC outside it cannot be
+ * spanned by any entry: psx_overlay_resident_crc_at() answers without the
+ * 16,384-entry scan. CMR2 runs its self-modified boot-EXE renderer through the
+ * dirty interpreter and paid that scan on every external entry (39 of 60 host
+ * stack samples in a race, 0.55x). Same answer, O(1). */
+static uint32_t s_static_span_lo = 0xFFFFFFFFu, s_static_span_hi = 0u;
+static uint64_t s_resident_crc_scans = 0;   /* full-cache scans (tests) */
 static uint8_t s_static_match_victim[STATIC_MATCH_CACHE_SETS];
 
 /* Main-RAM offset of a variant code range, through the one geometry contract
@@ -736,6 +795,8 @@ int psx_overlay_static_code_matches(const uint32_t *lo_len_pairs,
         entry->matches = matches;
         entry->lo_min = lo_min;
         entry->hi_max = hi_max;
+        if (lo_min < s_static_span_lo) s_static_span_lo = lo_min;
+        if (hi_max > s_static_span_hi) s_static_span_hi = hi_max;
     }
     return matches;
 }
@@ -766,6 +827,11 @@ uint32_t psx_overlay_resident_crc_at(uint32_t phys, int *valid) {
         if (valid) *valid = 0;
         return s_last_crc;
     }
+    if (phys < s_static_span_lo || phys >= s_static_span_hi) {  /* no cached variant can span it */
+        if (valid) *valid = 0;
+        return s_last_crc;
+    }
+    s_resident_crc_scans++;
     for (uint32_t i = 0; i < STATIC_MATCH_CACHE_CAP; i++) {
         const StaticMatchCache *e = &s_static_match_cache[i];
         if (!e->ranges || phys < e->lo_min || phys >= e->hi_max)
@@ -787,6 +853,8 @@ uint32_t psx_overlay_resident_crc_at(uint32_t phys, int *valid) {
     if (valid) *valid = 0;
     return stale ? stale : s_last_crc;
 }
+
+uint64_t overlay_loader_resident_crc_scans(void) { return s_resident_crc_scans; }
 
 void overlay_loader_static_match_stats(uint64_t *rehashes,
                                        uint64_t *crc_misses,
@@ -2283,12 +2351,17 @@ extern uint32_t i_mask;
  * nested unit suspended the interrupted thread with an INCONSISTENT snapshot
  * (resume PC at the caller's post-call point, sp still mid-callee) -> a leaked
  * stack frame that compounded across cooperative cycles into a smeared jumptable
- * index (the Ape "Checking MEMORY CARD" softlock/fatal). While this depth is >0
- * both backends defer the IRQ check; the callee runs to completion, then the
- * enclosing top-level dirty pump / outermost dispatch return delivers the IRQ at
- * a consistent (pc, sp) boundary. The TOP-LEVEL flow (depth 0) still pumps IRQs,
- * so the consumer's poll loop and long overlay game-loops keep their
- * responsiveness. Incremented only when the A/B toggle is on (below). */
+ * index (the Ape "Checking MEMORY CARD" softlock/fatal). The depth is what
+ * psx_check_interrupts keys its deferred cooperative-switch path on (a switch
+ * is honored only at depth 0, the outermost dispatch boundary, where the
+ * outgoing thread's state is fully materialized).
+ *
+ * The overlay CI wrappers used to ALSO skip every interrupt check while depth
+ * > 0. That starves a callee that polls for an IRQ-set flag (libcard
+ * MemCardSync: LoD "Checking MEMORY CARD" hang), so IRQs are now delivered
+ * inside units; the blanket skip survives only behind
+ * PSX_OVERLAY_UNIT_IRQ_DEFER=1 for A/B bisection (overlay_unit_defer.h).
+ * Incremented only when the A/B toggle is on (below). */
 int g_call_unit_depth = 0;
 
 /* A/B toggle for the nested-unit IRQ deferral (PSX_OVERLAY_UNIT_DEFER, default
@@ -2300,6 +2373,18 @@ int overlay_unit_defer_enabled(void) {
     if (cached < 0) {
         const char *e = getenv("PSX_OVERLAY_UNIT_DEFER");
         cached = (e && (e[0] == '0' || e[0] == 'n' || e[0] == 'N')) ? 0 : 1;
+    }
+    return cached;
+}
+
+/* Legacy blanket IRQ deferral inside call units (overlay_unit_defer.h): default
+ * OFF; PSX_OVERLAY_UNIT_IRQ_DEFER=1 restores it for A/B bisection. */
+static int overlay_unit_irq_defer_enabled(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *e = getenv("PSX_OVERLAY_UNIT_IRQ_DEFER");
+        cached = (e && e[0]) ? (e[0] == '1' || e[0] == 'y' || e[0] == 'Y')
+                             : OVERLAY_UNIT_IRQ_DEFER_DEFAULT;
     }
     return cached;
 }
@@ -2382,21 +2467,36 @@ static int overlay_irq_suppressed_now(void) {
     return 0;
 }
 
+/* A legacy DLL wrapper can return before the native host edge. Account that
+ * actual out-of-line edge here; the delivered path is counted by the host
+ * edge itself. Previously these early-return DLL edges were absent in M0. */
+static void overlay_note_skipped_edge(void) {
+#if defined(PSX_OBSERVATION_TIME) && PSX_OBSERVATION_TIME
+    if (!g_psx_guest_time_frozen && !g_ls_replay_active) {
+        psx_observation_block_edges++;
+        psx_observation_slow_edges++;
+    }
+#endif
+}
+
 static void overlay_ci_wrapper(CPUState *cpu) {
-    /* Defer while inside a nested call unit — a callee must not interrupt
-     * mid-call (static-call atomicity). See g_call_unit_depth. */
-    if (g_call_unit_depth > 0) { s_ci_skip_unit++; return; }
-    if (overlay_irq_suppressed_now()) { s_ci_skip_supp++; return; }
+    /* Legacy blanket deferral inside a nested call unit (A/B knob only; default
+     * is to deliver — see g_call_unit_depth / overlay_unit_defer.h). */
+    if (overlay_unit_irq_must_defer(g_call_unit_depth, overlay_unit_irq_defer_enabled())) {
+        s_ci_skip_unit++; overlay_note_skipped_edge();
+        return;
+    }
+    if (overlay_irq_suppressed_now()) { s_ci_skip_supp++; overlay_note_skipped_edge(); return; }
     /* psx_advance_cycles() has already raised every device edge due at this
      * block. Avoid entering the full scheduler/diagnostic path when COP0 could
      * not take the IRQ anyway. FMV polling loops can execute this edge millions
      * of times while an INTC bit is pending but IEc is deliberately clear. */
-    if ((i_stat & i_mask) == 0) { s_ci_skip_none++; return; }
+    if ((i_stat & i_mask) == 0) { s_ci_skip_none++; overlay_note_skipped_edge(); return; }
     if ((cpu->cop0[12] & ((1u << 10) | 1u)) != ((1u << 10) | 1u)) {
-        s_ci_skip_sr++;
+        s_ci_skip_sr++; overlay_note_skipped_edge();
         return;
     }
-    if (!psx_interrupt_delivery_needed(cpu)) { s_ci_skip_deliv++; return; }
+    if (!psx_interrupt_delivery_needed(cpu)) { s_ci_skip_deliv++; overlay_note_skipped_edge(); return; }
     s_ci_enter++;
     if (s_irq_defer_cdrom && (i_stat & (1u << IRQ_CDROM))) {
         uint32_t saved_cd = i_stat & (1u << IRQ_CDROM);
@@ -2426,17 +2526,20 @@ static int overlay_idle_note_is_internal_or_return(const CPUState *cpu,
 }
 
 static void overlay_ci_at_wrapper(CPUState *cpu, uint32_t resume_pc) {
-    /* Defer while inside a nested call unit (see g_call_unit_depth): suspending
-     * here would save resume_pc at the callee's block leader while the enclosing
-     * dirty caller expects an atomic unit — the resume-desync bug. */
-    if (g_call_unit_depth > 0) { s_ci_skip_unit++; return; }
-    if (overlay_irq_suppressed_now()) { s_ci_skip_supp++; return; }
-    if ((i_stat & i_mask) == 0) { s_ci_skip_none++; return; }
-    if ((cpu->cop0[12] & ((1u << 10) | 1u)) != ((1u << 10) | 1u)) {
-        s_ci_skip_sr++;
+    /* Legacy blanket deferral inside a nested call unit (A/B knob only; default
+     * is to deliver — see g_call_unit_depth / overlay_unit_defer.h). A thread
+     * switch landing here is deferred by psx_check_interrupts, not by skipping. */
+    if (overlay_unit_irq_must_defer(g_call_unit_depth, overlay_unit_irq_defer_enabled())) {
+        s_ci_skip_unit++; overlay_note_skipped_edge();
         return;
     }
-    if (!psx_interrupt_delivery_needed(cpu)) { s_ci_skip_deliv++; return; }
+    if (overlay_irq_suppressed_now()) { s_ci_skip_supp++; overlay_note_skipped_edge(); return; }
+    if ((i_stat & i_mask) == 0) { s_ci_skip_none++; overlay_note_skipped_edge(); return; }
+    if ((cpu->cop0[12] & ((1u << 10) | 1u)) != ((1u << 10) | 1u)) {
+        s_ci_skip_sr++; overlay_note_skipped_edge();
+        return;
+    }
+    if (!psx_interrupt_delivery_needed(cpu)) { s_ci_skip_deliv++; overlay_note_skipped_edge(); return; }
     s_ci_enter++;
     extern int g_idle_note_suppress;
     int suppress_idle_note = overlay_idle_note_is_internal_or_return(cpu, resume_pc);
@@ -2451,6 +2554,59 @@ static void overlay_ci_at_wrapper(CPUState *cpu, uint32_t resume_pc) {
     }
     psx_check_interrupts_at(cpu, resume_pc);
     if (suppress_idle_note) g_idle_note_suppress--;
+}
+
+/* A true observation publishes the DLL's raw work exactly once, then uses
+ * the qualified native handler. Unlike the mandatory store/MMIO/exit charge
+ * callback above, this lets the handler arm the resume PC before catch-up. */
+#if defined(PSX_OBSERVATION_TIME) && PSX_OBSERVATION_TIME
+static void overlay_observation_edge(CPUState *cpu, uint32_t pc, int wait,
+                                     uint32_t charge) {
+    psx_cpu_charge(charge);
+    psx_observation_edge(cpu, pc, wait);
+}
+static void overlay_observation_fallback(CPUState *cpu, uint32_t pc, uint32_t charge) {
+    /* An unproved host-local batch must be published even when this DLL has
+     * no raw charge. Preserve the mandatory eager-due charge policy before
+     * the legacy IRQ wrapper's no-latched-source return. */
+    psx_cyc_batch_flush();
+    overlay_cpu_charge(charge);
+    overlay_ci_at_wrapper(cpu, pc);
+}
+#endif
+
+static const PSXObservationView *overlay_observation_view(void) {
+#if defined(PSX_OBSERVATION_TIME) && PSX_OBSERVATION_TIME
+    static const uint32_t waits[] = { PSX_OBSERVATION_WAIT_SITE_VALUES };
+    static PSXObservationView view = {
+        .bytes = sizeof(PSXObservationView), .model = 1u,
+        .clock = &psx_cycle_count, .deadline = &psx_next_service_cycle,
+        .sample = &psx_next_cycle_sample,
+        .scale_recip = &g_psx_gcs_recip_q16, .scale_frac = &g_psx_gcs_frac,
+        .batch = &g_psx_cyc_batch, .local_acc = &g_psx_cyc_local_acc,
+        .device_service = &psx_in_device_service,
+        .conservative = &g_event_step_conservative,
+        .frozen = &g_psx_guest_time_frozen, .replay = &g_ls_replay_active,
+        .defer_switch = &psx_defer_switch_pending,
+        .save_pending = &g_psx_savestate_pending,
+        .suppress_record = &g_ls_suppress_record,
+        .wait_active = &psx_observation_wait_active,
+        .irq_status = &i_stat, .irq_mask = &i_mask,
+        .shadow = &s_in_shadow, .suppress_irq = &s_suppress_irq,
+        .cd_only = &s_irq_suppress_cdrom_only, .defer_cd = &s_irq_defer_cdrom,
+        .irq_budget = &s_irq_budget_cycles, .irq_ratelimit = &s_irq_ratelimit,
+        .flush_owner = &g_overlay_flush_pending_cycles,
+        .wait_sites = waits, .wait_site_count = PSX_OBSERVATION_WAIT_SITE_COUNT,
+        .block_edges = &psx_observation_block_edges,
+        .edge = overlay_observation_edge, .fallback = overlay_observation_fallback
+    };
+    /* This environment option is resolved once per process, not mutable
+     * execution state. All live suppression controls above stay by reference. */
+    view.legacy_unit_defer = overlay_unit_irq_defer_enabled();
+    return &view;
+#else
+    return NULL;
+#endif
 }
 
 static int overlay_irq_budget_blocks_now(void) {
@@ -2500,6 +2656,19 @@ static void init_callbacks(void) {
     /* Address of the header inline → out-of-line copy in this TU (host side). */
     s_callbacks.cpu_charge         = overlay_cpu_charge;
     s_callbacks.gte_execute          = gte_execute;
+    s_callbacks.direct_memory=psx_direct_memory_host_view();
+    s_callbacks.observation_time=overlay_observation_view();
+    s_callbacks.bus_read_word=psx_read_word;
+    s_callbacks.bus_read_half=psx_read_half;
+    s_callbacks.bus_read_byte=psx_read_byte;
+    s_callbacks.bus_write_word=psx_write_word;
+    s_callbacks.bus_write_half=psx_write_half;
+    s_callbacks.bus_write_byte=psx_write_byte;
+#if defined(PSX_DISABLE_HEADROOM_COUNTERS) && PSX_DISABLE_HEADROOM_COUNTERS
+    s_callbacks.bus_callback_widths=NULL;
+#else
+    s_callbacks.bus_callback_widths=psx_hr_bus_callbacks;
+#endif
     s_callbacks.psx_syscall          = psx_syscall;
     s_callbacks.psx_native_bad_entry = psx_native_bad_entry;
     s_callbacks.psx_unknown_dispatch = psx_unknown_dispatch;
@@ -2609,6 +2778,12 @@ static void init_callbacks(void) {
             s_callbacks.mod_function_entry = psx_mod_function_entry;
             extern void psx_mod_instruction(CPUState*, uint32_t, uint32_t);
             s_callbacks.mod_instruction = psx_mod_instruction;
+            extern uint32_t psx_mod_memory_address(const CPUState*, uint32_t, uint32_t, uint32_t);
+            s_callbacks.mod_memory_address = psx_mod_memory_address;
+            extern uint32_t psx_mod_immediate_select(uint32_t group);
+            s_callbacks.mod_immediate_select = psx_mod_immediate_select;
+            extern int psx_mod_try_function_replacement(CPUState *, uint32_t);
+            s_callbacks.mod_try_function_replacement = psx_mod_try_function_replacement;
         }
         /* ABI v14: GTE precision-store tracker — the emitter emits a direct
          * gte_precision_store_word() call for every swc2 (GTE store-word),
@@ -2712,9 +2887,10 @@ static int load_overlay_dll(const char *dll_path, ManFn *man, int man_n, int dll
      * (wrong ABI, or a different-flavor cache e.g. widescreen vs base) is
      * rejected so autocompile can replace it for THIS build. */
     if (abi != PSX_OVERLAY_ABI_TAG) {
-        loader_log("ABI/flavor mismatch in %s: dll=0x%X runtime=0x%X — rejecting "
-                   "without pathname deletion", dll_path, abi,
-                   PSX_OVERLAY_ABI_TAG);
+        /* Keep both tags visible when a long cache path truncates the log. */
+        loader_log("ABI/flavor mismatch: dll=0x%X runtime=0x%X — rejecting "
+                   "without pathname deletion: %s", abi, PSX_OVERLAY_ABI_TAG,
+                   dll_path);
         FreeLibrary(h);
         return 0;
     }
@@ -2859,9 +3035,10 @@ static int load_overlay_dll(const char *dll_path, ManFn *man, int man_n, int dll
     AbiFn abi_fn = (AbiFn)psx_overlay_posix_library_symbol(h, "overlay_abi");
     int abi = abi_fn ? abi_fn() : 0;
     if (abi != PSX_OVERLAY_ABI_TAG) {
-        loader_log("ABI/flavor mismatch in %s: dll=0x%X runtime=0x%X — rejecting "
-                   "without pathname deletion", dll_path, abi,
-                   PSX_OVERLAY_ABI_TAG);
+        /* Keep both tags visible when a long cache path truncates the log. */
+        loader_log("ABI/flavor mismatch: dll=0x%X runtime=0x%X — rejecting "
+                   "without pathname deletion: %s", abi, PSX_OVERLAY_ABI_TAG,
+                   dll_path);
         psx_overlay_posix_library_close(h);
         return 0;
     }
@@ -2992,6 +3169,8 @@ const OverlayCallbacks *overlay_loader_callbacks(void) {
 
 void overlay_loader_init(const char *cache_dir, const char *game_id,
                          uint32_t config_hash) {
+    if (overlay_loader_session_interpreted_sealed() || s_session_dispatch_depth) return;
+    s_session_dispatch_seen = 0;
     {
         const char *perf = getenv("PSX_RUNTIME_PERF_DIAG");
         s_native_hot_enabled = perf && perf[0] && perf[0] != '0';
@@ -3178,12 +3357,16 @@ void overlay_loader_resync_validation_after_restore(void)
  * and clear the checked-regions memo so the next dispatch into a window
  * region reconsiders the cache. Already-loaded DLLs stay loaded;
  * dll_already_loaded() makes the re-walk idempotent. */
+unsigned overlay_loader_codegen_hash(void) { return (unsigned)PSX_OVERLAY_CODEGEN_HASH; }
+
 void overlay_loader_rescan(void) {
     if (!s_active || !overlay_loads_allowed()) return;
+    const uint64_t span_t0 = host_span_begin();
     scan_cache_dir();
     load_bios_resident_shards();
     s_nchecked = 0;
     lazy_miss_invalidate_loader();
+    host_span_end(HSPAN_LOADER_RESCAN, span_t0, (uint32_t)s_cache_idx_count);
 }
 
 /* Loaded-DLL set — the cache is ADDITIVE: a memory slot reused by several
@@ -3251,8 +3434,8 @@ static void overlay_library_close(OverlayLibraryHandle handle) {
 
 /* Consumes prepared on every path. A successful registration intentionally
  * retains that reference for process lifetime, matching the ordinary loader. */
-static int load_one_dll(const char *dll_path,
-                        OverlayLibraryHandle prepared) {
+static int load_one_dll_impl(const char *dll_path,
+                             OverlayLibraryHandle prepared) {
     /* Fail CLOSED at the tracking cap, BEFORE registering anything: past this
      * point dll_already_loaded() would lose track of the DLL and a later
      * rescan could double-register its candidates (stale-chain execution).
@@ -3353,6 +3536,15 @@ static int load_one_dll(const char *dll_path,
     return registered;
 }
 
+/* Every register-a-shard load, whichever path asked (rescan, lazy miss,
+ * published image), is one wall-time span in the always-on host_span_ring. */
+static int load_one_dll(const char *dll_path, OverlayLibraryHandle prepared) {
+    const uint64_t span_t0 = host_span_begin();
+    int registered = load_one_dll_impl(dll_path, prepared);
+    host_span_end(HSPAN_DLL_REGISTER, span_t0, (uint32_t)registered);
+    return registered;
+}
+
 static int load_one_dll_prepared(const char *dll_path,
                                  OverlayLibraryHandle prepared) {
     /* load_one_dll performs lazy_miss_invalidate_loader(); keep this wrapper
@@ -3400,7 +3592,7 @@ static int published_path_valid(const char *dll_path, char *canon,
     return 1;
 }
 
-OverlayPreparedImage *overlay_loader_prepare_published(const char *dll_path) {
+static OverlayPreparedImage *overlay_prepare_published_impl(const char *dll_path) {
     char canon[768];
     if (!published_path_valid(dll_path, canon, sizeof(canon))) return NULL;
     OverlayPreparedImage *image =
@@ -3441,7 +3633,26 @@ OverlayPreparedImage *overlay_loader_prepare_published(const char *dll_path) {
     return image;
 }
 
+OverlayPreparedImage *overlay_loader_prepare_published(const char *dll_path) {
+    int gate;
+    do {
+        gate = session_gate_read();
+        if (gate & 1) return NULL;
+    } while (!session_gate_cas(gate, gate + 2));
+    OverlayPreparedImage *image = overlay_prepare_published_impl(dll_path);
+    do { gate = session_gate_read(); } while (!session_gate_cas(gate, gate - 2));
+    return image;
+}
+
+static int overlay_loader_commit_published_impl(OverlayPreparedImage *image);
 int overlay_loader_commit_published(OverlayPreparedImage *image) {
+    const uint64_t span_t0 = host_span_begin();
+    int loaded = overlay_loader_commit_published_impl(image);
+    host_span_end(HSPAN_PUBLISH_COMMIT, span_t0, (uint32_t)loaded);
+    return loaded;
+}
+
+static int overlay_loader_commit_published_impl(OverlayPreparedImage *image) {
     if (!image) return 0;
     if (!overlay_loads_allowed()) {
         overlay_loader_discard_prepared(image);
@@ -3613,7 +3824,16 @@ static int lazy_load_selected(int li) {
 /* Load the cached shard of `seg` (§5.7) that serves phys. The region walkback
  * and the manifest indexes are physical: the bytes, and so the region, are the
  * same in every segment. lazy_is_loadable() admits only `seg`'s manifests. */
+static int try_load_region_impl(uint32_t seg, uint32_t phys);
 static int try_load_region(uint32_t seg, uint32_t phys) {
+    const uint64_t span_t0 = host_span_begin();
+    int loaded = try_load_region_impl(seg, phys);
+    host_span_end(HSPAN_LAZY_LOAD, span_t0, phys);
+    (void)loaded;
+    return loaded;
+}
+
+static int try_load_region_impl(uint32_t seg, uint32_t phys) {
     extern uint32_t dirty_ram_get_bitmap_word(uint32_t word_index);
 
     if (!overlay_loads_allowed())
@@ -3842,6 +4062,8 @@ static int overlay_find_by_range(uint32_t seg, uint32_t phys) {
 static int overlay_loader_dispatch_seg(CPUState *cpu, uint32_t addr);
 
 int overlay_loader_dispatch(CPUState *cpu, uint32_t addr) {
+    s_session_dispatch_seen = 1;
+    if (overlay_loader_session_interpreted_sealed()) return 0;
     /* Overlay dispatch is a no-op when the overlay loader is inactive
      * (overlay_cache=false): there are no candidates to match, so this must
      * return 0 (dispatch to interp). This guard is also a HARD SAFETY:
@@ -3855,7 +4077,9 @@ int overlay_loader_dispatch(CPUState *cpu, uint32_t addr) {
      * overlay-off + CPS game hit this and wedged at boot before any game code ran
      * (found via Ape Escape, the only overlay-off title). Fail closed here. */
     if (!s_active) return 0;
+    s_session_dispatch_depth++;
     int ran = overlay_loader_dispatch_seg(cpu, addr);
+    s_session_dispatch_depth--;
     /* KUSEG/KSEG1 dispatches, split by outcome (docs/SEGMENT_AWARE_CODE.md
      * §5.7): run by a shard compiled for their segment, or left to the
      * interpreter (none is cached or valid yet). The interpreted ones are
@@ -3879,11 +4103,18 @@ static int overlay_loader_dispatch_seg(CPUState *cpu, uint32_t addr) {
     const uint32_t phys = addr & 0x1FFFFFFFu;
     const uint32_t seg = addr & 0xE0000000u;
     if (psx_code_segment_index(addr) < 0) {
-        s_disp_interp++;
+        record_interp_miss(phys,PSX_MISS_OUTSIDE_WINDOW); s_disp_interp++;
+        return 0;
+    }
+    /* Generated and interpreted backends both invoke configured function-entry
+     * hooks, but cached overlay shards predate that contract. Keep a hooked
+     * entry on the interpreter so native overlay execution cannot bypass it. */
+    if (psx_mod_function_entry_has_hook(addr)) {
+        record_interp_miss(phys,PSX_MISS_MOD_ENTRY_HOOK); s_disp_interp++;
         return 0;
     }
     if (overlay_cache_window_contains(phys) && lazy_miss_cached(addr)) {
-        s_disp_interp++;
+        record_interp_miss(phys,PSX_MISS_CACHED); s_disp_interp++;
         return 0;
     }
     int lazy_loaded = 0;
@@ -3957,7 +4188,7 @@ retry_candidates:
             if (_probe) s_cps_probe_matched = matched;
             if (matched) {
                 if (c->state != ENTRY_VALID) { c->state = ENTRY_VALID; s_valid_count++; }
-                if (c->device_touch)   { if (_probe) s_cps_probe_outcome = 3; s_disp_interp++; return 0; }
+                if (c->device_touch)   { if (_probe) s_cps_probe_outcome = 3; record_interp_miss(phys,PSX_MISS_DEVICE_TOUCH); s_disp_interp++; return 0; }
                 /* Diff instrument — same contract as the entry chain's want_diff
                  * gate below. A continuation re-entry must NOT run native blind
                  * while its candidate is still inside the verify budget: CPS
@@ -3979,14 +4210,14 @@ retry_candidates:
                     if (want_diff && (s_diff_addr || c->diff_passes < OVERLAY_DIFF_BUDGET)) {
                         if (_probe) s_cps_probe_outcome = 5;
                         s_diffgate_interp++;
-                        s_disp_interp++;
+                        record_interp_miss(phys,PSX_MISS_DIFF_GATE); s_disp_interp++;
                         return 0;
                     }
                     if (!s_native_exec || overlay_native_blocked(c->addr) || overlay_native_blocked(addr))
-                                           { if (_probe) s_cps_probe_outcome = 4; s_would_run_native++; s_disp_interp++; return 0; }
+                                           { if (_probe) s_cps_probe_outcome = 4; s_would_run_native++; record_interp_miss(phys,PSX_MISS_NATIVE_OFF); s_disp_interp++; return 0; }
 #ifndef PSX_NO_DEBUG_TOOLS
                     if (!native_rank_allows(c, addr))
-                                           { if (_probe) s_cps_probe_outcome = 7; s_would_run_native++; s_disp_interp++; return 0; }
+                                           { if (_probe) s_cps_probe_outcome = 7; s_would_run_native++; record_interp_miss(phys,PSX_MISS_RANK); s_disp_interp++; return 0; }
 #endif
                 }
                 if (_probe) s_cps_probe_outcome = 2;
@@ -4022,7 +4253,7 @@ retry_candidates:
                 s_native_inprogress = prev_inprogress;
                 if (g_native_bad_entry) {  /* foreign interior entry: fail closed to interp */
                     g_native_bad_entry = 0;
-                    s_disp_native--; s_disp_interp++;
+                    s_disp_native--; record_interp_miss(phys,PSX_MISS_BAD_ENTRY); s_disp_interp++;
                     return 0;            /* cpu->pc was restored to the requested PC */
                 }
                 return 1;
@@ -4077,7 +4308,7 @@ retry_candidates:
             /* Device-touching functions never run their shard: the shadow diff
              * can't safely double-execute MMIO/SIO/DMA to validate them, so they
              * always fall to the interpreter (the authoritative single path). */
-            if (c->device_touch) { s_disp_interp++; return 0; }
+            if (c->device_touch) { record_interp_miss(phys,PSX_MISS_DEVICE_TOUCH); s_disp_interp++; return 0; }
             /* Same-state differential: run native+interp from identical state,
              * compare, keep the interp result. Takes precedence over the A/B
              * toggle. Verify-budget: once a candidate has passed cleanly enough
@@ -4114,7 +4345,7 @@ retry_candidates:
                 extern int psx_get_in_exception(void);
                 if (psx_get_in_exception()) {
                     s_diffgate_interp++;
-                    s_disp_interp++;
+                    record_interp_miss(phys,PSX_MISS_DIFF_GATE); s_disp_interp++;
                     return 0;
                 }
                 run_shadow_diff(cpu, c, addr);
@@ -4126,10 +4357,10 @@ retry_candidates:
              * handles it. The per-function blocklist forces the same interp
              * routing for one function only (bisection localization). */
             if (!s_native_exec || overlay_native_blocked(c->addr))
-                { s_would_run_native++; s_disp_interp++; return 0; }
+                { s_would_run_native++; record_interp_miss(phys,PSX_MISS_NATIVE_OFF); s_disp_interp++; return 0; }
 #ifndef PSX_NO_DEBUG_TOOLS
             if (!native_rank_allows(c, addr))
-                { s_would_run_native++; s_disp_interp++; return 0; }
+                { s_would_run_native++; record_interp_miss(phys,PSX_MISS_RANK); s_disp_interp++; return 0; }
 #endif
 
             /* Record into the always-on ring BEFORE the call; mark in-progress
@@ -4174,7 +4405,7 @@ retry_candidates:
             s_native_inprogress = prev_inprogress;   /* restore (nested calls) */
             if (g_native_bad_entry) {  /* foreign interior entry: fail closed to interp */
                 g_native_bad_entry = 0;
-                s_disp_native--; s_disp_interp++;
+                s_disp_native--; record_interp_miss(phys,PSX_MISS_BAD_ENTRY); s_disp_interp++;
                 return 0;            /* cpu->pc was restored to the requested PC */
             }
             return 1;
@@ -4201,9 +4432,10 @@ retry_candidates:
     }
 
     if (overlay_cache_window_contains(phys)) lazy_miss_record(addr);
-    s_disp_interp++;
+    record_interp_miss(phys,(overlay_cache_window_contains(phys) ? (head >= 0 || loaded_range_ci >= 0 ? PSX_MISS_STALE_BYTES : PSX_MISS_NO_UNIT) : PSX_MISS_OUTSIDE_WINDOW)); s_disp_interp++;
     return 0;
 }
+
 
 /* ---- Self-modification of an actively-executing entry (§8.5) ------------ */
 /* Lazy re-hash on the NEXT dispatch is too late if a native function modifies
@@ -4237,6 +4469,12 @@ void overlay_loader_active_write_check(uint32_t phys, uint32_t size) {
 }
 
 /* ---- Status getters (signatures preserved for debug_server.c) ---------- */
+
+void overlay_loader_get_miss_reasons(uint64_t above_kernel[PSX_INTERP_MISS_REASONS],
+                                     uint64_t kernel[PSX_INTERP_MISS_REASONS]) {
+    if(above_kernel) memcpy(above_kernel,s_disp_miss[0],sizeof(s_disp_miss[0]));
+    if(kernel) memcpy(kernel,s_disp_miss[1],sizeof(s_disp_miss[1]));
+}
 
 void overlay_loader_get_counters(uint32_t *loads, uint32_t *invalidations,
                                  uint32_t *unregistered,
@@ -4483,6 +4721,7 @@ static void run_shadow_diff_legacy(CPUState *cpu, Candidate *c, uint32_t addr) {
 
     *cpu = cpu0;
     memcpy(ram,  s_ram0,  SHADOW_RAM_SIZE);
+    psx_kernel_bless_note_range(0u, SHADOW_RAM_SIZE);   /* raw RAM write */
     memcpy(spad, s_spad0, SHADOW_SPAD_SIZE);
     uint32_t stop_ra = cpu->gpr[31];   /* entry $ra = the function's return point */
     /* Arm the own-interior native route for the NATIVE pass only (see
@@ -4590,6 +4829,7 @@ static void run_shadow_diff_legacy(CPUState *cpu, Candidate *c, uint32_t addr) {
      * spurious in-progress unwind wedges the guest). */
     *cpu = cpuI;
     memcpy(ram,  s_ramI,  SHADOW_RAM_SIZE);
+    psx_kernel_bless_note_range(0u, SHADOW_RAM_SIZE);   /* raw RAM write */
     memcpy(spad, s_spadI, SHADOW_SPAD_SIZE);
     g_psx_call_bail = 0;
     s_native_exec  = sv;

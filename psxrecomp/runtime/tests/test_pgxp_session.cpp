@@ -114,6 +114,8 @@ extern "C" void psx_write_half(uint32_t a, uint16_t v) {
     ram[o] = (uint8_t)v;
     ram[o + 1] = (uint8_t)(v >> 8);
 }
+/* Side-effect-free peek (memory.c); host-output observation reads. */
+extern "C" int psx_peek_word(uint32_t, uint32_t* out) { *out = 0; return 0; }
 extern "C" uint32_t psx_read_word(uint32_t a) {
     const uint32_t o = a & 0x1fffffu;
     return (uint32_t)ram[o] | ((uint32_t)ram[o + 1] << 8) |
@@ -126,6 +128,18 @@ extern "C" void psx_write_word(uint32_t a, uint32_t v) {
 extern "C" void psx_host_write_byte(uint32_t a, uint8_t v) { psx_write_byte(a, v); }
 extern "C" void psx_host_write_half(uint32_t a, uint16_t v) { psx_write_half(a, v); }
 extern "C" void psx_host_write_word(uint32_t a, uint32_t v) { psx_write_word(a, v); }
+/* This fixture installs presentation policy; it never dispatches guest code,
+ * credits guest cycles, or installs an audio callback. Fail on accidental use. */
+extern "C" uint32_t psx_peek_word_untraced(uint32_t a) { return psx_read_word(a); }
+extern "C" {
+uint64_t psx_cycle_count=0, psx_next_service_cycle=0;
+int psx_in_device_service=0, g_event_step_conservative=0, g_ls_replay_active=0;
+uint32_t g_psx_cyc_batch=0, g_psx_cyc_batch_limit=0;
+void psx_devices_service_to_now(void) { std::abort(); }
+void psx_advance_cycles_slow(uint32_t) { std::abort(); }
+}
+extern "C" void psx_dispatch_call(CPUState*, uint32_t, uint32_t) { std::abort(); }
+extern "C" void spu_set_pcm_overlay(PSXModPCMCallback callback) { if (callback) std::abort(); }
 extern "C" uint32_t psx_mod_memory_alloc(uint32_t, uint32_t) { return 0; }
 extern "C" uint32_t psx_mod_gpu_dma_memory_alloc(uint32_t, uint32_t) { return 0; }
 extern "C" int psx_ws_x_margin(void) { return 0; }
@@ -133,14 +147,20 @@ extern "C" void gpu_get_display_info(GpuDisplayInfo* out) { *out = GpuDisplayInf
 extern "C" void dirty_ram_mark_executable_range(uint32_t, uint32_t) {}
 extern "C" int fntrace_is_game_started(void) { return 1; }
 extern "C" void gpu_ws_tag_hud_primitive(uint32_t, int) {}
+extern "C" void gpu_ws_tag_hud_prim_projected(uint32_t, int) {}
+extern "C" void gpu_ws_set_gte_sxy_tracking(int) {}
+extern "C" int gpu_ws_gte_sxy_recent(int32_t, int32_t) { return 0; }
 extern "C" void gpu_ws_tag_world_primitive(uint32_t, int) {}
 extern "C" void gpu_ws_set_adaptive_backdrop_preload(int) {}
 extern "C" void psx_projection_reset_session(void) {}
 extern "C" void gpu_ws_set_native_scene_predicate(int (*)(void)) {}
 extern "C" int gpu_ws_configured_x_reveal(void) { return 0; }
+extern "C" void gpu_ws_set_manual_view_anchor(int, int) {}
 extern "C" void gpu_ws_tag_hud_prim(uint32_t, int) {}
 extern "C" void gpu_ws_tag_screen_mask_quad(uint32_t) {}
+extern "C" void gpu_ws_tag_reveal_edge_quad(uint32_t, int) {}
 extern "C" void gpu_ws_tag_radial_screen_mask_quad(uint32_t, float) {}
+extern "C" void gpu_ws_tag_feedback_rect(uint32_t) {}
 /* mod_runtime.cpp's lobby netplay commit reads the negotiated match caps.
  * This test drives netplay through mod_runtime_clear_for_netplay, so no
  * lobby match is ever negotiated. */
@@ -227,6 +247,19 @@ static void netplay_clear(void) {
 }
 
 int main(void) {
+    {
+        PSXPgxpSessionInputs in{};
+        in.video_geometry = in.video_texture = 1;
+        in.env_geometry = in.env_texture = in.env_cpu_mode = in.env_culling = -1;
+        in.mod_enabled = in.mod_corrections_set = 1;
+        in.mod_texture = 1;
+        auto arm = psx_pgxp_session_resolve(&in);
+        CHECK(!arm.geometry && arm.texture);
+        in.mod_geometry = 1; in.mod_texture = 0;
+        arm = psx_pgxp_session_resolve(&in);
+        CHECK(arm.geometry && !arm.texture);
+    }
+
     for (const char* v : {"PSX_GEOMETRY_CORRECTION", "PSX_PERSPECTIVE_TEXTURING",
                           "PSX_PGXP_CPU_MODE", "PSX_PGXP_CULLING"})
         test_unsetenv(v);
