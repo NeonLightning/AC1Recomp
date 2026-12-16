@@ -37,11 +37,11 @@ static uint16_t sio_stat;
 static uint16_t sio_mode;
 static uint16_t sio_ctrl;
 static uint16_t sio_baud;
-/* SIO1 (serial port, 0x1F801050..5F). No device is attached; MODE, CTRL and
- * BAUD are plain latches so a driver reads back what it programmed. */
+/* SIO1 (serial port, 0x1F801050..5F). Optional process-local cable. */
 static uint16_t sio1_mode;
 static uint16_t sio1_ctrl;
 static uint16_t sio1_baud;
+#include "sio1_link.inc"
 static uint32_t sio_debug_poll_counter;
 
 static void sio_debug_poll_maybe(void) {
@@ -953,6 +953,7 @@ void sio_init(void) {
     sio1_mode = 0;
     sio1_ctrl = 0;
     sio1_baud = 0;
+    link_init();
     pad_state = PAD_IDLE;
     pad_response_len = 0;
     pad_response_idx = 0;
@@ -2450,6 +2451,10 @@ static void sio_process_byte(uint8_t tx_byte) {
 }
 
 uint32_t sio_read(uint32_t addr) {
+    return sio_read_width(addr, 2);
+}
+
+uint32_t sio_read_width(uint32_t addr, unsigned width) {
     sio_debug_poll_maybe();
 
     /* Advance delayed IRQ on every SIO register access.
@@ -2499,6 +2504,8 @@ uint32_t sio_read(uint32_t addr) {
     case 0x1F80104E: /* SIO_BAUD */
         return sio_baud;
 
+    case 0x1F801050: return link_read(width);
+    case 0x1F801054: return link_status();
     case 0x1F801058: /* SIO1_MODE */
         return sio1_mode;
 
@@ -2858,12 +2865,19 @@ void sio_write(uint32_t addr, uint32_t value) {
         sr_record(SR_EVT_BAUD_WRITE, (uint8_t)(value & 0xFF), (uint8_t)((value >> 8) & 0xFF));
         break;
 
+    case 0x1F801050:
+        link_write((uint8_t)value);
+        break;
     case 0x1F801058: /* SIO1_MODE */
         sio1_mode = (uint16_t)value;
         break;
 
     case 0x1F80105A: /* SIO1_CTRL: ACK (bit 4) and RESET (bit 6) are strobes */
+    {
+        uint16_t old = sio1_ctrl;
         sio1_ctrl = (uint16_t)value & (uint16_t)~(SIO_CTRL_ACK | SIO_CTRL_RESET);
+        link_control(old, (uint16_t)value);
+    }
         break;
 
     case 0x1F80105E: /* SIO1_BAUD */

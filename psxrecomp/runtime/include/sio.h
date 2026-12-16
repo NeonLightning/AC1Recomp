@@ -71,7 +71,10 @@ enum {
 
 void sio_init(void);
 
-/* MMIO read/write (0x1F801040-0x1F80104E) */
+/* SIO0 controller ports and SIO1 serial link. */
+extern int sio1_link_active;
+void sio1_link_poll(void);
+uint32_t sio_read_width(uint32_t addr, unsigned width);
 uint32_t sio_read(uint32_t addr);
 void sio_write(uint32_t addr, uint32_t value);
 

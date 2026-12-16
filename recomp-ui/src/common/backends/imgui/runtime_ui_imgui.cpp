@@ -60,6 +60,18 @@ void value_text(RecompRuntimeUi *ui, const RecompRuntimeUiItem *item,
     }
 }
 
+// The host moves a model selection rather than ImGui's navigation cursor.
+// Follow that selection only on non-pointer overlays, leaving wheel/touch
+// scrolling alone for hosts that have an active pointer.
+void follow_selection(bool selected) {
+    if (!selected || ImGui::IsMousePosValid()) return;
+    const auto *draw = ImGui::GetWindowDrawList();
+    if (ImGui::GetItemRectMin().y < draw->GetClipRectMin().y)
+        ImGui::SetScrollHereY(0.0f);
+    else if (ImGui::GetItemRectMax().y > draw->GetClipRectMax().y)
+        ImGui::SetScrollHereY(1.0f);
+}
+
 void draw_sections(RecompRuntimeUi *ui, const LauncherTheme &theme,
                    bool enter_on_click) {
     for (size_t index = 0; index < ui->section_count; ++index) {
@@ -67,6 +79,7 @@ void draw_sections(RecompRuntimeUi *ui, const LauncherTheme &theme,
         const bool selected = index == ui->section_index;
         const bool clicked = ImGui::Selectable(ui->sections[index], selected, 0,
                                                ImVec2(0.0f, theme.row_height));
+        follow_selection(selected);
         if ((clicked || ImGui::IsItemHovered()) &&
             (index != ui->section_index || (clicked && enter_on_click))) {
             const int was_in_section = ui->in_section;
@@ -102,6 +115,7 @@ void draw_items(RecompRuntimeUi *ui, const LauncherTheme &theme,
                     return;
                 }
             }
+            follow_selection(selected);
             if (ImGui::IsItemHovered()) {
                 ui->row_index = index;
                 ui->in_section = 1;
@@ -118,7 +132,12 @@ void draw_items(RecompRuntimeUi *ui, const LauncherTheme &theme,
         ImGui::PushID(static_cast<int>(index));
         if (!enabled) ImGui::BeginDisabled();
         const ImVec2 start = ImGui::GetCursorScreenPos();
-        const float row_h = item->description && item->description[0]
+        const float wrap_width = std::max(1.0f, ImGui::GetContentRegionAvail().x - 2 * theme.spacing_md);
+        const bool wrap = !touch_friendly && !ImGui::IsMousePosValid() && item->description && item->description[0];
+        const float row_h = wrap ? std::max(theme.row_height + theme.spacing_sm,
+            2 * theme.spacing_sm + ImGui::GetTextLineHeight() + 2.0f +
+            ImGui::CalcTextSize(item->description, nullptr, false, wrap_width).y) :
+            item->description && item->description[0]
                                 ? theme.row_height + theme.spacing_sm
                                 : theme.row_height;
         const float step_button_w =
@@ -142,6 +161,7 @@ void draw_items(RecompRuntimeUi *ui, const LauncherTheme &theme,
             if (item->type != RECOMP_RUNTIME_UI_INT)
                 recomp_runtime_ui_adjust_current(ui, 1, 1, 0);
         }
+        follow_selection(selected);
         if (ImGui::IsItemHovered()) {
             ui->row_index = index;
             ui->in_section = 1;
@@ -168,10 +188,10 @@ void draw_items(RecompRuntimeUi *ui, const LauncherTheme &theme,
                           value);
         }
         if (item->description && item->description[0]) {
-            draw->AddText(ImVec2(start.x + theme.spacing_md,
+            draw->AddText(nullptr, 0.0f, ImVec2(start.x + theme.spacing_md,
                                 start.y + theme.spacing_sm +
                                     ImGui::GetTextLineHeight() + 2.0f),
-                          u32(theme.text_muted), item->description);
+                          u32(theme.text_muted), item->description, nullptr, wrap ? wrap_width : 0.0f);
         }
         if (editing_this && enabled) {
             const float field_w = touch_friendly
@@ -325,6 +345,7 @@ extern "C" void recomp_runtime_ui_render_imgui(RecompRuntimeUi *ui) {
         IM_COL32(0, 0, 0, static_cast<int>(255.0f * ui->dim + 0.5f)));
 
     const float short_axis = std::min(display.x, display.y);
+    const bool pad_overlay = !touch_friendly && !ImGui::IsMousePosValid();
     const float touch_row_height =
         std::clamp(short_axis * 0.085f, 92.0f, 124.0f);
     const float metric_scale =
@@ -339,7 +360,7 @@ extern "C" void recomp_runtime_ui_render_imgui(RecompRuntimeUi *ui) {
     }
     const float margin = touch_friendly
         ? std::max(20.0f, short_axis * 0.025f)
-        : 24.0f;
+        : pad_overlay && short_axis < 400.0f ? 6.0f : 24.0f;
     const float max_width = touch_friendly ? display.x : 780.0f;
     const float max_height = touch_friendly ? display.y : 680.0f;
     const float width = display.x - margin * 2.0f < max_width
@@ -378,7 +399,9 @@ extern "C" void recomp_runtime_ui_render_imgui(RecompRuntimeUi *ui) {
         ImGui::PushStyleColor(ImGuiCol_Text, col(theme.accent2));
         ImGui::TextUnformatted(ui->config.title ? ui->config.title : "Settings");
         ImGui::PopStyleColor();
-        if (ui->config.subtitle && ui->config.subtitle[0]) {
+        if (ui->config.subtitle && ui->config.subtitle[0] &&
+            ImGui::GetItemRectSize().x + ImGui::CalcTextSize(ui->config.subtitle).x +
+                2 * theme.spacing_lg + theme.spacing_md < width) {
             ImGui::SameLine();
             const float subtitle_w = ImGui::CalcTextSize(ui->config.subtitle).x;
             ImGui::SetCursorPosX(ImGui::GetWindowWidth() -
@@ -403,6 +426,7 @@ extern "C" void recomp_runtime_ui_render_imgui(RecompRuntimeUi *ui) {
             ImGui::EndChild();
             ImGui::SameLine();
             ImGui::BeginChild("##items", ImVec2(0.0f, content_h), true);
+            if (pad_overlay && !ui->in_section) ImGui::SetScrollY(0.0f);
             char page_title[256];
             recomp_runtime_ui_page_title(ui, page_title, sizeof(page_title));
             if (ui->page[0]) {
@@ -434,7 +458,21 @@ extern "C" void recomp_runtime_ui_render_imgui(RecompRuntimeUi *ui) {
         }
 
         ImGui::Separator();
-        if (touch_friendly) {
+        if (pad_overlay) {
+            const float available = ImGui::GetContentRegionAvail().x -
+                ImGui::CalcTextSize("Resume").x - theme.spacing_lg * 2 - theme.spacing_md;
+            const char *hint = "D-pad / Stick  Navigate    Cross  Select    Circle  Back";
+            if (ImGui::CalcTextSize(hint).x > available) hint = "Cross  Select    Circle  Back";
+            if (ui->status_frames) {
+                const ImVec2 pos = ImGui::GetCursorScreenPos();
+                ImGui::PushClipRect(pos, ImVec2(pos.x + available, pos.y + ImGui::GetFrameHeight()), true);
+                ImGui::TextColored(col(theme.accent2), "%s", ui->status);
+                ImGui::PopClipRect();
+                --ui->status_frames;
+            } else {
+                ImGui::TextDisabled("%s", hint);
+            }
+        } else if (touch_friendly) {
             ImGui::TextDisabled("Tap a section or setting");
         } else {
             const char *accept = ui->config.accept_label
@@ -445,7 +483,7 @@ extern "C" void recomp_runtime_ui_render_imgui(RecompRuntimeUi *ui) {
                 "%s  Select    %s  Back    D-pad / Arrows  Navigate",
                 accept, back);
         }
-        if (ui->status_frames) {
+        if (!pad_overlay && ui->status_frames) {
             ImGui::SameLine();
             ImGui::PushStyleColor(ImGuiCol_Text, col(theme.accent2));
             ImGui::TextUnformatted(ui->status);

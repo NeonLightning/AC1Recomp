@@ -7,7 +7,7 @@ case "${1:-}" in
     ""|--dry-run) ;;
     *) echo "usage: $0 [--dry-run]" >&2; exit 2 ;;
 esac
-for dir in build/linux build/windows build/windows-setup build/windows-emitters build/appimage-setup build-recompiler dist/stage; do
+for dir in build/windows-setup build/windows-emitters build/appimage-setup build-recompiler dist/stage; do
     [[ -d "$dir" ]] || continue
     [[ "$(realpath "$dir")" == "$PWD/$dir" ]] || { echo "Skipping redirected $dir"; continue; }
     if [[ "$dir" != dist/stage && ! -f "$dir/CMakeCache.txt" ]]; then

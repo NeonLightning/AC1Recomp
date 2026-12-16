@@ -1285,6 +1285,18 @@ static int discover_project_root(char* out, size_t cap) {
         return 1;
     }
 
+    /* Packaged setup hosts live beside their SDK. An archive extracted
+     * inside a development checkout must never use that checkout's
+     * generated markers, build directory, or disc configuration. */
+    char exe_dir[1024], index_path[1100];
+    if (resolve_host_exe_dir(exe_dir, sizeof(exe_dir)) &&
+        join_path(index_path, sizeof(index_path), exe_dir, "setup-files.json") &&
+        path_is_file(index_path)) {
+        if (!looks_like_project_root(exe_dir)) return 0;
+        snprintf(out, cap, "%s", exe_dir);
+        return 1;
+    }
+
     /* 1) cwd (terminal launches from the unzip / repo root). */
     char start[1024];
 #if defined(_WIN32)
@@ -1300,7 +1312,6 @@ static int discover_project_root(char* out, size_t cap) {
         return 1;
 
     /* 2) exe dir (GUI double-click: cwd is often $HOME / Desktop). */
-    char exe_dir[1024];
     if (resolve_host_exe_dir(exe_dir, sizeof(exe_dir)) &&
         walk_up_for_project_root(exe_dir, out, cap))
         return 1;
@@ -5591,6 +5602,13 @@ void psxrecomp_codegen_host_apply(RecompLauncherCGameInfo* gi,
         cfg_or(cfg->force_setup_env, "PSXRECOMP_FORCE_SETUP");
     const char* force = getenv(force_env);
     const int force_setup = force && force[0] && force[0] != '0';
+
+#if defined(PSX_GAME_SETUP_HOST)
+    /* Forwarding runs before the UI. If we got here the playable binary
+     * is unavailable, even if a previous build left generated C behind. */
+    gi->needs_setup = 1;
+    gi->prepare_required_before_continue = 1;
+#endif
 
     /* Master switch for recomp-ui: first-run wizard + Generate & rebuild. */
     gi->setup_wizard_supported = 1;

@@ -33,7 +33,10 @@ case "$TAG" in
 esac
 [[ "$VERSION" =~ ^[0-9a-zA-Z._+-]+$ ]] || exit 2
 EXES=(ArmoredCoreLauncher AC1 ArmoredCoreProjectPhantasma ArmoredCoreMasterOfArena)
-rm -rf -- "$STAGE"
+PACKAGE="$STAGE"
+rm -rf -- "$PACKAGE"
+# AppImage staging already has its own internal project directory.
+if [[ -z "$STAGE_ONLY" ]]; then STAGE="$PACKAGE/runtime"; fi
 mkdir -p "$STAGE"
 for exe in "${EXES[@]}"; do
     cp -p "$RUNTIME_DIR/$exe$EXT" "$STAGE/"
@@ -53,6 +56,7 @@ for game in armored-core project-phantasma master-of-arena; do
     cp "games/$game/game.toml" "$STAGE/games/$game/"
 done
 if [[ -n "${EXT}" ]]; then
+  cp -p Launcher-Wine.sh "$STAGE/"
   IFS=':' read -r -a dll_dirs <<<"${PSXRECOMP_RUNTIME_BIN_DIR:-}"
   dll_dirs+=("${RUNTIME_DIR}" /usr/x86_64-w64-mingw32/bin)
   for d in "${dll_dirs[@]}"; do
@@ -72,13 +76,34 @@ LAUNCH="ArmoredCoreLauncher${EXT}"
 cat >"${STAGE}/README.txt" <<EOF
 Armored Core Recomp ${VERSION} (${TAG})
 
-Extract the entire archive into a writable folder. Run ${LAUNCH}, select
-a title and your own disc image, then choose Generate & rebuild.
-This package contains first-run setup hosts. The game code is generated
-locally. Setup may download a compiler or use a compatible local toolchain.
-OpenBIOS and its license are included. Game discs and retail BIOS dumps are not.
+1. Extract the entire archive into a writable folder. Open ${LAUNCH}.
+   Select a game and your own US disc image. Keep BIN files beside their
+   CUE. Master of Arena needs both discs in order.
+2. Choose SET UP (gear). The title window opens for first-run setup.
+   AC1 is the setup window for Armored Core. Install build tools if asked,
+   verify the disc, then choose Generate & rebuild. Let the build finish
+   even if the window closes.
+3. Reopen the same launcher and choose PLAY (triangle). The launcher
+   starts the local game in runtime/build-release/. Keep the disc available.
+
+OpenBIOS is included. Game code is generated locally. Keep runtime/ beside
+the launcher. Back up runtime/saves/ and runtime/link/ before updating.
+Extract updates separately. See runtime/README.md for more details.
+
+Link VS is experimental and supports the original Armored Core. Complete
+setup on both systems first. Open Controls > Scheme to choose a controller.
+On a trusted network, choose Host > Serve on one and Client > Connect on
+the other. Use the same port (default 9418). For a local pair use 127.0.0.1.
+Keep both launchers open. Choose VS Mode (Link) and VS Start in both games.
+Host mode queries api.ipify.org for your public IPv4 address.
+Link VS uses the main memory cards. Close single-player first. A second
+local session using the same folder saves to a copy in its card-copies folder.
 
 EOF
+
+if [[ -n "$EXT" ]]; then
+  printf '\nOptional Wine setup on Linux: run bash runtime/Launcher-Wine.sh.\n' >> "$STAGE/README.txt"
+fi
 
 if [[ "${STAGE_ONLY}" == --stage-only ]]; then
   echo "Staged ${STAGE}"
@@ -97,6 +122,7 @@ fi
 bash psxrecomp/tools/stage_setup_sdk.sh --stage "$STAGE" --framework "$PWD/psxrecomp" \
     --recompiler-build "$PWD/$emit" --allow-no-toolchain "${sdk[@]}"
 python3 -B scripts/stage_recomplauncher.py "$STAGE" "$emit"
+mv "$STAGE/$LAUNCH" "$STAGE/README.txt" "$STAGE/recomplauncher.json" "$PACKAGE/"
 if [[ -n "${EXT}" ]]; then
   ARCHIVE="${NAME}.zip"
   rm -f "$DIST/$ARCHIVE.tmp.zip"
@@ -109,7 +135,7 @@ else
   python3 scripts/setup_release.py archive "$DIST/$ARCHIVE.tmp"
   mv -f "$DIST/$ARCHIVE.tmp" "$DIST/$ARCHIVE"
 fi
-rm -rf -- "$STAGE"
+rm -rf -- "$PACKAGE"
 rmdir "$DIST/stage" 2>/dev/null || true
 (cd "$DIST" && sha256sum "$ARCHIVE" >"$ARCHIVE.sha256")
 echo "Wrote $DIST/$ARCHIVE"

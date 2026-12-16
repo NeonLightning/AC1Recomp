@@ -1246,6 +1246,10 @@ void psx_check_interrupts(CPUState* cpu) {
     /* Frozen guest time (psx_cycle_freeze.h): no delivery, and no
      * check-boundary bookkeeping that the stock timeline would not do. */
     if (g_psx_guest_time_frozen) return;
+    if (sio1_link_active) {
+        static unsigned link_checks;
+        if ((++link_checks & 511) == 0) sio1_link_poll();
+    }
     psx_cyc_batch_flush();
     extern int g_ls_suppress_record;
     extern int psx_netplay_active(void);

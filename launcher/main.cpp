@@ -2,6 +2,9 @@
 // shared by every game, then starts that game's own executable.
 
 #include <SDL3/SDL.h>
+#if defined(__linux__) || defined(_WIN32)
+#include "../psxrecomp/runtime/include/link_pad.hpp"
+#endif
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
@@ -17,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cfloat>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -195,10 +199,11 @@ static std::string g_hot[16];
 struct PadInfo {
     SDL_JoystickID id;
     SDL_Gamepad* pad;
-    std::string name, guid;
+    std::string name, guid, key, path_key;
 };
 static std::vector<PadInfo> g_pads;
-static std::string g_device = "keyboard";  // "keyboard" or an SDL controller GUID
+static std::string g_device = "auto";  // keyboard, auto or SDL GUID
+static std::string g_device_key;  // physical device when multiple pads share a GUID
 static std::string g_padmap[24];
 static int g_pad_capture = -1;
 // Default controller sources, in kKeys order (same names input.ini uses).
@@ -399,10 +404,27 @@ static void refresh_pads() {
         char guid[64] = {0};
         SDL_GUIDToString(SDL_GetJoystickGUIDForID(ids[i]), guid, sizeof(guid));
         p.guid = guid;
+#if defined(__linux__) || defined(_WIN32)
+        const auto info = link_pad_info(p.id, i + 1);
+        p.name = std::to_string(i + 1) + "  /  " + info.name;
+        p.key = info.key;
+        p.path_key = info.path_key;
+#endif
         g_pads.push_back(p);
     }
     SDL_free(ids);
+    // Some controllers report identical serials. Use their separate paths.
+    for (size_t i = 0; i < g_pads.size(); ++i) {
+        const auto key = g_pads[i].key;
+        for (size_t j = i + 1; j < g_pads.size(); ++j) {
+            if (key != g_pads[j].key) continue;
+            g_pads[i].key = g_pads[i].path_key;
+            g_pads[j].key = g_pads[j].path_key;
+        }
+    }
 }
+
+static int g_link_port = 9418;
 
 static void load_hub() {
     std::ifstream f(hub_ini());
@@ -417,6 +439,8 @@ static void load_hub() {
             if (k == fld.name) { *fld.v = std::clamp(n, fld.lo, fld.hi); done = true; break; }
         if (done) continue;
         if (k == "bios") set_buf(g_common.bios, v);
+        else if (k == "link_port" && n > 0 && n <= 65535) g_link_port = n;
+        else if (k == "device_key") g_device_key = v;
         else if (k == "device") g_device = v.empty() ? "keyboard" : v;
         else if (k.rfind("pad.", 0) == 0) {
             for (int i = 0; i < kKeyCount; ++i)
@@ -451,6 +475,8 @@ static const char* bind_name(SDL_Scancode sc) {
 
 static void save_hub() {
     std::ofstream f(hub_ini(), std::ios::trunc);
+    f << "device_key=" << g_device_key << "\n";
+    f << "link_port=" << g_link_port << "\n";
     for (auto& fld : g_fields) f << fld.name << "=" << *fld.v << "\n";
     f << "bios=" << g_common.bios << "\nmemcard_dir=" << g_common.memcard_dir << "\ndevice=" << g_device << "\n";
     for (int i = 0; i < kKeyCount; ++i) f << "pad." << kKeys[i].key << "=" << g_padmap[i] << "\n";
@@ -1122,33 +1148,57 @@ static void panel_saves() {
     slider_row("Fast forward speed", &c.ff_speed, 2, 16, "%dx", "Speed while the fast-forward hotkey is used.");
 }
 
+static std::string last_pressed;
+static Uint64 pressed_until;
+
+static void identify_pad(SDL_JoystickID id) {
+    for (const auto& pad : g_pads) {
+        if (pad.id != id) continue;
+        last_pressed = pad.name;
+        pressed_until = SDL_GetTicks() + 2500;
+        break;
+    }
+}
+
+static const PadInfo* selected_pad() {
+    for (const auto& pad : g_pads) {
+        if (g_device_key.empty() ? pad.guid == g_device : pad.key == g_device_key)
+            return &pad;
+    }
+    return nullptr;
+}
+
 static void panel_device() {
     CommonSettings& c = g_common;
     heading("PAD", "CONTROL SCHEME");
-    note("Choose how you play. The same choice is used in every game.");
+    note("Choose the input for this launcher, including Link VS.");
     ImGui::Spacing();
-    std::vector<std::string> labels{"Keyboard"};
-    std::vector<std::string> guids{"keyboard"};
-    for (const auto& p : g_pads) {
-        labels.push_back(p.name);
-        guids.push_back(p.guid);
-    }
-    int cur = -1;
-    for (size_t i = 0; i < guids.size(); ++i)
-        if (guids[i] == g_device) cur = (int)i;
-    if (cur < 0) {
-        labels.push_back("Saved controller (not connected)");
-        guids.push_back(g_device);
-        cur = (int)labels.size() - 1;
-    }
+    const auto* pad = selected_pad();
+    const char* label = g_device == "keyboard" ? "Keyboard" :
+                        g_device == "auto" ? "Automatic" :
+                        pad ? pad->name.c_str() : "Saved controller disconnected";
     ImGui::PushID("device");
     row_label("Control device", 360.0f * g_ui);
-        if (ImGui::BeginCombo("##c", labels[(size_t)cur].c_str())) {
-            for (size_t i = 0; i < labels.size(); ++i)
-                if (ImGui::Selectable(labels[i].c_str(), (int)i == cur)) g_device = guids[i];
-            ImGui::EndCombo();
+    if (ImGui::BeginCombo("##c", label)) {
+        if (ImGui::Selectable("Keyboard", g_device == "keyboard")) {
+            g_device = "keyboard";
+            g_device_key.clear();
         }
-        row_tip("Choose the keyboard or one of the connected controllers. The choice is used in every game.");
+        if (ImGui::Selectable("Automatic", g_device == "auto")) {
+            g_device = "auto";
+            g_device_key.clear();
+        }
+        for (const auto& item : g_pads) {
+            ImGui::PushID(static_cast<int>(item.id));
+            if (ImGui::Selectable(item.name.c_str(), &item == pad)) {
+                g_device = item.guid;
+                g_device_key = item.key;
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    row_tip("Automatic uses the first pad for Host and the second for Client when two are connected.");
     ImGui::PopID();
     check_row("Dual analog buttons", &c.dual,
               "Maps the right stick to buttons so two-stick control works with a digital pad.");
@@ -1163,6 +1213,9 @@ static void panel_device() {
     for (const auto& p : g_pads) ImGui::BulletText("%s", p.name.c_str());
     ImGui::PopStyleColor();
     if (ImGui::Button("Rescan controllers")) refresh_pads();
+    if (SDL_GetTicks() < pressed_until)
+        ImGui::TextColored(kGood, "Input detected on %s", last_pressed.c_str());
+    else note("Press a controller button to identify the pad.");
 }
 
 static void panel_padmap() {
@@ -1288,6 +1341,8 @@ static void panel_hotkeys() {
 static bool g_own_launcher = false;
 static int g_launch = -1;
 
+#include "link_vs.inc"
+
 static void panel_game(int g) {
     GameState& s = g_state[g];
     heading("DISC", "DISC");
@@ -1335,6 +1390,33 @@ static void sync_selected_game_sidecars(int g) {
     }
 }
 
+static bool needs_first_run(int g) {
+    std::error_code ec;
+    if (!fs::is_regular_file(g_exe_dir / "setup-files.json", ec)) return false;
+    auto game = g_exe_dir / "build-release" / kGames[g].exe;
+#ifdef _WIN32
+    game += ".exe";
+#endif
+    return !fs::is_regular_file(game, ec);
+}
+
+// Draw both symbols at the UI scale without relying on icon fonts.
+static void launch_icon(ImDrawList* draw, ImVec2 c, bool setup) {
+    const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
+    const float r = 10.0f * g_ui;
+    if (!setup) {
+        draw->AddTriangleFilled({c.x - .65f*r, c.y - r}, {c.x + r, c.y},
+                                {c.x - .65f*r, c.y + r}, ink);
+        return;
+    }
+    draw->AddCircle(c, .54f*r, ink, 24, .46f*r);
+    for (int i = 0; i < 8; ++i) {
+        const float angle = i * .78539816f;
+        const float x = r * std::cos(angle), y = r * std::sin(angle);
+        draw->AddLine({c.x + .64f*x, c.y + .64f*y}, {c.x + x, c.y + y}, ink, .34f*r);
+    }
+}
+
 static bool launch_game(int g, bool own_launcher) {
     sync_selected_game_sidecars(g);
     const fs::path exe = g_exe_dir / (std::string(kGames[g].exe)
@@ -1359,6 +1441,12 @@ static bool launch_game(int g, bool own_launcher) {
 #else
         if (setenv("PSX_FAST_FORWARD_SPEED", speed.c_str(), 0) != 0) return false;
 #endif
+    }
+    // Keep project discovery and relative output inside the selected package.
+    std::error_code ec;
+    if (fs::is_regular_file(g_exe_dir / "setup-files.json", ec)) {
+        fs::current_path(g_exe_dir, ec);
+        if (ec) return false;
     }
     const char* flag = own_launcher ? "--launcher" : "--no-launcher";
 #ifdef _WIN32
@@ -1493,6 +1581,12 @@ int main(int argc, char** argv) {
     const char* base = SDL_GetBasePath();
     g_exe_dir = base ? fs::path(base) : fs::current_path();
     if (g_exe_dir.filename().empty()) g_exe_dir = g_exe_dir.parent_path();
+    // Extracted distributions put the writable setup project in runtime/.
+    // Development builds and the AppImage use the original flat project.
+    std::error_code ec;
+    const auto runtime = g_exe_dir / "runtime";
+    if (fs::is_regular_file(runtime / "setup-files.json", ec))
+        g_exe_dir = runtime;
     const char* managed = std::getenv("RECOMPLAUNCHER_DATA");
     if (managed && *managed) return managed_main(argc, argv);
     g_root = find_root();
@@ -1557,10 +1651,17 @@ int main(int argc, char** argv) {
     bool running = true;
     refresh_pads();
     while (running && g_launch < 0) {
+        bool linking = false;
+#if defined(__linux__) || defined(_WIN32)
+        LinkVS::update(LinkVS::lookup);
+        LinkVS::update(LinkVS::session);
+        linking = LinkVS::session.process != nullptr;
+#endif
         SDL_Event ev;
         bool pads_changed = false;
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_EVENT_GAMEPAD_ADDED || ev.type == SDL_EVENT_GAMEPAD_REMOVED) pads_changed = true;
+            if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) identify_pad(ev.gbutton.which);
             if (g_pad_capture >= 0) {
                 std::string src;
                 if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
@@ -1701,6 +1802,7 @@ int main(int argc, char** argv) {
 
         ImGui::SameLine();
         ImGui::BeginChild("detail", ImVec2(0, -footer), ImGuiChildFlags_None);
+        bool link_tab = false;
         if (ImGui::BeginTabBar("tabs")) {
             static int first_tab = std::getenv("AC_HUB_TAB") ? std::atoi(std::getenv("AC_HUB_TAB")) : -1;
             auto flag = [&](int i) {
@@ -1709,7 +1811,9 @@ int main(int argc, char** argv) {
             if (ImGui::BeginTabItem("Game", nullptr, flag(0))) {
                 ImGui::BeginChild("tab_game", ImVec2(0, 0), ImGuiChildFlags_Borders);
                 g_row_x = ImGui::GetContentRegionAvail().x * 0.48f;
+                ImGui::BeginDisabled(linking);
                 panel_game(selected);
+                ImGui::EndDisabled();
                 ImGui::EndChild();
                 ImGui::EndTabItem();
             }
@@ -1765,6 +1869,15 @@ int main(int argc, char** argv) {
                 two_panels(panel_system, panel_saves);
                 ImGui::EndTabItem();
             }
+#if defined(__linux__) || defined(_WIN32)
+            if (ImGui::BeginTabItem("Link VS", nullptr, flag(6))) {
+                link_tab = true;
+                panel_begin("p_link", ImGui::GetContentRegionAvail().x);
+                LinkVS::panel(selected);
+                ImGui::EndChild();
+                ImGui::EndTabItem();
+            }
+#endif
             ImGui::EndTabBar();
             first_tab = -1;
         }
@@ -1803,10 +1916,23 @@ int main(int argc, char** argv) {
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, rgb(0xFFB333));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, kAmberDim);
             ImGui::PushStyleColor(ImGuiCol_Text, rgb(0x000000));
-            if (ImGui::Button("PLAY", ImVec2(bw, bh))) {
+            ImGui::BeginDisabled(linking || link_tab);
+            const bool show_icon = !linking && !link_tab;
+            const bool setup = show_icon && needs_first_run(selected);
+            const char* label = linking ? "LINK ACTIVE" : link_tab ? "LINK VS" : setup ? "SET UP" : "PLAY";
+            const float text_width = ImGui::CalcTextSize(label).x;
+            const float offset = show_icon ? 15 * g_ui : 0;
+            ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign,
+                                ImVec2(.5f + offset / (bw - text_width), .5f));
+            if (ImGui::Button(label, ImVec2(bw, bh))) {
                 g_launch = selected;
                 g_own_launcher = false;
             }
+            ImGui::PopStyleVar();
+            if (show_icon)
+                launch_icon(ImGui::GetWindowDrawList(),
+                            {b.x + (bw - text_width) * .5f - 6 * g_ui, b.y + bh * .5f}, setup);
+            ImGui::EndDisabled();
             ImGui::PopStyleColor(4);
         }
         ImGui::End();
@@ -1822,12 +1948,19 @@ int main(int argc, char** argv) {
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         SDL_GL_SwapWindow(win);
+        // Leave the GPU and CPU to the game while the hub monitors the link.
+        if (!(SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS))
+            SDL_Delay(linking ? 120 : 45);
     }
 
     save_hub();
     save_mod_features();
     for (int g = 0; g < kGameCount; ++g) apply_to_game(g);
 
+#if defined(__linux__) || defined(_WIN32)
+    LinkVS::lookup.close();
+    LinkVS::session.close();
+#endif
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();

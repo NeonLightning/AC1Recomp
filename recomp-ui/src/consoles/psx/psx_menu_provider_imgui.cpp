@@ -19,6 +19,9 @@
 #include <SDL.h>
 #endif
 
+#include <algorithm>
+#include <fstream>
+#include <string>
 #include <cfloat>
 #include <cstdint>
 
@@ -31,6 +34,49 @@ uint64_t g_last_ns = 0;
 unsigned g_pad_held = 0;         // main thread
 
 #if defined(LNG_SDL3)
+// The model owns the cursor. SDL only sends edges for digital controls,
+// so repeat vertical navigation here while a direction remains held.
+struct MenuNav {
+    int dpad = 0, stick = 0, right_y = 0;
+    int x = 0, y = 0, direction = 0;
+    Uint64 repeat_at = 0;
+
+    void update(RecompRuntimeUi* ui) {
+        const int next = dpad ? dpad : right_y ? right_y : stick;
+        if (direction == next) return;
+        direction = next;
+        repeat_at = SDL_GetTicks() + 350;
+        if (next) recomp_runtime_ui_handle_input(ui, (RecompRuntimeUiInput)next, 1, 0);
+    }
+    void repeat(RecompRuntimeUi* ui) {
+        if (direction != RECOMP_RUNTIME_UI_INPUT_UP && direction != RECOMP_RUNTIME_UI_INPUT_DOWN) return;
+        const auto now = SDL_GetTicks();
+        if (now < repeat_at) return;
+        repeat_at = now + 95;
+        recomp_runtime_ui_handle_input(ui, (RecompRuntimeUiInput)direction, 1, 1);
+    }
+    void axis(RecompRuntimeUi* ui, const SDL_GamepadAxisEvent& event) {
+        const int value = event.value;
+        auto sign = [](int v, int held) {
+            const int threshold = held ? 10000 : 18000;
+            return v > threshold ? 1 : v < -threshold ? -1 : 0;
+        };
+        auto vertical = [](int v) {
+            return v < 0 ? RECOMP_RUNTIME_UI_INPUT_UP : v > 0 ? RECOMP_RUNTIME_UI_INPUT_DOWN : 0;
+        };
+        switch (event.axis) {
+        case SDL_GAMEPAD_AXIS_LEFTX: x = sign(value, x); break;
+        case SDL_GAMEPAD_AXIS_LEFTY: y = sign(value, y); break;
+        case SDL_GAMEPAD_AXIS_RIGHTY: right_y = vertical(sign(value, right_y)); break;
+        default: return;
+        }
+        stick = y ? vertical(y) : x < 0 ? RECOMP_RUNTIME_UI_INPUT_LEFT :
+                x > 0 ? RECOMP_RUNTIME_UI_INPUT_RIGHT : 0;
+        update(ui);
+    }
+};
+MenuNav nav;
+
 constexpr unsigned kBack = 1u << SDL_GAMEPAD_BUTTON_BACK;
 constexpr unsigned kL3 = 1u << SDL_GAMEPAD_BUTTON_LEFT_STICK;
 constexpr unsigned kGuide = 1u << SDL_GAMEPAD_BUTTON_GUIDE;
@@ -58,6 +104,15 @@ int sdl_event(const void *p) {
     if (!ui) return 0;
     const bool open = recomp_runtime_ui_is_open(ui) != 0;
 #if defined(LNG_SDL3)
+    if (!open) nav = {};
+    if (e.type == SDL_EVENT_GAMEPAD_REMOVED || e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+        nav = {};
+        g_pad_held = 0;
+    }
+    if (open && e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+        nav.axis(ui, e.gaxis);
+        return 1;
+    }
     if (e.type == SDL_EVENT_KEY_DOWN) {
         const SDL_Keycode k = e.key.key;
         const bool ctrl = (e.key.mod & SDL_KMOD_CTRL) != 0;
@@ -84,18 +139,20 @@ int sdl_event(const void *p) {
             return 1;
         }
         if (!open) return 0;
-        if (down) {
-            int in = -1;
-            switch (e.gbutton.button) {
-            case SDL_GAMEPAD_BUTTON_DPAD_UP: in = RECOMP_RUNTIME_UI_INPUT_UP; break;
-            case SDL_GAMEPAD_BUTTON_DPAD_DOWN: in = RECOMP_RUNTIME_UI_INPUT_DOWN; break;
-            case SDL_GAMEPAD_BUTTON_DPAD_LEFT: in = RECOMP_RUNTIME_UI_INPUT_LEFT; break;
-            case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: in = RECOMP_RUNTIME_UI_INPUT_RIGHT; break;
-            case SDL_GAMEPAD_BUTTON_SOUTH: in = RECOMP_RUNTIME_UI_INPUT_ACCEPT; break;
-            case SDL_GAMEPAD_BUTTON_EAST: in = RECOMP_RUNTIME_UI_INPUT_BACK; break;
-            default: break;
-            }
-            if (in >= 0) recomp_runtime_ui_handle_input(ui, (RecompRuntimeUiInput)in, 1, 0);
+        int in = 0;
+        switch (e.gbutton.button) {
+        case SDL_GAMEPAD_BUTTON_DPAD_UP: in = RECOMP_RUNTIME_UI_INPUT_UP; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: in = RECOMP_RUNTIME_UI_INPUT_DOWN; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: in = RECOMP_RUNTIME_UI_INPUT_LEFT; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: in = RECOMP_RUNTIME_UI_INPUT_RIGHT; break;
+        case SDL_GAMEPAD_BUTTON_SOUTH: if (down) input(RECOMP_RUNTIME_UI_INPUT_ACCEPT); break;
+        case SDL_GAMEPAD_BUTTON_EAST: if (down) input(RECOMP_RUNTIME_UI_INPUT_BACK); break;
+        default: break;
+        }
+        if (in) {
+            if (down) nav.dpad = in;
+            else if (nav.dpad == in) nav.dpad = 0;
+            nav.update(ui);
         }
         return 1;
     }
@@ -117,18 +174,34 @@ void draw(int w, int h) {
     std::lock_guard<std::mutex> lk(lock());
     RecompRuntimeUi *ui = model();
     if (!ui || !recomp_runtime_ui_is_open(ui) || w <= 0 || h <= 0) return;
+#if defined(LNG_SDL3)
+    nav.repeat(ui);
+#endif
     ImGuiContext *prev = ImGui::GetCurrentContext();
     if (!g_ctx) {
         g_ctx = ImGui::CreateContext();
         ImGui::SetCurrentContext(g_ctx);
         ImGui::GetIO().IniFilename = nullptr;
+#if defined(LNG_SDL3)
+        if (const char* base = SDL_GetBasePath()) {
+            const auto path = std::string(base) + "assets/fonts/LatoLatin-Regular.ttf";
+            if (std::ifstream(path).good()) {
+                // Rasterize at high resolution so larger windows retain sharp text.
+                if (auto* font = ImGui::GetIO().Fonts->AddFontFromFileTTF(path.c_str(), 32.0f))
+                    font->Scale = 0.5f;
+            }
+        }
+#endif
     }
     ImGui::SetCurrentContext(g_ctx);
     if (!g_gl_ready) g_gl_ready = ImGui_ImplOpenGL3_Init(nullptr);
     if (!g_gl_ready) { ImGui::SetCurrentContext(prev); return; }
     ImGuiIO &io = ImGui::GetIO();
-    io.DisplaySize = ImVec2((float)w, (float)h);
-    io.DisplayFramebufferScale = ImVec2(1, 1);
+    // Keep layout in logical pixels. Scale the entire menu, including its
+    // clipping rectangles, when the host framebuffer changes size.
+    const float scale = std::clamp(std::min(w / 960.0f, h / 720.0f), 0.85f, 4.0f);
+    io.DisplaySize = ImVec2(w / scale, h / scale);
+    io.DisplayFramebufferScale = ImVec2(scale, scale);
     // Keyboard/controller driven: no mouse position, so hover never moves the
     // model's selection under the player.
     io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);

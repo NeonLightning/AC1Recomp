@@ -143,6 +143,8 @@ mkdir -p "$(dirname "${OUTPUT}")"
   --output "${OUTPUT}" \
   --jobs "${JOBS}"
 
+# Keep the checksum usable after downloading the image and its sidecar.
+(cd "$(dirname "$OUTPUT")" && sha256sum "$(basename "$OUTPUT")" > "$(basename "$OUTPUT").sha256")
 rm -rf "${PAYLOAD}"
 echo "Built ${OUTPUT}"
 echo "AppImage state: ${XDG_CONFIG_HOME:-${HOME}/.config}/ACRecomp"

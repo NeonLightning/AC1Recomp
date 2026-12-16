@@ -1,0 +1,195 @@
+// Link VS runs separately from the normal game launcher. Both address lookup
+// and the game bridge report progress through nonblocking SDL process pipes.
+#if defined(__linux__) || defined(_WIN32)
+namespace LinkVS {
+struct Worker {
+    SDL_Process* process = nullptr;
+    std::string pending;
+    bool start(std::vector<std::string> args) {
+        const auto script = (g_root / "scripts/link_network.py").string();
+#ifdef _WIN32
+        const auto python = (g_exe_dir / "overlay_toolchain/python/python.exe").string();
+        std::vector<const char*> cmd = {python.c_str(), "-I", "-B", "-u", script.c_str()};
+#else
+        std::vector<const char*> cmd = {"python3", "-B", "-u", script.c_str()};
+#endif
+        for (const auto& arg : args) cmd.push_back(arg.c_str());
+        cmd.push_back(nullptr);
+        pending.clear();
+        process = SDL_CreateProcess(cmd.data(), true);
+        return process != nullptr;
+    }
+    void close() {
+        if (!process) return;
+        SDL_KillProcess(process, false);
+        int result;
+        SDL_WaitProcess(process, true, &result);
+        SDL_DestroyProcess(process);
+        process = nullptr;
+    }
+};
+
+static Worker lookup, session;
+static int mode = -1;
+static std::string lan, wan, status;
+static bool error, connected, stopping;
+static char address[64] = {};
+static char port[16] = {};
+
+static void update(Worker& job) {
+    if (!job.process) return;
+    auto* out = SDL_GetProcessOutput(job.process);
+    int result = 0;
+    bool finished = SDL_WaitProcess(job.process, false, &result);
+    char buf[512];
+    while (out) {
+        size_t n = SDL_ReadIO(out, buf, sizeof buf);
+        if (!n) break;
+        job.pending.append(buf, n);
+    }
+    size_t end;
+    while ((end = job.pending.find('\n')) != std::string::npos) {
+        std::string line = trim(job.pending.substr(0, end));
+        job.pending.erase(0, end + 1);
+        const auto sep = line.find(' ');
+        if (sep == std::string::npos) continue;
+        auto kind = line.substr(0, sep), value = line.substr(sep + 1);
+        if (kind == "LAN") lan = value;
+        else if (kind == "WAN") wan = value;
+        else if (kind == "CONNECTED" || kind == "STATUS" || kind == "ERROR") {
+            connected = kind == "CONNECTED";
+            error = kind == "ERROR";
+            status = value;
+        }
+    }
+    if (!finished) return;
+    SDL_DestroyProcess(job.process);
+    job.process = nullptr;
+    if (&job == &session) {
+        connected = false;
+        if (stopping) { status = "Stopped."; error = stopping = false; }
+        else if (result && !error) { status = "Link helper exited unexpectedly."; error = true; }
+    }
+}
+
+static void refresh() {
+    if (lookup.process) return;
+    lan.clear();
+    wan.clear();
+    if (!lookup.start({"addresses"})) lan = wan = "Unavailable";
+}
+
+static void ip_row(const char* label, const std::string& ip) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(kMuted, "%s", label);
+    ImGui::SameLine(116 * g_ui);
+    ImGui::TextUnformatted(ip.empty() ? (lookup.process ? "Looking up..." : "Unavailable") : ip.c_str());
+    if (!ip.empty() && ip != "Unavailable") {
+        ImGui::PushID(label);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Copy")) SDL_SetClipboardText(ip.c_str());
+        ImGui::PopID();
+    }
+}
+
+static std::string selected_device() {
+    if (g_device == "keyboard") return "keyboard";
+    if (g_device == "auto") {
+        if (g_pads.empty()) return "keyboard";
+        return g_pads[mode == 1 && g_pads.size() > 1 ? 1 : 0].key;
+    }
+    const auto* pad = selected_pad();
+    return pad ? pad->key : std::string();
+}
+
+static void panel(int selected) {
+    heading("VS", "LINK CABLE");
+    if (selected != 0 && !session.process) {
+        note("Select Armored Core to use the experimental link.");
+        return;
+    }
+    static bool seeded = false;
+    if (!seeded) {
+        std::snprintf(port, sizeof port, "%d", g_link_port);
+        seeded = true;
+    }
+    ImGui::BeginDisabled(session.process != nullptr);
+    if (ImGui::RadioButton("Host", mode == 0)) {
+        mode = 0;
+        status.clear();
+        refresh();
+    }
+    ImGui::SameLine(145 * g_ui);
+    if (ImGui::RadioButton("Client", mode == 1)) {
+        mode = 1;
+        status.clear();
+    }
+    ImGui::EndDisabled();
+    ImGui::Spacing();
+    if (mode == 0) {
+        ip_row("LAN IP", lan);
+        ip_row("WAN IP", wan);
+    }
+    ImGui::BeginDisabled(session.process != nullptr);
+    if (mode == 1) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Host IP");
+        ImGui::SameLine(116 * g_ui);
+        ImGui::SetNextItemWidth(255 * g_ui);
+        ImGui::InputTextWithHint("##hostip", "192.168.1.10", address, sizeof address);
+    }
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("TCP port");
+    ImGui::SameLine(116 * g_ui);
+    ImGui::SetNextItemWidth(145 * g_ui);
+    ImGui::InputText("##linkport", port, sizeof port, ImGuiInputTextFlags_CharsDecimal);
+    const long number = std::strtol(port, nullptr, 10);
+    const bool valid = std::strspn(port, "0123456789") == std::strlen(port)
+        && number >= 1 && number <= 65535;
+    if (valid) g_link_port = static_cast<int>(number);
+    else ImGui::TextColored(kBad, "Enter a port from 1 to 65535.");
+    const auto device = selected_device();
+    if (device.empty())
+        ImGui::TextColored(kBad, "Reconnect the controller or change Controls > Scheme.");
+    ImGui::EndDisabled();
+    ImGui::Spacing();
+    if (session.process) {
+        ImGui::BeginDisabled(stopping);
+        if (ImGui::Button(connected ? "Disconnect" : "Stop", ImVec2(165*g_ui, 0))) {
+            stopping = true;
+            status = "Stopping...";
+            SDL_KillProcess(session.process, false);
+        }
+        ImGui::EndDisabled();
+    } else if (mode >= 0) {
+        ImGui::BeginDisabled(device.empty() || !valid || (mode == 1 && trim(address).empty()));
+        if (ImGui::Button(mode ? "Connect" : "Serve", ImVec2(165*g_ui, 0))) {
+            error = connected = false;
+            status = mode ? "Connecting..." : "Starting server...";
+            apply_to_game(0);
+            save_hub();
+            if (!session.start({mode ? "client" : "host", std::to_string(g_link_port),
+                                mode ? trim(address) : "-", g_exe_dir.string(),
+                                g_state[0].edit[0].data(), "--controller", device})) {
+                status = SDL_GetError();
+                error = true;
+            }
+        }
+        ImGui::EndDisabled();
+    }
+    if (!status.empty()) {
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Text, error ? kBad : connected ? kGood : kCyan);
+        ImGui::TextWrapped("%s", status.c_str());
+        ImGui::PopStyleColor();
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    if (mode < 0) note("Choose Host to show your LAN IP and look up your WAN IP via api.ipify.org. Choose Client to join a host.");
+    if (mode == 0) note("Share the LAN IP on your network or the WAN IP for internet play. Incoming TCP connections must reach this port. Only serve for a trusted player.");
+    if (mode == 1) note("Enter the host's IPv4 address and matching port. The host must click Serve first.");
+    note("The game opens automatically on connection. Keep this launcher open for the match.");
+}
+}
+#endif

@@ -29,7 +29,60 @@ void memcard_flush(int slot) { (void)slot; }
 int memcard_last_flush_result(int slot) { (void)slot; return 0; }
 static int failures;
 static void check(int ok, const char *what) { if (!ok) { printf("FAIL: %s\n", what); failures++; } }
+#ifdef __linux__
+static void test_link(int peer) {
+    uint8_t p[2];
+    const uint32_t data = 0x1F801050, status = data + 4, ctrl = data + 10;
+    check(recv(peer, p, 2, MSG_DONTWAIT) == 2 && p[0] == LINK_LINES, "initial line state");
+    sio_write(ctrl, 0x0b25);
+    check(recv(peer, p, 2, MSG_DONTWAIT) == 2 && p[1] == 32, "RTS asserted");
+    sio_write(data, 0x52);
+    check(recv(peer, p, 2, MSG_DONTWAIT) < 0, "hold byte pending CTS");
+    p[0] = LINK_LINES; p[1] = 0x22;
+    send(peer, p, 2, 0);
+    check((sio_read(status) & 0x185) == 0x185, "DSR, CTS and TX ready");
+    check(recv(peer, p, 2, MSG_DONTWAIT) == 2 && p[0] == LINK_BYTE && p[1] == 0x52, "pending byte sent");
+    p[0] = LINK_BYTE;
+    for (int i = 1; i <= 8; ++i) {
+        p[1] = i;
+        send(peer, p, 2, 0);
+        sio1_link_poll();
+        check(!!(i_stat & 256) == (i == 8), "IRQ8 at eight bytes");
+    }
+    check(sio_read_width(data, 4) == 0x04030201, "word pops four bytes");
+    check(sio_read_width(data, 2) == 0x0605 && sio_read_width(data, 1) == 6, "halfword previews");
+    check(sio_read_width(data, 1) == 7 && sio_read_width(data, 1) == 8, "byte order");
+    sio_write(ctrl, 0x0b35);
+    check(!(sio_read(status) & 0x202), "IRQ acknowledged and FIFO empty");
+    sio_write(ctrl, 0x0325);
+    for (int i = 1; i <= 8; ++i) {
+        p[1] = i;
+        send(peer, p, 2, 0);
+    }
+    check(!(sio_read(status) & L_RX), "discovery RTS is not block readiness");
+    sio_write(ctrl, 0x0345);
+    sio_write(ctrl, 0x0b05);
+    check(!(sio_read(status) & L_RX), "wait for RTS after FIFO reset");
+    sio_write(ctrl, 0x0b25);
+    check(sio_read(status) & L_IRQ, "early block raises IRQ once armed");
+    check(sio_read_width(data, 4) == 0x04030201 &&
+          sio_read_width(data, 4) == 0x08070605, "early block survives discovery reset");
+    close(peer);
+    check(!sio_read(status) && !sio1_link_active, "disconnected");
+}
+#endif
+
 int main(void) {
+#ifdef __linux__
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair)) return 1;
+    char fd[32];
+    snprintf(fd, sizeof fd, "%d", pair[0]);
+    setenv("PSX_SIO1_FD", fd, 1);
+    sio_init();
+    test_link(pair[1]);
+    i_stat = 0;
+#endif
     sio_init();
     sio_write(0x1F80105E, 0x00D8);
     check(sio_read(0x1F80105E) == 0x00D8, "SIO1_BAUD reads back the written reload value");

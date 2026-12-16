@@ -93,6 +93,9 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "present_sync.h"
 #include "latency_ring.h"
 #include "sio.h"
+#if (defined(__linux__) || defined(_WIN32)) && defined(PSX_SDL3)
+#include "link_pad.hpp"
+#endif
 #include "psx_host_rumble.h"
 #include "psx_jogcon_ffb.h"
 #include "psx_jogcon_ffb_sdl.h"
@@ -5947,8 +5950,25 @@ static void open_player(PlayerInput& p, int self_slot) {
 
     int chosen = -1, fallback = -1, valve_fallback = -1;
     const int joysticks = SDL_NumJoysticks();
+    // Each linked console owns its own port 1. Don't let both auto-select
+    // the first controller, even with two identical GUIDs.
+    const char* link_pad = sio1_link_active ? std::getenv("PSX_SIO1_PAD") : nullptr;
+    const char* device = sio1_link_active ? std::getenv("PSX_SIO1_DEVICE") : nullptr;
+    int pad_index = 0;
     for (int i = 0; i < joysticks; i++) {
         if (!SDL_IsGameController(i)) continue;
+        ++pad_index;
+#if (defined(__linux__) || defined(_WIN32)) && defined(PSX_SDL3)
+        if (device && *device) {
+            if (self_slot != 0) continue;
+            const auto info = link_pad_info(SDL_JoystickGetDeviceInstanceID(i), pad_index);
+            if (info.key != device && info.path_key != device) continue;
+            chosen = i;
+            std::fprintf(stdout, "[SIO1] selected pad %d (%s)\n", pad_index, info.name.c_str());
+            break;
+        }
+#endif
+        if (link_pad && (self_slot != 0 || pad_index != std::atoi(link_pad))) continue;
         SDL_JoystickGUID g = SDL_JoystickGetDeviceGUID(i);
         char buf[40] = {0};
         SDL_JoystickGetGUIDString(g, buf, sizeof(buf));
@@ -6235,7 +6255,8 @@ static void refresh_player_devices(void) {
             bool other_pad = false;
             for (int o = 0; o < PSX_MAX_PLAYERS; ++o)
                 if (o != s && g_players[o].kind == 2) other_pad = true;
-            if (psx_keyboard_seat_should_adopt_pad(s, p.kind, other_pad,
+            if (!(sio1_link_active && std::getenv("PSX_SIO1_DEVICE")) &&
+                psx_keyboard_seat_should_adopt_pad(s, p.kind, other_pad,
                                                    netplay != 0)) {
                 p.kind = 2;
                 p.guid[0] = '\0';
@@ -18607,7 +18628,22 @@ PsxMenuHost g_menu_host = {
     mh_session_get, mh_session_set, mh_session_enabled,
 };
 
-int ovl_sink(const void* ev, void*) { return g_ovl && g_ovl->event ? g_ovl->event(g_ovl->ctx, ev) : 0; }
+int ovl_sink(const void* ev, void*) {
+#if defined(PSX_SDL3)
+    // SDL can deliver background events from both local link controllers.
+    if (sio1_link_active && ev) {
+        const auto& event = *static_cast<const SDL_Event*>(ev);
+        if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+            event.type == SDL_EVENT_GAMEPAD_BUTTON_UP ||
+            event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+            const auto id = event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION
+                ? event.gaxis.which : event.gbutton.which;
+            if (!g_players[0].handle || id != g_players[0].instance) return 1;
+        }
+    }
+#endif
+    return g_ovl && g_ovl->event ? g_ovl->event(g_ovl->ctx, ev) : 0;
+}
 void ovl_draw(int w, int h, void*) { if (g_ovl && g_ovl->draw) g_ovl->draw(g_ovl->ctx, w, h); }
 }  // namespace
 
@@ -22409,6 +22445,13 @@ session_reboot:
     interrupts_init();
     sio_init();
     psx_event_step_conservative_env_init();
+#if (defined(__linux__) || defined(_WIN32)) && defined(PSX_SDL3)
+    if (sio1_link_active) {
+        const char* device = std::getenv("PSX_SIO1_DEVICE");
+        if (device && *device)
+            player_device[0] = std::strcmp(device, "keyboard") == 0 ? "keyboard" : "gamepad";
+    }
+#endif
     /* Seed per-player device routing from the resolved [controller] config.
      * SDL controller handles are opened later (after SDL_Init); here we only
      * set the PSX-visible connection + pad type so the BIOS sees the right

@@ -135,6 +135,10 @@ set_target_properties(psx-launcher PROPERTIES
 target_include_directories(psx-launcher PRIVATE ${AC_IMGUI} ${AC_IMGUI}/backends
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/src/third_party)
 target_link_libraries(psx-launcher PRIVATE ${PSX_SDL_LIBRARIES} ${CMAKE_DL_LIBS})
+if(MINGW)
+    # The standalone launcher lives above the setup hosts and their DLLs.
+    target_link_options(psx-launcher PRIVATE -static)
+endif()
 
 # Parallel target builds each stage into these; create them before any runs.
 foreach(_PSX_STAGE_DIR bios assets mods)

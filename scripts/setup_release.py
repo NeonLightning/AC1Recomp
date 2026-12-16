@@ -67,7 +67,7 @@ def export(dest, public):
         dest.mkdir(parents=True,exist_ok=False)
     for p in tracked(True):
         rel=p.as_posix()
-        if p.parts[0] not in {'assets','games','launcher','mods','psxrecomp','recomp-ui','scripts','tools',
+        if not (public and rel in {'Launcher-Wine.sh','Launcher.sh','Link-VS.sh','LINK-VS.md'}) and p.parts[0] not in {'assets','games','launcher','mods','psxrecomp','recomp-ui','scripts','tools',
                               'CMakeLists.txt','README.md','UI_ASSETS.md','VERSION','framework_pins.txt',
                               'recomplauncher.json','launch.sh','launch.bat','build.sh','.recomp.json','.gitignore','.github'}:
             continue
@@ -101,15 +101,31 @@ def check_archive(path):
     with (zipfile.ZipFile(path) if win else tarfile.open(path)) as package:
         names=package.namelist() if win else package.getnames()
         files={}
+        top = {'ArmoredCoreLauncher'+ext, 'README.txt', 'recomplauncher.json'}
         for entry in names:
             raw=Path(entry.replace(chr(92),'/'))
             if raw.is_absolute() or '..' in raw.parts or not raw.parts[0].startswith('armored-core-recomp-'):
                 sys.exit('Unsafe archive path '+entry)
             p=Path(*raw.parts[1:])
+            if not p.parts:
+                continue
+            if p.parts[0] == 'runtime':
+                p = Path(*p.parts[1:])
+                if not p.parts:
+                    continue
+                if p.as_posix() in top:
+                    sys.exit('Duplicate launcher file in runtime: '+entry)
+            elif p.as_posix() not in top:
+                sys.exit('Unexpected top-level release entry: '+entry)
             if forbidden(p) or p.name in {'psxrecomp.png','brand_psx.tga','brand_mark.tga','flags.png'}:
                 sys.exit('Unwanted release file '+entry)
             files[p.as_posix()]=entry
-        for item in ['recomplauncher.json','scripts/recomplauncher.py','setup-files.json',
+        if win and 'Launcher-Wine.sh' not in files:
+            sys.exit('Missing Wine launcher')
+        for item in ['README.txt','recomplauncher.json','scripts/recomplauncher.py','setup-files.json',
+                     'launcher/link_vs.inc', 'psxrecomp/runtime/include/link_pad.hpp',
+                     'psxrecomp/runtime/src/sio1_link.inc', 'scripts/link_local.py',
+                     'scripts/link_network.py', 'scripts/link_windows.py',
                      'overlay_toolchain/python/python.exe' if win else 'overlay_toolchain/python/bin/python3',
                      'psxrecomp/recompiler/build/libchdr'+('.dll' if win else '.so'),
                      'CMakeLists.txt','psxrecomp/psxrecomp_cli.py','bios/openbios.bin','assets/ac1.png',

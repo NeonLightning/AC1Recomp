@@ -1528,7 +1528,7 @@ static uint32_t mmio_read32_impl(uint32_t addr) {
     }
     /* SIO: 0x1F801040..0x1F80105F */
     if (addr >= 0x1F801040u && addr <= 0x1F80105Fu) {
-        return sio_read(addr);
+        return sio_read_width(addr, 4);
     }
     /* RAM size: 0x1F801060 */
     if (addr == 0x1F801060u) {
@@ -1790,6 +1790,10 @@ static uint8_t mmio_read8_impl(uint32_t addr) {
     if (addr >= 0x1F801040u && addr <= 0x1F80104Fu) {
         return (uint8_t)sio_read(addr & ~3u);
     }
+    if (addr >= 0x1F801050u && addr <= 0x1F80105Fu) {
+        uint32_t reg = addr < 0x1F801058u ? addr & ~3u : addr & ~1u;
+        return (uint8_t)(sio_read_width(reg, 1) >> (8 * (addr - reg)));
+    }
     /* DMA: 0x1F801080..0x1F8010FF — byte reads return the corresponding
      * byte of the 32-bit register.  The BIOS shell reads DICR (0x1F8010F4)
      * as individual bytes during interrupt handling. */
@@ -1857,7 +1861,10 @@ static void mmio_write8(uint32_t addr, uint8_t val) {
     }
     /* SIO: 0x1F801040..0x1F80105F */
     if (addr >= 0x1F801040u && addr <= 0x1F80105Fu) {
-        sio_write(addr & ~3u, (uint32_t)val);
+        if (addr >= 0x1F801058u) {
+            uint32_t reg = addr & ~1u, shift = (addr & 1u) * 8;
+            sio_write(reg, (sio_read(reg) & ~(255u << shift)) | ((uint32_t)val << shift));
+        } else sio_write(addr & ~3u, (uint32_t)val);
         return;
     }
     /* DMA: 0x1F801080..0x1F8010FF — byte writes update the corresponding
