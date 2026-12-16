@@ -69,7 +69,7 @@ def export(dest, public):
         rel=p.as_posix()
         if not (public and rel == 'LINK-VS.md') and p.parts[0] not in {'assets','games','launcher','mods','psxrecomp','recomp-ui','scripts','tools',
                               'CMakeLists.txt','README.md','UI_ASSETS.md','VERSION','framework_pins.txt',
-                              'recomplauncher.json','launch.bat','.recomp.json','.gitignore','.github'}:
+                              'recomplauncher.json','.recomp.json','.gitignore','.github'}:
             continue
         if not public and rel in {'scripts/Launcher-Wine.sh','scripts/Launcher.sh','scripts/Link-VS.sh'}:
             continue

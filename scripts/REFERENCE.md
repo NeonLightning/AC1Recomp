@@ -2,15 +2,15 @@
 
 See the [quick start](../README.md) for installation and multiplayer. Run build commands from the project root.
 
-- [RecompLauncher](#recomplauncher-preview)
+- [RecompLauncher](#recomplauncher)
 - [Building the project](#building-the-project)
 - [Creating release packages](#creating-an-end-user-release-package)
 - [In-game overlay options](../README.md#in-game-overlay)
 - [Launcher settings](#launcher-configuration)
 
-## RecompLauncher preview
+## RecompLauncher
 
-RecompLauncher support is available as a preview starting with 0.2.2. The standalone launcher remains available.
+RecompLauncher support starts with 0.2.2. The standalone launcher remains available.
 
 Choose a title and supply your own US CHD, CUE with its BIN, or raw BIN. Master of Arena needs both discs in order. Setup verifies the data track and builds each selected title locally. Linux needs the native build tools below. Windows may download a compiler. Leave the original disc images available for future setup requests.
 
@@ -53,7 +53,7 @@ Build and launch the optimized Linux version from the project root.
 ```
 
 The launcher and all three games build and run in `build/linux/`.
-For Windows, cross-compile with `./scripts/build.sh windows` and run `launch.bat`
+For Windows, cross-compile with `./scripts/build.sh windows` and run `scripts/launch.bat`
 on Windows or `./scripts/Launcher-Wine.sh` on Linux. Both use `build/windows/`.
 Running `./scripts/build.sh` with no argument builds both platforms.
 
