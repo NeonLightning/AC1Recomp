@@ -96,6 +96,7 @@ if [[ -n "$EXT" ]]; then
 fi
 bash psxrecomp/tools/stage_setup_sdk.sh --stage "$STAGE" --framework "$PWD/psxrecomp" \
     --recompiler-build "$PWD/$emit" --allow-no-toolchain "${sdk[@]}"
+python3 -B scripts/stage_recomplauncher.py "$STAGE" "$emit"
 if [[ -n "${EXT}" ]]; then
   ARCHIVE="${NAME}.zip"
   rm -f "$DIST/$ARCHIVE.tmp.zip"

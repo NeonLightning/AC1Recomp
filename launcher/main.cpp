@@ -1465,10 +1465,36 @@ static void set_window_icon(SDL_Window* win) {
     stbi_image_free(px);
 }
 
-int main(int, char**) {
+// RecompLauncher owns updates and the process lifetime. Run the packaged
+// adapter directly without initializing a window or using a command shell.
+static int managed_main(int argc, char** argv) {
+#ifdef _WIN32
+    const char* python = "overlay_toolchain/python/python.exe";
+#else
+    const char* python = "overlay_toolchain/python/bin/python3";
+#endif
+    const std::string interpreter = (g_exe_dir / python).u8string();
+    const std::string adapter = (g_exe_dir / "scripts/recomplauncher.py").u8string();
+    std::vector<const char*> args{interpreter.c_str(), "-I", "-B", "-u", adapter.c_str()};
+    for (int i = 1; i < argc; ++i) args.push_back(argv[i]);
+    args.push_back(nullptr);
+    SDL_Process* child = SDL_CreateProcess(args.data(), false);
+    if (!child) {
+        std::fprintf(stderr, "Cannot start setup adapter: %s\n", SDL_GetError());
+        return 1;
+    }
+    int result = 1;
+    const bool waited = SDL_WaitProcess(child, true, &result);
+    SDL_DestroyProcess(child);
+    return waited ? result : 1;
+}
+
+int main(int argc, char** argv) {
     const char* base = SDL_GetBasePath();
     g_exe_dir = base ? fs::path(base) : fs::current_path();
     if (g_exe_dir.filename().empty()) g_exe_dir = g_exe_dir.parent_path();
+    const char* managed = std::getenv("RECOMPLAUNCHER_DATA");
+    if (managed && *managed) return managed_main(argc, argv);
     g_root = find_root();
     for (int g = 0; g < kGameCount; ++g) {
         GameState& s = g_state[g];

@@ -15,7 +15,7 @@ HOSTS = ('AC1', 'ArmoredCoreProjectPhantasma', 'ArmoredCoreMasterOfArena')
 MARKER = b'This executable is the first-run setup host'
 SERIAL = re.compile(r'(?:SCUS|SLUS|SLES|SCES|SLPS|SCPS)[_-]\d{3}[.]?\d{2}', re.I)
 PRIVATE = {'.git', '.cache', 'disc', 'saves', 'cache', 'prepared_disc', 'overlay_captures.json.d',
-           'build-linux', 'build-windows', 'build-cpu-opt', 'build-recompiler'}
+           'recompdata', 'build-linux', 'build-windows', 'build-cpu-opt', 'build-recompiler'}
 DATA = {'.iso', '.img', '.chd', '.cue', '.mcd', '.mcr', '.pst', '.sub', '.ccd', '.rom', '.ranges'}
 STATE = {'settings.toml','launcher.ini','launcher-window.ini','config.ini','keybinds.ini','input.ini',
          'state.toml','disc.cfg','bios.cfg','rom.cfg','overlay_captures.json'}
@@ -69,7 +69,7 @@ def export(dest, public):
         rel=p.as_posix()
         if p.parts[0] not in {'assets','games','launcher','mods','psxrecomp','recomp-ui','scripts','tools',
                               'CMakeLists.txt','README.md','UI_ASSETS.md','VERSION','framework_pins.txt',
-                              'launch.sh','launch.bat','build.sh','.recomp.json','.gitignore','.github'}:
+                              'recomplauncher.json','launch.sh','launch.bat','build.sh','.recomp.json','.gitignore','.github'}:
             continue
         if rel.startswith('.github/') and not (public and rel=='.github/workflows/release.yml'):
             continue
@@ -109,11 +109,18 @@ def check_archive(path):
             if forbidden(p) or p.name in {'psxrecomp.png','brand_psx.tga','brand_mark.tga','flags.png'}:
                 sys.exit('Unwanted release file '+entry)
             files[p.as_posix()]=entry
-        for item in ['CMakeLists.txt','psxrecomp/psxrecomp_cli.py','bios/openbios.bin','assets/ac1.png',
+        for item in ['recomplauncher.json','scripts/recomplauncher.py','setup-files.json',
+                     'overlay_toolchain/python/python.exe' if win else 'overlay_toolchain/python/bin/python3',
+                     'psxrecomp/recompiler/build/libchdr'+('.dll' if win else '.so'),
+                     'CMakeLists.txt','psxrecomp/psxrecomp_cli.py','bios/openbios.bin','assets/ac1.png',
                      'ArmoredCoreLauncher'+ext,'psxrecomp/recompiler/build/psxrecomp-game'+ext,
                      'psxrecomp/recompiler/build/psxrecomp-bios'+ext]+['games/'+g+'/game.toml' for g in GAMES]:
             if item not in files:
                 sys.exit('Missing setup file '+item)
+        manifest = files['recomplauncher.json']
+        content = package.read(manifest) if win else package.extractfile(manifest).read()
+        if content != (ROOT/'recomplauncher.json').read_bytes():
+            sys.exit('RecompLauncher manifest mismatch')
         for name in HOSTS:
             entry=files[name+ext]
             data=package.read(entry) if win else package.extractfile(entry).read()

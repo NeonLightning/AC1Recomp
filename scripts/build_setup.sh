@@ -24,5 +24,5 @@ for target in psx-armored-core psx-project-phantasma psx-master-of-arena psx-lau
     cmake --build "$work" --target "$target" -j"$jobs"
 done
 cmake -S psxrecomp/recompiler -B "$emit" -G Ninja -DCMAKE_BUILD_TYPE=Release -DPSXRECOMP_STATIC_CLI=ON "${compiler[@]}"
-cmake --build "$emit" --target psxrecomp-game psxrecomp-bios -j"$jobs"
+cmake --build "$emit" --target psxrecomp-game psxrecomp-bios chdr -j"$jobs"
 scripts/package_release.sh "$work" "$tag"

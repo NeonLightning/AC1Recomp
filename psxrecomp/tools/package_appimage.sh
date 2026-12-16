@@ -85,6 +85,9 @@ cp -a "$PAYLOAD/." "$DATA/"
 rm -f "$DATA/$EXE_NAME" "$DATA/$EXE_NAME.execution.json"
 install -m 0755 "$PAYLOAD/$EXE_NAME" "$APPDIR/usr/bin/$EXE_NAME"
 install -m 0755 "$APP_RUN" "$APPDIR/AppRun"
+if [[ -f "$PAYLOAD/recomplauncher.json" ]]; then
+  install -m 0644 "$PAYLOAD/recomplauncher.json" "$APPDIR/recomplauncher.json"
+fi
 install -m 0644 "$DESKTOP" "$APPDIR/$DESKTOP_ID.desktop"
 install -m 0644 "$ICON" "$APPDIR/$DESKTOP_ID.png"
 ln -s "$DESKTOP_ID.png" "$APPDIR/.DirIcon"

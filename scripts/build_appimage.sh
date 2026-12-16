@@ -28,11 +28,13 @@ done
 
 cmake -S psxrecomp/recompiler -B build-recompiler -G Ninja \
   -DCMAKE_BUILD_TYPE=Release
-cmake --build build-recompiler --target psxrecomp-game psxrecomp-bios -j"${JOBS}"
+cmake --build build-recompiler --target psxrecomp-game psxrecomp-bios chdr -j"${JOBS}"
 
-AC1RECOMP_DIST_DIR="$ROOT/dist" scripts/package_release.sh "${BUILD_DIR}" linux-x64 --stage-only
-PAYLOAD="${ROOT}/dist/stage/${NAME}"
-PAYLOAD_BASE="${ROOT}/dist/stage/armored-core-recomp-${VERSION}-linux-x64"
+TEMP="$(mktemp -d "${TMPDIR:-/tmp}/ac1-appimage.XXXXXXXX")"
+trap 'rm -rf "$TEMP"' EXIT
+AC1RECOMP_DIST_DIR="$TEMP" scripts/package_release.sh "${BUILD_DIR}" linux-x64 --stage-only
+PAYLOAD="${TEMP}/stage/${NAME}"
+PAYLOAD_BASE="${TEMP}/stage/armored-core-recomp-${VERSION}-linux-x64"
 if [[ "${PAYLOAD}" != "${PAYLOAD_BASE}" && -d "${PAYLOAD_BASE}" ]]; then
   rm -rf "${PAYLOAD}"
   mv "${PAYLOAD_BASE}" "${PAYLOAD}"
@@ -61,6 +63,13 @@ psxrecomp/tools/stage_setup_sdk.sh \
   --recompiler-build "${ROOT}/build-recompiler" \
   --allow-no-toolchain
 
+# The managed entry point runs the packaged project directly. Match the
+# tarball SDK, including its OpenBIOS copy and built-in mod catalog.
+cp -a "$PAYLOAD/bios" "$PROJECT_PAYLOAD/"
+mkdir -p "$PROJECT_PAYLOAD/mods"
+cp -a "$PAYLOAD/mods/bundled" "$PROJECT_PAYLOAD/mods/"
+python3 -B scripts/stage_recomplauncher.py "$PROJECT_PAYLOAD" build-recompiler
+cp recomplauncher.json "$PAYLOAD/"
 for file in bios/openbios.bin bios/OpenBIOS.LICENSE; do
   [[ -s "${PAYLOAD}/${file}" ]] || {
     echo "error: required bundled BIOS file ${file} is missing from ${PAYLOAD}" >&2
@@ -69,8 +78,6 @@ for file in bios/openbios.bin bios/OpenBIOS.LICENSE; do
 done
 cp games/armored-core/game.toml "${PAYLOAD}/game.toml"
 
-TEMP="$(mktemp -d "${TMPDIR:-/tmp}/ac1-appimage.XXXXXXXX")"
-trap 'rm -rf "${TEMP}"' EXIT
 # Include SDK changes even when the setup hosts did not relink. Hash
 # relative paths so the same payload works across checkout locations.
 BUILD_ID="$(cd "$PROJECT_PAYLOAD" && find . -type f -print0 |
@@ -80,6 +87,10 @@ cat >"${TEMP}/AppRun" <<EOF
 set -eu
 APPDIR=\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)
 PAYLOAD="\$APPDIR/usr/share/${NAME}"
+if [ -n "\${RECOMPLAUNCHER_DATA:-}" ]; then
+    export LD_LIBRARY_PATH="\$APPDIR/usr/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+    exec "\$PAYLOAD/project/ArmoredCoreLauncher" "\$@"
+fi
 CONFIG_HOME="\${XDG_CONFIG_HOME:-\${HOME:?HOME must be set}/.config}"
 CONFIG_ROOT="\$CONFIG_HOME/ACRecomp"
 PROJECT="\$CONFIG_ROOT/project-${VERSION}-${BUILD_ID}"

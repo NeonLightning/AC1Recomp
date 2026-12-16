@@ -1,0 +1,265 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "AC1Recomp",
+  "repo": "NeonLightning/AC1Recomp",
+  "games": [
+    {
+      "id": "ac1",
+      "name": "Armored Core",
+      "args": [
+        "--title=armored-core"
+      ],
+      "inputs": [
+        "ac1"
+      ]
+    },
+    {
+      "id": "acpp",
+      "name": "Armored Core: Project Phantasma",
+      "args": [
+        "--title=project-phantasma"
+      ],
+      "inputs": [
+        "acpp"
+      ]
+    },
+    {
+      "id": "acmoa",
+      "name": "Armored Core: Master of Arena",
+      "args": [
+        "--title=master-of-arena"
+      ],
+      "inputs": [
+        "moa1",
+        "moa2"
+      ]
+    }
+  ],
+  "inputs": [
+    {
+      "id": "ac1",
+      "label": "Armored Core",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "chd",
+            "cue",
+            "bin"
+          ]
+        }
+      ],
+      "help": "US release. Keep the BIN beside its CUE.",
+      "check": {
+        "iso9660": "SCUS_941.82"
+      }
+    },
+    {
+      "id": "acpp",
+      "label": "Armored Core: Project Phantasma",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "chd",
+            "cue",
+            "bin"
+          ]
+        }
+      ],
+      "help": "US release. Keep the BIN beside its CUE.",
+      "check": {
+        "iso9660": "SLUS_006.70"
+      }
+    },
+    {
+      "id": "moa1",
+      "label": "Armored Core: Master of Arena Disc 1",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "chd",
+            "cue",
+            "bin"
+          ]
+        }
+      ],
+      "help": "US release. Keep the BIN beside its CUE.",
+      "check": {
+        "iso9660": "SLUS_010.30"
+      }
+    },
+    {
+      "id": "moa2",
+      "label": "Armored Core: Master of Arena Disc 2",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "chd",
+            "cue",
+            "bin"
+          ]
+        }
+      ],
+      "help": "US release. Keep the BIN beside its CUE.",
+      "check": {
+        "iso9660": "SLUS_010.81"
+      }
+    }
+  ],
+  "prepare": {
+    "program": [
+      "ArmoredCoreLauncher.exe",
+      "ArmoredCoreLauncher",
+      "AppRun"
+    ],
+    "args": [
+      "--prepare",
+      "--ac1={input:ac1}",
+      "--acpp={input:acpp}",
+      "--moa1={input:moa1}",
+      "--moa2={input:moa2}"
+    ],
+    "label": "Verify discs and build selected games"
+  },
+  "start": {
+    "program": [
+      "ArmoredCoreLauncher.exe",
+      "ArmoredCoreLauncher",
+      "AppRun"
+    ]
+  },
+  "config": [
+    {
+      "format": "toml",
+      "file": [
+        {
+          "path": "{data}/settings.toml"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "fast_forward_speed",
+      "label": "Fast-forward speed",
+      "choices": [
+        {
+          "label": "1x",
+          "set": {
+            "hotkeys.fast_forward_speed": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "hotkeys.fast_forward_speed": "2"
+          }
+        },
+        {
+          "label": "3x",
+          "set": {
+            "hotkeys.fast_forward_speed": "3"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "hotkeys.fast_forward_speed": "4"
+          }
+        },
+        {
+          "label": "5x",
+          "set": {
+            "hotkeys.fast_forward_speed": "5"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fast_boot",
+      "label": "Fast boot",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "video.fast_boot": "true"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "video.fast_boot": "false"
+          }
+        }
+      ]
+    },
+    {
+      "id": "enabled",
+      "label": "Audio",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "audio.enabled": "true"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "audio.enabled": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "saves": [
+    "{data}/saves"
+  ],
+  "folders": {
+    "mods": [
+      {
+        "path": "{data}/mods"
+      }
+    ],
+    "textures": [
+      {
+        "path": "{data}/mods/texture-packs"
+      }
+    ],
+    "saves": [
+      {
+        "path": "{data}/saves"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{data}/logs"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "mods",
+      "label": "Open Mods Folder",
+      "open": "mods"
+    },
+    {
+      "id": "textures",
+      "label": "Open Texture Packs Folder",
+      "open": "textures"
+    },
+    {
+      "id": "saves",
+      "label": "Open Saves Folder",
+      "open": "saves"
+    }
+  ]
+}

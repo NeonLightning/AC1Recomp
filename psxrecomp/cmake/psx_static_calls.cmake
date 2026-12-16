@@ -5,7 +5,7 @@ option(PSX_NATIVE_TAIL_CHAINS "Chain eligible CPS calls with compiler-guaranteed
 function(psxrecomp_static_calls target game_dispatch)
     get_target_property(_profile ${target} PSX_EXECUTION_PROFILE)
     set(_native 0)
-    if(_profile STREQUAL "ENHANCED" AND PSX_NATIVE_STATIC_CALLS)
+    if(_profile STREQUAL "ENHANCED" AND PSX_NATIVE_STATIC_CALLS AND game_dispatch)
         set(_native 1)
         if(NOT EXISTS "${game_dispatch}")
             message(FATAL_ERROR "Native static transfers require a regenerated game dispatcher")

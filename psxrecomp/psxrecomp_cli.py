@@ -410,6 +410,9 @@ def ensure_emitters(
     Matches setup_project.sh / tools/ci/build_emitters.sh so a GitHub fork can
     Generate & rebuild without a pre-staged setup-host SDK.
     """
+    if not force and os.getenv("RECOMPLAUNCHER_DATA"):
+        # The packaged emitters are built from the exact SDK in this release.
+        return find_emitters(project_root)
     if not force:
         # With the framework's recompiler sources present, always run the
         # (incremental) build: a binary that merely exists may predate the
@@ -2243,8 +2246,15 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
     if exe is None:
         progress.error(exe_err, code=EXIT_ERROR)
         return EXIT_ERROR
-    progress.phase("overlays", pct=0.93, message="Staging overlay toolchain beside the product...")
-    stage_overlay_toolchain_for_product(project_root, exe.parent, progress)
+    progress.phase("overlays", pct=0.93, message="Checking managed overlay tools..." if os.getenv("RECOMPLAUNCHER_DATA") else "Staging overlay toolchain beside the product...")
+    if os.getenv("RECOMPLAUNCHER_DATA"):
+        # The managed SDK stages the pinned runtime tools beside the local games.
+        tc = project_root / "overlay_toolchain"
+        compiler = overlay_compiler(project_root)
+        if compiler and tc.is_dir():
+            (tc / "compiler.txt").write_text(str(compiler) + "\n", encoding="utf-8")
+    else:
+        stage_overlay_toolchain_for_product(project_root, exe.parent, progress)
 
     prune_raw = (getattr(args, "prune_after", None) or "").strip()
     if prune_raw:

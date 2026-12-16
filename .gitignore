@@ -90,6 +90,8 @@ starvation_dump.jsonl
 !/games/*/catalog_identity.json
 !/disc_probe.json
 !/.recomp.json
+!/recomplauncher.json
+/recompdata/
 
 # Setup releases use the open BIOS. Keep local tooling and captures private.
 !/psxrecomp/bios/openbios.bin

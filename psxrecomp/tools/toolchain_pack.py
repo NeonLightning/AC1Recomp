@@ -267,6 +267,8 @@ def shared_cache_roots() -> list[Path]:
     cache = (os.environ.get("RETCOMM_TOOLCHAIN_CACHE") or "").strip()
     if cache:
         roots.append(Path(cache).expanduser())
+        if os.getenv("RECOMPLAUNCHER_DATA"):
+            return roots
     for data in retcomm_data_homes():
         roots.append(data / "toolchains" / PACK_ID)
     # Legacy psxrecomp mirrors beside each retcomm root's parent share.
@@ -799,6 +801,9 @@ def register_toolchain_user_env(pack_root: Path, log=None) -> Path:
     bin_dir = usable / "bin"
     if not bin_looks_usable(bin_dir):
         bin_dir = root / "bin"
+    if os.getenv("RECOMPLAUNCHER_DATA"):
+        activate_toolchain_bin(bin_dir, log=log)
+        return usable
     if sys_platform_is_windows():
         _register_user_path_windows(bin_dir, usable, log=log)
     else:
