@@ -1134,7 +1134,7 @@ extern "C" void psx_frontend_on_savestate_refused(int is_load, int slot,
 
 extern "C" void psx_frontend_on_savestate_loaded(void) {
 #ifdef AC1_RETROACHIEVEMENTS
-    if (Achievements::ready) rc_client_reset(Achievements::game);
+    if (Achievements::ready) rl_ra_reset();
 #endif
 
     ++s_fmv_timeline_epoch;
@@ -9267,6 +9267,9 @@ static void rewind_host_pause_loop(void) {
     psx_local_mouse_reset();
     freeze_heartbeat_set_paused(1);
     while (psx_rewind_is_open()) {
+#ifdef AC1_RETROACHIEVEMENTS
+        Achievements::idle();
+#endif
 #ifndef PSX_NO_DEBUG_TOOLS
         /* The guest is frozen; keep the debug endpoint live so injected
          * input, screenshots and status reads can drive the filmstrip. */
@@ -9339,6 +9342,9 @@ static void host_pause_loop(void) {
     freeze_heartbeat_set_paused(1);
     psx_sdl_audio_set_paused(sdl_audio_device, 1);
     while (psx_host_pause_depth() > 0) {
+#ifdef AC1_RETROACHIEVEMENTS
+        Achievements::idle();
+#endif
         /* Keep pause-pop and quit serviceable in shipping builds too.
          * The debug server remains opt-in; polling is a no-op without it. */
         debug_server_poll();
@@ -9463,6 +9469,9 @@ static void savestate_menu_host_pause_loop(void) {
     psx_local_mouse_reset();
     freeze_heartbeat_set_paused(1);
     while (savestate_menu_open) {
+#ifdef AC1_RETROACHIEVEMENTS
+        Achievements::idle();
+#endif
 #ifndef PSX_NO_DEBUG_TOOLS
         /* The guest is paused here; keep loopback host controls and overlay
          * inspection alive just as the rewind pause loop does. */
@@ -23857,9 +23866,7 @@ session_reboot:
                    g_slice_exit_in_text, g_slice_exit_want); }
 
 #ifdef AC1_RETROACHIEVEMENTS
-    Achievements::shutdown();
-    Achievements::game = nullptr;
-    Achievements::ready = false;
+    Achievements::stop_game();
 #endif
     shutdown_runtime();
     if (g_gl_active) gl_renderer_shutdown();

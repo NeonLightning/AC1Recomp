@@ -19,8 +19,11 @@ int savestate_slot_path(int, char* out, size_t cap) {
     return snprintf(out, cap, "fixture.pst") > 0;
 }
 
-static void server(const rc_api_request_t* req, rc_client_server_callback_t cb, void* data, rc_client_t*) {
-    std::string args(req->post_data);
+static void server(const char* url, const char* post, const char*, const char* ua,
+                   rl_ra_http_done_fn done, void* token, void*) {
+    assert(!strncmp(url,"https://retroachievements.org/",30));
+    assert(strstr(ua,"AC1Recomp/") && strstr(ua,"rl_achievements/"));
+    std::string args(post ? post : "");
     const char* json = R"({"Success":true})";
     if (args.find("r=login") == 0)
         json = R"({"Success":true,"User":"Fixture","Token":"dummy","Score":0,"SoftcoreScore":0,"Messages":0})";
@@ -34,8 +37,7 @@ static void server(const rc_api_request_t* req, rc_client_server_callback_t cb, 
         assert(args.find("r=startsession") == 0);
         assert(args.find("&h=0") != std::string::npos);
     }
-    rc_api_server_response_t r{json, strlen(json), 200};
-    cb(&r, data);
+    done(token,200,json,strlen(json));
 }
 
 int main(int argc, char** argv) {
@@ -58,7 +60,7 @@ int main(int argc, char** argv) {
         assert(disc_hash(argv[1]) == reference);
         std::cout << "Disc hashes match\n";
     }
-    auto* c = create(read_ram);
+    auto* c = create(nullptr);
     assert(c && !rc_client_get_hardcore_enabled(c));
     shutdown();
     uint8_t out[4];
@@ -69,13 +71,13 @@ int main(int argc, char** argv) {
     assert(read_ram(0x200000, out, 1, nullptr) == 1 && out[0] == 7);
     assert(!read_ram(0x200400, out, 1, nullptr));
     assert(!read_ram(0xffffffff, out, 1, nullptr));
-    game = rc_client_create(read_ram, server);
-    rc_client_set_hardcore_enabled(game, 0);
-    rc_client_set_allow_background_memory_reads(game, 0);
-    rc_client_set_event_handler(game, event);
+    rl_ra_set_http(server,nullptr);
+    rl_ra_on_notice(notice,nullptr);
+    game = ac1_ra_start(read_ram,"Fixture","dummy");
+    assert(game && !rc_client_get_hardcore_enabled(game));
     hash = "0123456789abcdef0123456789abcdef";
-    rc_client_begin_login_with_token(game, "Fixture", "dummy", authenticated, nullptr);
-    tick();
+    rl_ra_load_game_hash(hash.c_str());
+    for (int i=0; i<120 && !ready; ++i) tick();
     assert(ready);
     tick();
     // Save one hit on the synthetic two-hit condition. Without restoring
@@ -94,5 +96,5 @@ int main(int argc, char** argv) {
     memory[16] = 1;
     tick();
     assert(unlocked && submitted);
-    rc_client_destroy(game);
+    stop_game();
 }

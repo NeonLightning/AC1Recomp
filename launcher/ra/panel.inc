@@ -26,6 +26,8 @@ static void draw() {
     ImGui::Separator();
     ImGui::Spacing();
     ImGui::TextWrapped("Casual mode  /  All three games");
+    ImGui::TextWrapped("Powered by RetroAchievements (retroachievements.org)");
+    ImGui::TextWrapped("AC1Recomp connects directly to RetroAchievements. RecompLauncher never receives your account or progress.");
     ImGui::Spacing();
     if (!saved.token.empty()) {
         ImGui::Text("Signed in as %s", saved.username.c_str());

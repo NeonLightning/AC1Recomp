@@ -3,6 +3,7 @@
   "format": 1,
   "name": "AC1Recomp",
   "repo": "NeonLightning/AC1Recomp",
+  "retroachievements": true,
   "games": [
     {
       "id": "ac1",

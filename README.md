@@ -10,9 +10,9 @@ You'll need your own US disc image for each game. Choose a CHD, CUE, or supporte
 
 | Download | How to start |
 | --- | --- |
-| [Windows ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.4/armored-core-recomp-0.2.4-windows-x64.zip) | Extract everything and open `ArmoredCoreLauncher.exe`. |
-| [Linux tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.4/armored-core-recomp-0.2.4-linux-x64.tar.gz) | Extract everything and open `ArmoredCoreLauncher`. |
-| [Linux AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.4/armored-core-recomp-0.2.4-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
+| [Windows ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.5/armored-core-recomp-0.2.5-windows-x64.zip) | Extract everything and open `ArmoredCoreLauncher.exe`. |
+| [Linux tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.5/armored-core-recomp-0.2.5-linux-x64.tar.gz) | Extract everything and open `ArmoredCoreLauncher`. |
+| [Linux AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.5/armored-core-recomp-0.2.5-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
 
 These are setup packages. If you're updating, back up your saves and extract the new version into a fresh writable folder. Linux setup requires the [build dependencies](scripts/REFERENCE.md#prerequisites).
 
@@ -40,6 +40,10 @@ In **Mods**, select a name to see its settings. Tick the box beside the name to 
 - **Bezel Artwork** fills the side margins when playing in 4:3 on a widescreen display with OpenGL. Choose **Raven**, **Eclipse** or **Crown**, or use **Selected file...** at the bottom of the dropdown to browse for your own image. The preview below the dropdown shows the 4:3 game area. The same bezel applies to all three games and stays visible during movies with side margins. Full-width video covers the artwork.
 
 ## RetroAchievements
+
+RetroAchievements support powered by RetroAchievements (retroachievements.org)
+
+AC1Recomp sends unlocks directly to [RetroAchievements](https://retroachievements.org/). They use the original game's achievement set, stay separate from Recomp Achievements and do not appear in RecompLauncher.
 
 Open **Achievements** in the main launcher and sign in once for all three games. Leave it blank to play offline. Unlocks and progress appear during play. Sign out in the same tab before switching accounts.
 

@@ -1,4 +1,10 @@
+#include <chrono>
 #include "client.hpp"
+#include "recomp/rl_retroachievements.h"
+extern "C" {
+#include "recomp/rl_internal.h"
+rc_client_t* ac1_ra_start(rl_ach_read_fn, const char*, const char*);
+}
 #include "disc.hpp"
 #include "psx_memory.h"
 
@@ -11,7 +17,7 @@ static bool ready = false;
 static std::string hash;
 static std::string pending_disc;
 
-static uint32_t read_ram(uint32_t address, uint8_t* out, uint32_t count, rc_client_t*) {
+static uint32_t read_ram(uint32_t address, uint8_t* out, uint32_t count, void*) {
     // The achievement set uses retail PS1 offsets even with the 8 MiB mod.
     constexpr uint32_t size = PSX_MAIN_RAM_RETAIL_BYTES;
     // RA maps scratchpad immediately after retail RAM, not into expanded RAM.
@@ -26,77 +32,74 @@ static uint32_t read_ram(uint32_t address, uint8_t* out, uint32_t count, rc_clie
     return count;
 }
 
-static void event(const rc_client_event_t* ev, rc_client_t*) {
-    switch (ev->type) {
-        case RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED:
-            host_osd_push((std::string("Unlocked: ") + ev->achievement->title).c_str(), 5500);
+static void notice(const rl_ra_notice_t* n, void*) {
+    std::string msg = "RetroAchievements: ";
+    switch (n->kind) {
+        case RL_RA_NOTICE_UNLOCK:
+            msg += "Unlocked: " + std::string(n->title) + " (" + std::to_string(n->points) + " points)";
             break;
-        case RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_SHOW:
-            host_osd_push((std::string(ev->achievement->title) + " " +
-                           ev->achievement->measured_progress).c_str(), 2500);
+        case RL_RA_NOTICE_COMPLETED:
+        case RL_RA_NOTICE_CHALLENGE_SHOW:
+            msg += n->title;
             break;
-        case RC_CLIENT_EVENT_GAME_COMPLETED: host_osd_push("All achievements unlocked!", 5000); break;
-        case RC_CLIENT_EVENT_SERVER_ERROR: host_osd_push("RetroAchievements server error", 3500); break;
-        case RC_CLIENT_EVENT_DISCONNECTED: host_osd_push("Achievement upload pending", 3500); break;
-        case RC_CLIENT_EVENT_RECONNECTED: host_osd_push("Achievements synced", 3000); break;
+        case RL_RA_NOTICE_PROGRESS:
+            msg += std::string(n->title) + " " + n->text;
+            break;
+        case RL_RA_NOTICE_PROGRESS_HIDE:
+        case RL_RA_NOTICE_CHALLENGE_HIDE:
+            return;
+        default: msg += n->text;
     }
+    host_osd_push(msg.c_str(), n->kind == RL_RA_NOTICE_PROGRESS ? 2500 : 5000);
 }
 
-static void loaded(int result, const char*, rc_client_t* c, void*) {
-    if (result != RC_OK || !rc_client_get_game_info(c)) {
-        ready = false;
-        host_osd_push("RetroAchievements: could not load this disc's set", 5000);
-        return;
-    }
-    ready = true;
-    rc_client_user_game_summary_t progress{};
-    rc_client_get_user_game_summary(c, &progress);
-    char msg[160];
-    snprintf(msg, sizeof(msg), "RetroAchievements: %u/%u unlocked (Casual)",
-             progress.num_unlocked_achievements, progress.num_promoted_achievements);
-    host_osd_push(msg, 4500);
-}
-
-static void authenticated(int result, const char*, rc_client_t* c, void*) {
-    if (result != RC_OK) {
-        host_osd_push("RetroAchievements offline. Check sign-in in the main launcher.", 5000);
-        return;
-    }
-    rc_client_begin_load_game(c, hash.c_str(), loaded, nullptr);
+static void stop_game() {
+    shutdown();
+    rl_ra_shutdown();
+    game = nullptr;
+    ready = false;
+    pending_disc.clear();
 }
 
 static void start(const std::string& original) {
-    shutdown();
-    ready = false;
-    game = nullptr;
-    pending_disc.clear();
+    stop_game();
     const auto saved = account();
     if (saved.token.empty()) return;
     hash = disc_hash(original);
     if (hash.empty()) {
-        host_osd_push("RetroAchievements: could not identify disc", 4000);
+        host_osd_push("RetroAchievements: could not identify this disc", 4000);
         return;
     }
-    game = create(read_ram);
+    rl_ra_on_notice(notice, nullptr);
+    game = ac1_ra_start(read_ram, saved.username.c_str(), saved.token.c_str());
+    if (game) rl_ra_load_game_hash(hash.c_str());
+}
+
+static void idle() {
+    static auto last = std::chrono::steady_clock::now();
     if (!game) return;
-    rc_client_set_event_handler(game, event);
-    rc_client_begin_login_with_token(game, saved.username.c_str(), saved.token.c_str(), authenticated, nullptr);
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last < std::chrono::seconds(1)) return;
+    last = now;
+    pump();
+    rl_ra_idle();
 }
 
 static void tick() {
     if (!game) return;
     pump();
-    if (!ready) rc_client_idle(game);
-    if (!ready) return;
     if (!pending_disc.empty()) {
-        ready = false;
-        hash = disc_hash(pending_disc);
+        auto next = disc_hash(pending_disc);
         pending_disc.clear();
-        if (hash.empty()) host_osd_push("Achievements paused: disc not recognized", 4000);
-        else rc_client_begin_change_media(game, hash.c_str(), loaded, nullptr);
-        return;
+        if (next != hash) {
+            hash = next;
+            rl_ra_hold(hash.empty());
+            if (hash.empty()) host_osd_push("RetroAchievements paused: disc not recognized", 4000);
+            else rl_ra_load_game_hash(hash.c_str());
+        }
     }
-    rc_client_do_frame(game);
+    rl__ra_frame();
+    ready = !hash.empty() && rl_ra_status() == RL_RA_ACTIVE;
 }
 
 // Bind the optional sidecar to the slot's write time. An old or missing
@@ -116,14 +119,14 @@ static void slot_progress(bool load, int slot) {
         std::string bytes((size_t)len, '\0');
         std::ifstream in(sidecar, std::ios::binary);
         if (in.read(bytes.data(), bytes.size()) && bytes.compare(0, header.size(), header) == 0)
-            rc_client_deserialize_progress_sized(game, (const uint8_t*)bytes.data() + header.size(),
+            rl_ra_state_load((const uint8_t*)bytes.data() + header.size(),
                                                  bytes.size() - header.size());
     } else {
-        size_t n = rc_client_progress_size(game);
+        size_t n = rl_ra_state_size();
         if (!n) return;
         std::string data = header;
         data.resize(header.size() + n);
-        if (rc_client_serialize_progress_sized(game, (uint8_t*)data.data() + header.size(), n) == RC_OK)
+        if (rl_ra_state_save((uint8_t*)data.data() + header.size(), n))
             psx::atomic_write_file(sidecar, data);
     }
 }

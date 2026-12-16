@@ -33,6 +33,8 @@ def check_build(folder, ext):
     for setting in ('PSXRECOMP_FORCE_SETUP_HOST:BOOL=ON','PSXRECOMP_REQUIRE_GAME_C:BOOL=OFF','PSX_SETUP_WIZARD:BOOL=ON'):
         if setting not in cache.splitlines():
             sys.exit(f'Release requires {setting}')
+    if 'AC1_RETROACHIEVEMENTS:BOOL=ON' not in cache:
+        sys.exit('Release manifest requires RetroAchievements support')
     plan = (folder/'build.ninja').read_text().replace(chr(92),'/')
     if 'PSX_HAS_GAME_DISPATCH' in plan or re.search('games/[^/]+/generated/',plan):
         sys.exit('Game code in build graph')
@@ -129,6 +131,8 @@ def check_archive(path):
                      'launcher/mod_panel.inc', 'launcher/mod_settings.cpp', 'launcher/mod_settings.hpp',
                      'launcher/ra/client.cpp', 'launcher/ra/CMakeLists.txt', 'launcher/ra/rcheevos/LICENSE',
                      'launcher/ra/panel.inc', 'launcher/ra/runtime.inc',
+                     'launcher/ra/game_bridge.c', 'launcher/ra/recomp/rl_ra.c',
+                     'launcher/ra/recomp/LICENSE', 'launcher/ra/recomp/cjson/LICENSE',
                      *[f'mods/bundled/psx.presentation.bezel/1.0.0/bezels/{name}.png'
                        for name in ('raven', 'eclipse', 'crown')],
                      'psxrecomp/runtime/src/sio1_link.inc', 'scripts/link_local.py',

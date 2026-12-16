@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include "recomp/rl_retroachievements.h"
 #include <chrono>
 #include <cstring>
 #include <future>
@@ -155,6 +156,7 @@ struct Pending {
     std::future<Reply> result;
     rc_client_server_callback_t callback;
     void* data;
+    rl_ra_http_done_fn complete = nullptr;
 };
 static std::list<Pending> pending;
 static rc_client_t* active = nullptr;
@@ -174,6 +176,17 @@ static void send(const rc_api_request_t* req, rc_client_server_callback_t cb, vo
         cb(&err, data);
     }
 }
+// Use the same HTTPS-only transport for the library's game requests.
+extern "C" int rl__ra_http_builtin_usable(void) { return 1; }
+extern "C" void rl__ra_http_builtin(const char* url, const char* form, const char*,
+                                    const char* agent, rl_ra_http_done_fn done, void* token, void*) {
+    try {
+        pending.push_back({std::async(std::launch::async, request, std::string(url),
+                          std::string(form ? form : ""), std::string(agent)), nullptr, token, done});
+    } catch (...) {
+        done(token, -1, "", 0);
+    }
+}
 void pump() {
     for (auto i = pending.begin(); i != pending.end();) {
         if (i->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) { ++i; continue; }
@@ -182,16 +195,16 @@ void pump() {
         Reply reply;
         try { reply = item.result.get(); } catch (...) {}
         rc_api_server_response_t response{reply.body.c_str(), reply.body.size(), reply.code};
-        item.callback(&response, item.data);
+        if (item.complete) item.complete(item.data, reply.code, reply.body.data(), reply.body.size());
+        else item.callback(&response, item.data);
     }
 }
 void shutdown() {
-    if (!active) return;
     while (!pending.empty()) {
         pending.front().result.wait();
         pump();
     }
-    rc_client_destroy(active);
+    if (active) rc_client_destroy(active);
     active = nullptr;
 }
 rc_client_t* create(rc_client_read_memory_func_t read) {

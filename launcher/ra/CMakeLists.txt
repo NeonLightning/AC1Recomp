@@ -1,6 +1,8 @@
 file(GLOB rc_sources rcheevos/src/api/*.c rcheevos/src/runtime/*.c
      rcheevos/src/client/*.c rcheevos/src/hash/*.c rcheevos/src/util/*.c)
-add_library(ac1_ra STATIC ${rc_sources} client.cpp)
+add_library(ac1_ra STATIC ${rc_sources} client.cpp game_bridge.c recomp/cjson/cJSON.c)
+target_compile_definitions(ac1_ra PRIVATE RL_ACH_WITH_RA RC_CLIENT_SUPPORTS_HASH)
+target_include_directories(ac1_ra PRIVATE recomp/cjson)
 target_include_directories(ac1_ra PRIVATE rcheevos/include)
 file(STRINGS "${PROJECT_SOURCE_DIR}/VERSION" ac1_version LIMIT_COUNT 1)
 target_compile_definitions(ac1_ra PRIVATE AC1_VERSION="${ac1_version}")

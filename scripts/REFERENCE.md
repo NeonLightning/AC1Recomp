@@ -47,6 +47,10 @@ sudo apt-get install build-essential cmake ninja-build libsdl3-dev libfreetype-d
 
 ### RetroAchievements
 
+RetroAchievements support powered by RetroAchievements (retroachievements.org)
+
+The game uses the [RetroAchievements component](https://github.com/elripalda/RecompAchievements/blob/main/docs/retroachievements.md) of Recomp Achievements. AC1Recomp identifies itself by name and version. It uses the original achievement set without modifications and sends requests directly to RetroAchievements. The client does not publish progress or credentials to RecompLauncher.
+
 The main launcher stores one sign-in for all three games. Windows uses Credential Manager. Linux stores the username and login token in a user-only file at `$XDG_CONFIG_HOME/AC1Recomp/ra-token`, defaulting to `~/.config/AC1Recomp/ra-token`. Sign out from the Achievements tab to remove it. Never include that file in a bug report.
 
 Casual mode uses the original disc's RetroAchievements hash and the first 2 MiB of PlayStation RAM plus the 1 KiB scratchpad, including when the 8 MiB enhancement is active. Keep the `.pst.ra` file with each save state to restore achievement progress. Older states and rewind reset in-progress counters. Windows uses WinHTTP and Linux builds need libcurl development files. Configure with `-DAC1_RETROACHIEVEMENTS=OFF` to omit the client.
