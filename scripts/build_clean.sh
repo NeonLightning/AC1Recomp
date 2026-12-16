@@ -1,12 +1,32 @@
 #!/usr/bin/env bash
 # Remove reproducible compiler work trees and incomplete release staging.
-# Keep the installed games, save data, PGO inputs, checkpoints and finished releases.
+# The default mode preserves local data. --all keeps only the Git checkout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-case "${1:-}" in
-    ""|--dry-run) ;;
-    *) echo "usage: $0 [--dry-run]" >&2; exit 2 ;;
-esac
+dry_run=0
+all=0
+for arg in "$@"; do
+    case "$arg" in
+        --all) all=1 ;;
+        --dry-run) dry_run=1 ;;
+        -h|--help)
+            echo "usage: $0 [--all] [--dry-run]"
+            echo "WARNING: --all deletes ALL untracked and ignored files, including saves, discs and local work."
+            exit 0 ;;
+        *) echo "usage: $0 [--all] [--dry-run]" >&2; exit 2 ;;
+    esac
+done
+if (( all )); then
+    # Never clean a parent checkout when running from an exported source tree.
+    if [[ ! -e .git || "$(git rev-parse --show-toplevel)" != "$(pwd -P)" ]]; then
+        echo "Full cleanup requires the AC1Recomp Git checkout root." >&2
+        exit 1
+    fi
+    if (( dry_run )); then
+        exec git clean -ndx -- .
+    fi
+    exec git clean -fdx -- .
+fi
 for dir in build/windows-setup build/windows-emitters build/appimage-setup build-recompiler dist/stage; do
     [[ -d "$dir" ]] || continue
     [[ "$(realpath "$dir")" == "$PWD/$dir" ]] || { echo "Skipping redirected $dir"; continue; }
@@ -18,6 +38,6 @@ for dir in build/windows-setup build/windows-emitters build/appimage-setup build
         echo "Skipping $dir with local game data"
         continue
     fi
-    if [[ "${1:-}" == --dry-run ]]; then echo "would remove $dir"
+    if (( dry_run )); then echo "would remove $dir"
     else rm -rf -- "$dir"; echo "removed $dir"; fi
 done

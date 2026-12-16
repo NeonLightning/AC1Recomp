@@ -92,8 +92,17 @@ new source directory without Git history. Review it before publishing. Release a
 SHA-256 checksums go in `dist/`.
 
 Run `scripts/build_clean.sh --dry-run` to preview removable work directories.
-The cleaner preserves the installed runtimes, trained builds, speed checkpoints,
-and finished releases.
+The default clean keeps the playable builds and finished releases.
+
+**Warning** — `scripts/build_clean.sh --all` permanently deletes every
+untracked and ignored file in this checkout, including local source files,
+saves, settings, discs, generated game code, speed checkpoints, builds and
+releases. Preview with `scripts/build_clean.sh --all --dry-run` and back up
+anything you want to keep outside the checkout before running it.
+
+This uses `git clean -fdx`. Git keeps the repository metadata, tracked files
+and their edits, staged files and nested Git repositories. Other worktrees
+are unaffected.
 
 For the Linux first-run setup image run `scripts/build_appimage.sh`.
 
