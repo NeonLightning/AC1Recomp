@@ -6825,6 +6825,7 @@ static void present_fmv_hd(const FmvHdImage *hd) {
     glClearColor(0.f, 0.f, 0.f, 1.f); glClear(GL_COLOR_BUFFER_BIT);
     int lx, ly, lw, lh;
     letterbox_rect_aspect(ww, wh, hd->w, hd->h, &lx, &ly, &lw, &lh);
+    present_bezel(ww, wh, lx, ly, lw, lh);
     glViewport(lx, ly, lw, lh);
     p_glActiveTexture(PSXGL_TEXTURE0);
     if (!s_fmvhd_tex) glGenTextures(1, &s_fmvhd_tex);
@@ -6880,6 +6881,17 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
         letterbox_rect_aspect(ww, wh, 4, 3, &lx, &ly, &lw, &lh);
     else
         letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
+    /* Keep the bezel outside the original game viewport, even for
+     * movies that update only a band of that viewport. */
+    if (gl_renderer_has_bezel()) {
+        present_bezel(ww, wh, lx, ly, lw, lh);
+        if ((src_h > 0 && src_h < 192) || (content_w > 0 && content_w < src_w)) {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(lx, ly, lw, lh);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDisable(GL_SCISSOR_TEST);
+        }
+    }
     /* Short GP1(07h) bands (MotK FMV is 128 lines) only fill a fraction of
      * NTSC active height on hardware. Stretching them to the full letterbox
      * doubles vertical scale vs horizontal and makes the frame look too wide
@@ -6975,6 +6987,16 @@ void gl_renderer_present_blank(void) {
     int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, ww, wh); glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
+    /* Display-off transitions blank the game, including between movies. */
+    if (gl_renderer_has_bezel()) {
+        int lx, ly, lw, lh;
+        letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
+        present_bezel(ww, wh, lx, ly, lw, lh);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(lx, ly, lw, lh);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDisable(GL_SCISSOR_TEST);
+    }
     pres_record(GL_PRES_BLANK, 0, 0, 0, 0, 0, 0, ww, wh);
     hold_capture_drawable();
     latency_ring_mark(LAT_SWAP_BEGIN);
@@ -9867,6 +9889,7 @@ static void present_bezel(int ww, int wh, int lx, int ly, int lw, int lh) {
     present_set_gamma(s_present_uGamma, 0);
     p_glUniform4f(s_present_uUvRect, 0.0f, 0.0f, 1.0f, 1.0f);
     PRESENT_SCANLINE(0, 0, 0);          /* bezel art is not scanlined */
+    present_set_sharp(0, 0, 0, 0, 0);    /* ignore the previous movie filter */
     p_glBindVertexArray(s_present_vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     p_glBindVertexArray(0);

@@ -53,4 +53,15 @@ assert not (
     / "mods/builtin/packages/psx.presentation.bezel/1.0.0/bezel.png"
 ).exists()
 
+# The movie paths bypass the VRAM presenter. Each must composite the
+# margins before drawing video and saving the frame for hold-last.
+GL = (ROOT / "runtime/src/gpu_gl_renderer.c").read_text(encoding="utf-8")
+for signature in ("static void present_fmv_hd(", "void gl_renderer_present(",
+                  "void gl_renderer_present_blank("):
+    body = GL.split(signature, 1)[1].split("\n}", 1)[0]
+    bezel = body.index("present_bezel(ww, wh, lx, ly, lw, lh);")
+    assert bezel < body.index("hold_capture_drawable()"), signature
+    if "blank" not in signature:
+        assert bezel < body.index("glViewport(lx, ly, lw, lh)"), signature
+
 print("mod-owned bezel guard passed")

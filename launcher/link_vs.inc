@@ -166,6 +166,7 @@ static void panel(int selected) {
         if (ImGui::Button(mode ? "Connect" : "Serve", ImVec2(165*g_ui, 0))) {
             error = connected = false;
             status = mode ? "Connecting..." : "Starting server...";
+            save_mod_features();
             apply_to_game(0);
             save_hub();
             if (!session.start({mode ? "client" : "host", std::to_string(g_link_port),

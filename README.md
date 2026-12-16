@@ -10,9 +10,11 @@ You'll need your own US disc image for each game. Choose a CHD, CUE, or supporte
 
 | Download | How to start |
 | --- | --- |
-| Windows ZIP | Extract everything and open `ArmoredCoreLauncher.exe`. |
-| Linux tar.gz | Extract everything and open `ArmoredCoreLauncher`. |
-| Linux AppImage | Allow the file to run as a program, then open it. |
+| [Windows ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.4/armored-core-recomp-0.2.4-windows-x64.zip) | Extract everything and open `ArmoredCoreLauncher.exe`. |
+| [Linux tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.4/armored-core-recomp-0.2.4-linux-x64.tar.gz) | Extract everything and open `ArmoredCoreLauncher`. |
+| [Linux AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.4/armored-core-recomp-0.2.4-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
+
+These are setup packages. If you're updating, back up your saves and extract the new version into a fresh writable folder. Linux setup requires the [build dependencies](scripts/REFERENCE.md#prerequisites).
 
 Keep the `runtime` folder beside the launcher. If you're using Wine and the Windows launcher closes immediately, try running `bash runtime/Launcher-Wine.sh` from the extracted folder.
 
@@ -26,6 +28,22 @@ Keep the `runtime` folder beside the launcher. If you're using Wine and the Wind
 Choose your controller under **Controls → Scheme → Control device**.
 
 Find your saves under **System → Memory card folder**. Back up that folder before updating. If you use RecompLauncher, back up `recompdata/saves/`.
+
+## Configuring mods
+
+In **Mods**, select a name to see its settings. Tick the box beside the name to enable it for all games. Click **Sync settings to games** to save now, or start a game.
+
+**Video** and **Mods** share the same graphics settings.
+
+- **Internal Resolution** defaults to **4x**. Pick a scale or choose **Auto**. Turning it off returns to native resolution.
+- **CRT Filter** needs a **Screen model** such as **CRT** or **Trinitron** for a visible change. For scanlines, set **Scanlines** to **On** and adjust **Scanline strength**.
+- **Bezel Artwork** fills the side margins when playing in 4:3 on a widescreen display with OpenGL. Choose **Raven**, **Eclipse** or **Crown**, or use **Selected file...** at the bottom of the dropdown to browse for your own image. The preview below the dropdown shows the 4:3 game area. The same bezel applies to all three games and stays visible during movies with side margins. Full-width video covers the artwork.
+
+## RetroAchievements
+
+Open **Achievements** in the main launcher and sign in once for all three games. Leave it blank to play offline. Unlocks and progress appear during play. Sign out in the same tab before switching accounts.
+
+This integration supports [casual mode](https://docs.retroachievements.org/general/recomps-and-decomps). You can keep mods, fast-forward and save states enabled. Hardcore mode and leaderboards are unavailable. An “Unknown Emulator” warning may appear until RetroAchievements registers AC1Recomp.
 
 ## In-game overlay
 

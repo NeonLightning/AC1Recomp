@@ -1322,13 +1322,27 @@ static int discover_project_root(char* out, size_t cap) {
     return 0;
 }
 
+/* Keep source builds in the same CMake tree that launched the wizard.
+ * A packaged setup host lives outside these trees and still uses build-release. */
+static int platform_build_dir(char* out, size_t cap) {
+    char exe_dir[1100];
+#ifdef _WIN32
+    const char* relative = "build/windows";
+#else
+    const char* relative = "build/linux";
+#endif
+    return join_path(out, cap, g_project_root, relative) &&
+           resolve_host_exe_dir(exe_dir, sizeof(exe_dir)) &&
+           host_paths_same_file(out, exe_dir);
+}
+
 static int resolve_build_paths(void) {
     const char* env_name =
         cfg_or(g_cfg->build_dir_env, "PSXRECOMP_BUILD_DIR");
     const char* env = getenv(env_name);
     if (env && env[0]) {
         snprintf(g_build_dir, sizeof(g_build_dir), "%s", env);
-    } else {
+    } else if (!platform_build_dir(g_build_dir, sizeof(g_build_dir))) {
         const char* names[] = {
             cfg_or(g_cfg->build_dir_name, "build"),
             "build-release",
@@ -5280,6 +5294,10 @@ static void host_selfcheck_or_return(const PsxrecompCodegenHostConfig* cfg,
     host_json_str(cfg_or(cfg->display_name, "Game"));
     printf(",\n  \"project_root\": ");
     host_json_str(g_project_root);
+    if (resolve_build_paths()) {
+        printf(",\n  \"build_dir\": ");
+        host_json_str(g_build_dir);
+    }
     printf(",\n  \"expected_bios_stem\": ");
     host_json_str(PSX_EXPECTED_BIOS_STEM);
     printf(",\n  \"expected_bios_id\": ");

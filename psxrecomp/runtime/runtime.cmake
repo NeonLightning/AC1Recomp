@@ -2352,30 +2352,16 @@ function(psxrecomp_add_runtime_target target)
     if(has_game_dispatch)
         target_compile_definitions(${target} PRIVATE PSX_HAS_GAME_DISPATCH=1)
     endif()
-    if(has_game_dispatch_native_ok)
-        # Only the compatibility translation unit needs to know whether the
-        # generated dispatcher supplies the modern exact-range predicate.
-        # Keeping this off the target-wide definitions avoids recompiling the
-        # entire runtime when an existing game regenerates its dispatcher.
-        set_property(SOURCE
-            ${PSXRECOMP_ROOT}/runtime/src/game_dispatch_compat.c
-            APPEND PROPERTY COMPILE_DEFINITIONS
-            PSX_GAME_DISPATCH_HAS_NATIVE_OK=1)
-    endif()
-    if(has_game_dispatch_native_ok_full)
-        set_property(SOURCE
-            ${PSXRECOMP_ROOT}/runtime/src/game_dispatch_compat.c
-            APPEND PROPERTY COMPILE_DEFINITIONS
-            PSX_GAME_DISPATCH_HAS_NATIVE_OK_FULL=1)
-    endif()
-    if(has_game_dispatch_source_page_crc32)
-        # The dispatcher carries the generated-from image's page CRCs; the
-        # compatibility unit must not define the empty fallback beside it.
-        set_property(SOURCE
-            ${PSXRECOMP_ROOT}/runtime/src/game_dispatch_compat.c
-            APPEND PROPERTY COMPILE_DEFINITIONS
-            PSX_GAME_DISPATCH_HAS_SOURCE_PAGE_CRC32=1)
-    endif()
+    # The compatibility source is shared. Keep each dispatcher's flags
+    # local to its target, including when other titles are setup hosts.
+    foreach(feature native_ok native_ok_full source_page_crc32)
+        if(has_game_dispatch_${feature})
+            string(TOUPPER "${feature}" feature_upper)
+            set_property(SOURCE "${PSXRECOMP_ROOT}/runtime/src/game_dispatch_compat.c"
+                APPEND PROPERTY COMPILE_DEFINITIONS
+                "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,${target}>:PSX_GAME_DISPATCH_HAS_${feature_upper}=1>")
+        endif()
+    endforeach()
     if(has_overlay_dispatch)
         target_compile_definitions(${target} PRIVATE PSX_HAS_OVERLAY_DISPATCH=1)
     endif()

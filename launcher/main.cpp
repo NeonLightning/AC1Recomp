@@ -13,6 +13,8 @@
 #include "tinyfiledialogs.h"
 
 #define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_BMP
 #define STBI_ONLY_PNG
 #define STBI_ONLY_TGA
 #include "stb_image.h"
@@ -106,14 +108,7 @@ struct GameState {
     bool multi() const { return edit.size() > 1; }
 };
 
-struct ModFeature {
-    std::string package_id;
-    std::string feature_id;
-    std::string name;
-    std::string description;
-    bool enabled = false;
-    bool dirty = false;
-};
+#include "mod_settings.hpp"
 static std::vector<ModFeature> g_mod_features;
 
 struct KeyDef {
@@ -332,7 +327,8 @@ static fs::path settings_path(int g) { return config_dir(g) / "settings.toml"; }
 static fs::path hub_ini() { return g_exe_dir / "launcher.ini"; }
 static fs::path mod_state_path() {
     const auto staged = g_exe_dir / "build-release" / "mods" / "state.toml";
-    return fs::exists(staged) ? staged : g_exe_dir / "mods" / "state.toml";
+    if (fs::exists(staged) || fs::exists(g_exe_dir / "setup-files.json")) return staged;
+    return g_exe_dir / "mods" / "state.toml";
 }
 
 static fs::path find_root() {
@@ -527,193 +523,18 @@ static void write_hotkeys() {
     d.save(path);
 }
 
-static std::string toml_string(const std::string& text) {
-    const size_t a = text.find('"');
-    const size_t b = text.rfind('"');
-    return a != std::string::npos && b > a ? text.substr(a + 1, b - a - 1) : text;
-}
-
 static void load_mod_features() {
-    g_mod_features.clear();
-    fs::path root = g_root / "psxrecomp" / "mods" / "builtin" / "packages";
-    if (!fs::exists(root)) root = mod_state_path().parent_path() / "bundled";
-    std::error_code ec;
-    if (!fs::exists(root, ec)) return;
-    for (const auto& entry : fs::recursive_directory_iterator(root, ec)) {
-        if (ec || !entry.is_regular_file() || entry.path().filename() != "manifest.toml") continue;
-        std::ifstream in(entry.path());
-        std::string line, package, package_name;
-        struct Parsed { std::string id, name, description; bool enabled = false; };
-        std::vector<Parsed> parsed;
-        Parsed* current = nullptr;
-        bool in_feature = false;
-        while (std::getline(in, line)) {
-            const std::string t = trim(line);
-            if (t == "[[feature]]") {
-                parsed.emplace_back(); current = &parsed.back(); in_feature = true; continue;
-            }
-            if (!t.empty() && t.front() == '[') {
-                current = nullptr; in_feature = false; continue;
-            }
-            const size_t eq = t.find('=');
-            if (eq == std::string::npos) continue;
-            const std::string key = trim(t.substr(0, eq));
-            const std::string value = trim(t.substr(eq + 1));
-            if (key == "id" && package.empty() && !in_feature) package = toml_string(value);
-            else if (key == "name" && package_name.empty() && !in_feature) package_name = toml_string(value);
-            else if (current && key == "id") current->id = toml_string(value);
-            else if (current && key == "name") current->name = toml_string(value);
-            else if (current && key == "description") current->description = toml_string(value);
-            else if (current && key == "default_enabled") current->enabled = value == "true";
-        }
-        for (const auto& feature : parsed) {
-            if (!package.empty() && !feature.id.empty())
-                g_mod_features.push_back({package, feature.id,
-                    feature.name.empty() ? package_name : feature.name,
-                    feature.description, feature.enabled});
-        }
-    }
-    std::sort(g_mod_features.begin(), g_mod_features.end(),
-              [](const ModFeature& a, const ModFeature& b) { return a.name < b.name; });
-
-    TomlDoc state;
-    state.load(mod_state_path());
-    for (ModFeature& feature : g_mod_features) {
-        std::string package, id;
-        bool in_entry = false;
-        for (const std::string& row : state.lines) {
-            const std::string t = trim(row);
-            if (t == "[[feature]]") { package.clear(); id.clear(); in_entry = true; continue; }
-            if (!t.empty() && t.front() == '[') in_entry = false;
-            if (!in_entry) continue;
-            const size_t eq = t.find('=');
-            if (eq == std::string::npos) continue;
-            const std::string key = trim(t.substr(0, eq));
-            const std::string value = trim(t.substr(eq + 1));
-            if (key == "package_id") package = toml_string(value);
-            else if (key == "id") id = toml_string(value);
-            else if (key == "enabled" && package == feature.package_id && id == feature.feature_id) {
-                feature.enabled = value == "true"; break;
-            }
-        }
-    }
+    auto root = mod_state_path().parent_path() / "bundled";
+    if (!fs::exists(root)) root = g_exe_dir / "mods/bundled";
+    if (!fs::exists(root)) root = g_root / "psxrecomp/mods/builtin/packages";
+    g_mod_features = ModSettings::load(root, mod_state_path());
 }
 
-static void save_mod_features() {
-    if (std::none_of(g_mod_features.begin(), g_mod_features.end(),
-                     [](const ModFeature& f) { return f.dirty; })) return;
-    TomlDoc state;
-    state.load(mod_state_path());
-    if (state.lines.empty()) state.lines.push_back("format_version = 2");
-    std::vector<bool> found(g_mod_features.size(), false);
-    for (size_t i = 0; i < state.lines.size();) {
-        if (trim(state.lines[i]) != "[[feature]]") { ++i; continue; }
-        size_t end = i + 1;
-        while (end < state.lines.size() && trim(state.lines[end]).rfind("[", 0) != 0) ++end;
-        std::string package, feature_id;
-        size_t enabled_line = end;
-        for (size_t j = i + 1; j < end; ++j) {
-            const std::string t = trim(state.lines[j]);
-            const size_t eq = t.find('=');
-            if (eq == std::string::npos) continue;
-            const std::string key = trim(t.substr(0, eq));
-            const std::string value = trim(t.substr(eq + 1));
-            if (key == "package_id") package = toml_string(value);
-            else if (key == "id") feature_id = toml_string(value);
-            else if (key == "enabled") enabled_line = j;
-        }
-        for (size_t n = 0; n < g_mod_features.size(); ++n) {
-            const ModFeature& feature = g_mod_features[n];
-            if (!feature.dirty || package != feature.package_id || feature_id != feature.feature_id) continue;
-            if (enabled_line < end)
-                state.lines[enabled_line] = std::string("enabled = ") +
-                                            (feature.enabled ? "true" : "false");
-            else {
-                state.lines.insert(state.lines.begin() + (long)end,
-                                   std::string("enabled = ") +
-                                       (feature.enabled ? "true" : "false"));
-                ++end;
-            }
-            found[n] = true;
-            break;
-        }
-        i = end;
-    }
-    for (size_t n = 0; n < g_mod_features.size(); ++n) {
-        if (found[n] || !g_mod_features[n].dirty) continue;
-        const ModFeature& feature = g_mod_features[n];
-        const bool package_exists = std::any_of(state.lines.begin(), state.lines.end(),
-            [&](const std::string& line) {
-                return trim(line) == ("id = \"" + feature.package_id + "\"");
-            });
-        if (!package_exists) {
-            state.lines.push_back(""); state.lines.push_back("[[package]]");
-            state.lines.push_back("id = \"" + feature.package_id + "\"");
-        }
-        state.lines.push_back(""); state.lines.push_back("[[feature]]");
-        state.lines.push_back("package_id = \"" + feature.package_id + "\"");
-        state.lines.push_back("id = \"" + feature.feature_id + "\"");
-        state.lines.push_back(std::string("enabled = ") +
-                              (feature.enabled ? "true" : "false"));
-    }
-    std::error_code ec;
-    fs::create_directories(mod_state_path().parent_path(), ec);
-    if (state.save(mod_state_path()))
-        for (auto& f : g_mod_features) f.dirty = false;
-}
-
-static void panel_mods();
-
-static void write_internal_resolution_mod_state() {
-    const fs::path path = mod_state_path();
-    std::ifstream in(path);
-    if (!in) return;
-    std::vector<std::string> lines;
-    std::string line;
-    while (std::getline(in, line)) lines.push_back(line);
-
-    const int selected = g_common.res;
-    std::string resolution = selected < 8
-        ? std::to_string(selected + 1) + "x" : kResPresets[selected - 8];
-    const std::string package = "psx.enhancement.internal-resolution";
-    size_t begin = lines.size();
-    for (size_t i = 0; i < lines.size(); ++i) {
-        if (trim(lines[i]) != "[[feature]]") continue;
-        size_t end = i + 1;
-        while (end < lines.size() && trim(lines[end]).rfind("[[", 0) != 0) ++end;
-        bool wanted_package = false, wanted_feature = false;
-        for (size_t j = i + 1; j < end; ++j) {
-            const std::string t = trim(lines[j]);
-            wanted_package |= t == ("package_id = \"" + package + "\"");
-            wanted_feature |= t == "id = \"internal-resolution\"";
-        }
-        if (wanted_package && wanted_feature) { begin = i; break; }
-    }
-    if (begin == lines.size()) return;
-    size_t end = begin + 1;
-    while (end < lines.size() && trim(lines[end]).rfind("[[", 0) != 0) ++end;
-    bool in_values = false, wrote_resolution = false, wrote_dynamic = false;
-    for (size_t i = begin + 1; i < end; ++i) {
-        const std::string t = trim(lines[i]);
-        if (t == "[feature.values]") { in_values = true; continue; }
-        if (t.rfind("resolution =", 0) == 0 && in_values) {
-            lines[i] = "resolution = \"" + resolution + "\"";
-            wrote_resolution = true;
-        } else if (t.rfind("dynamic_resolution =", 0) == 0 && in_values) {
-            lines[i] = std::string("dynamic_resolution = \"") + (g_common.dynres ? "on" : "off") + "\"";
-            wrote_dynamic = true;
-        }
-    }
-    if (!in_values) lines.insert(lines.begin() + (long)end, "[feature.values]"), ++end;
-    if (!wrote_resolution)
-        lines.insert(lines.begin() + (long)end, "resolution = \"" + resolution + "\""), ++end;
-    if (!wrote_dynamic)
-        lines.insert(lines.begin() + (long)end,
-                     std::string("dynamic_resolution = \"") + (g_common.dynres ? "on" : "off") + "\"");
-
-    std::ofstream out(path, std::ios::trunc);
-    if (!out) return;
-    for (const std::string& saved : lines) out << saved << '\n';
+static bool save_mod_features() {
+    if (ModSettings::save(mod_state_path(), g_mod_features)) return true;
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Mods",
+        "Could not save mods/state.toml. Check the file and folder permissions.", nullptr);
+    return false;
 }
 
 // The runtime builds its disc roster from the staged game.toml, so the chosen images go there.
@@ -823,7 +644,6 @@ static void apply_to_game(int g) {
     write_keybinds(g);
     write_inputini(g);
     write_hotkeys();
-    write_internal_resolution_mod_state();
 }
 
 static bool exists(const char* p) {
@@ -879,28 +699,17 @@ static void heading(const char* tag, const char* title) {
     ImGui::Dummy(ImVec2(w, box + 14 * g_ui));
 }
 
-static void panel_mods() {
-    heading("MOD", "MODS");
-    ImGui::TextColored(kMuted,
-        "Built-in enhancements for this install. Changes are saved to mods/state.toml.");
-    ImGui::Dummy(ImVec2(0, 8 * g_ui));
-    if (g_mod_features.empty()) {
-        ImGui::TextColored(kBad, "No mod catalog found. Rebuild once to stage the built-in mods.");
-        return;
-    }
-    for (size_t i = 0; i < g_mod_features.size(); ++i) {
-        ModFeature& feature = g_mod_features[i];
-        ImGui::PushID((int)i);
-        bool enabled = feature.enabled;
-        if (ImGui::Checkbox(feature.name.c_str(), &enabled)) {
-            feature.enabled = enabled;
-            feature.dirty = true;
-        }
-        if (!feature.description.empty() && ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", feature.description.c_str());
-        ImGui::PopID();
-    }
+static void tooltip(const char* text) {
+    if (!text || !*text || !ImGui::BeginTooltip()) return;
+    const float width = std::min(24.0f * ImGui::GetFontSize(), ImGui::GetIO().DisplaySize.x * 0.65f);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
 }
+
+static GLuint load_texture(const fs::path&, int*, int*);
+#include "mod_panel.inc"
 
 static bool g_tip_label_hot = false;
 
@@ -921,7 +730,7 @@ static void row_label(const char* s, float ctrl_w = -1.0f) {
 // Call right after a row's control: shows the help text when the label or control is hovered.
 static void row_tip(const char* tip) {
     if (tip && (g_tip_label_hot || ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)))
-        ImGui::SetTooltip("%s", tip);
+        tooltip(tip);
 }
 
 static void combo_row(const char* label, int* v, const char* const* items, int n, const char* tip = nullptr) {
@@ -975,7 +784,7 @@ static void stepper_row(const char* label, int* v, int lo, int hi, int step, con
     ImGui::SetCursorPosX(cx + fw + gap);
     if (ImGui::Button("+", ImVec2(bw, 0))) *v = std::min(hi, *v + step);
     hot |= ImGui::IsItemHovered();
-    if (tip && (g_tip_label_hot || hot)) ImGui::SetTooltip("%s", tip);
+    if (tip && (g_tip_label_hot || hot)) tooltip(tip);
     ImGui::PopID();
 }
 
@@ -996,7 +805,7 @@ static void path_row(const char* label, char* buf, bool is_disc, bool folder, co
                             ImGui::GetStyle().ItemSpacing.x);
     ImGui::InputTextWithHint("##path", placeholder, buf, kPathCap);
     hot |= ImGui::IsItemHovered();
-    if (tip && hot) ImGui::SetTooltip("%s", tip);
+    if (tip && hot) tooltip(tip);
     ImGui::SameLine();
     if (ImGui::Button("Browse")) {
         if (folder) browse_folder(buf, label);
@@ -1044,14 +853,18 @@ static void panel_display() {
     static const char* const kRend[] = {"Software", "OpenGL (Recommended)", "Vulkan"};
     combo_row("Renderer", &c.renderer, kRend, 3,
               "Graphics backend. OpenGL is recommended; Vulkan and Software are alternatives.");
-    combo_row("Internal resolution", &c.res, kResNames, 16,
-              "Resolution the 3D scene is drawn at. Higher is sharper but needs a faster GPU. Above 4x requires OpenGL.");
-    note("Above 4x: OpenGL only.");
-    check_row("Dynamic resolution", &c.dynres,
-              "Lowers the render resolution automatically when the game would otherwise run slowly.");
-    if (c.dynres)
-        combo_row("Minimum resolution", &c.dynres_min, kResNames, 16,
-                  "The lowest resolution dynamic resolution is allowed to drop to.");
+    if (auto* feature = find_feature("internal-resolution")) {
+        mod_controls(*feature, true);
+    } else {
+        combo_row("Internal resolution", &c.res, kResNames, 16,
+                  "Resolution the 3D scene is drawn at. Higher is sharper but needs a faster GPU. Above 4x requires OpenGL.");
+        note("Above 4x: OpenGL only.");
+        check_row("Dynamic resolution", &c.dynres,
+                  "Lowers the render resolution automatically when the game would otherwise run slowly.");
+        if (c.dynres)
+            combo_row("Minimum resolution", &c.dynres_min, kResNames, 16,
+                      "The lowest resolution dynamic resolution is allowed to drop to.");
+    }
     static const char* const kFull[] = {"Off", "Borderless", "Exclusive"};
     combo_row("Fullscreen", &c.fullscreen, kFull, 3,
               "Off: windowed. Borderless: a fullscreen window at desktop resolution. Exclusive: changes the display mode.");
@@ -1077,12 +890,16 @@ static void panel_graphics() {
     check_row("Geometry precision", &c.geometry,
               "Removes the wobbling polygon vertices of the original hardware (PGXP) for steadier 3D models.");
     check_row("Perspective textures", &c.persp, "Corrects the warped, swimming textures of the original hardware.");
-    static const char* const kScr[] = {"Raw", "CRT", "Composite", "Trinitron"};
-    combo_row("Screen model", &c.screen, kScr, 4,
-              "Display shader preset. Raw applies nothing; the others imitate those kinds of screen.");
-    check_row("Scanlines", &c.scanlines, "Draws CRT-style scanlines over the picture.");
-    if (c.scanlines)
-        stepper_row("Scanline strength", &c.scan_strength, 0, 100, 5, "How dark the scanlines are.");
+    if (auto* feature = find_feature("crt-filter")) {
+        mod_controls(*feature, true);
+    } else {
+        static const char* const kScr[] = {"Raw", "CRT", "Composite", "Trinitron"};
+        combo_row("Screen model", &c.screen, kScr, 4,
+                  "Display shader preset. Raw applies nothing; the others imitate those kinds of screen.");
+        check_row("Scanlines", &c.scanlines, "Draws CRT-style scanlines over the picture.");
+        if (c.scanlines)
+            stepper_row("Scanline strength", &c.scan_strength, 0, 100, 5, "How dark the scanlines are.");
+    }
     stepper_row("Field of view", &c.fov, 50, 200, 5,
                 "Widens or narrows the 3D projection. 100% matches the original game.");
     ImGui::Spacing();
@@ -1320,7 +1137,7 @@ static void panel_hotkeys() {
                 }
                 if (waiting) ImGui::PopStyleColor();
                 if (ImGui::IsItemHovered() && g_hot_capture < 0) {
-                    ImGui::SetTooltip("Click to rebind, right-click to unbind");
+                    tooltip("Click to rebind, right-click to unbind");
                     if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
                         if (col == 0) g_hot[i].clear();
                         else g_hotpad[i] = 0;
@@ -1342,6 +1159,10 @@ static bool g_own_launcher = false;
 static int g_launch = -1;
 
 #include "link_vs.inc"
+#ifdef AC1_RETROACHIEVEMENTS
+#include "ra/client.hpp"
+#include "ra/panel.inc"
+#endif
 
 static void panel_game(int g) {
     GameState& s = g_state[g];
@@ -1651,6 +1472,9 @@ int main(int argc, char** argv) {
     bool running = true;
     refresh_pads();
     while (running && g_launch < 0) {
+#ifdef AC1_RETROACHIEVEMENTS
+        Achievements::pump();
+#endif
         bool linking = false;
 #if defined(__linux__) || defined(_WIN32)
         LinkVS::update(LinkVS::lookup);
@@ -1878,6 +1702,14 @@ int main(int argc, char** argv) {
                 ImGui::EndTabItem();
             }
 #endif
+#ifdef AC1_RETROACHIEVEMENTS
+            if (ImGui::BeginTabItem("Achievements", nullptr, flag(7))) {
+                panel_begin("p_achievements", ImGui::GetContentRegionAvail().x);
+                AchievementPanel::draw();
+                ImGui::EndChild();
+                ImGui::EndTabItem();
+            }
+#endif
             ImGui::EndTabBar();
             first_tab = -1;
         }
@@ -1893,12 +1725,12 @@ int main(int argc, char** argv) {
             ImGui::SameLine();
             if (ImGui::Button("Sync settings to games")) {
                 save_hub();
-                save_mod_features();
+                const bool saved = save_mod_features();
                 for (int g = 0; g < kGameCount; ++g) apply_to_game(g);
-                g_synced_until = SDL_GetTicks() / 1000.0 + 3.0;
+                if (saved) g_synced_until = SDL_GetTicks() / 1000.0 + 3.0;
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Writes these settings, controls and hotkeys into every game's own launcher settings now.");
+                tooltip("Writes these settings, controls and hotkeys into every game's own launcher settings now.");
             if (SDL_GetTicks() / 1000.0 < g_synced_until) {
                 ImGui::SameLine();
                 ImGui::AlignTextToFramePadding();
@@ -1953,6 +1785,9 @@ int main(int argc, char** argv) {
             SDL_Delay(linking ? 120 : 45);
     }
 
+#ifdef AC1_RETROACHIEVEMENTS
+    Achievements::shutdown();
+#endif
     save_hub();
     save_mod_features();
     for (int g = 0; g < kGameCount; ++g) apply_to_game(g);
@@ -1961,6 +1796,7 @@ int main(int argc, char** argv) {
     LinkVS::lookup.close();
     LinkVS::session.close();
 #endif
+    clear_bezel_preview();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();

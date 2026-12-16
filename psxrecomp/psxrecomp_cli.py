@@ -1761,6 +1761,9 @@ def _cmake_configure(
             "(ensure cmake-clang-v1 bin is active)"
         )
 
+    # Preserve the platform tree's compiler, toolchain and cached build flags.
+    if cache_file.is_file() and build_dir in (project_root / "build/linux", project_root / "build/windows"):
+        clang_c = clang_cxx = None
     compiler_args: list[str] = []
     if clang_c is not None:
         compiler_args.append(f"-DCMAKE_C_COMPILER={clang_c}")
@@ -2259,6 +2262,8 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
     prune_raw = (getattr(args, "prune_after", None) or "").strip()
     if prune_raw:
         modes = {m.strip() for m in prune_raw.split(",") if m.strip()}
+        if build_dir in (project_root / "build/linux", project_root / "build/windows"):
+            modes.discard("build-intermediates")
         progress.phase("prune", pct=0.97, message="Pruning toolchain / build bulk...")
         prune_after_rebuild(project_root, build_dir, modes, progress)
 

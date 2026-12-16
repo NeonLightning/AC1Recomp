@@ -1093,7 +1093,15 @@ static void post_load_probe_on_vblank(int turbo_active, int present_reached) {
  * longjmp). Clears present latches and forces the next vblank to show the
  * restored VRAM — including a blank if display was disabled in the snapshot. */
 static void savestate_input_guard_arm(void);
+
+#ifdef AC1_RETROACHIEVEMENTS
+#include "../../../launcher/ra/runtime.inc"
+#endif
 extern "C" void psx_frontend_on_savestate_notify(int is_load, int slot, int ok) {
+#ifdef AC1_RETROACHIEVEMENTS
+    if (ok) Achievements::slot_progress(is_load != 0, slot);
+#endif
+
     char buf[64];
     const int disp = slot + 1;
     if (!is_load && ok)
@@ -1125,6 +1133,10 @@ extern "C" void psx_frontend_on_savestate_refused(int is_load, int slot,
 }
 
 extern "C" void psx_frontend_on_savestate_loaded(void) {
+#ifdef AC1_RETROACHIEVEMENTS
+    if (Achievements::ready) rc_client_reset(Achievements::game);
+#endif
+
     ++s_fmv_timeline_epoch;
     psx_local_mouse_reset();
     mod_runtime_on_savestate_loaded();
@@ -11981,6 +11993,10 @@ extern "C" int psx_dynres_status_json(char *out, int cap) {
 
 
 static void sdl_vblank_present(void) {
+#ifdef AC1_RETROACHIEVEMENTS
+    if (Achievements::game && !psx_netplay_is_resimulating()) Achievements::tick();
+#endif
+
     sync_guest_cadence_to_video_standard();
     NetplayVblankEpilogue ep = sdl_vblank_present_body();
     render_thread_vblank();
@@ -22561,6 +22577,10 @@ session_reboot:
         *session.selected = disc;
         *session.mounted = path;
         *session.resolved = path;
+#ifdef AC1_RETROACHIEVEMENTS
+        if (Achievements::game) Achievements::pending_disc = path;
+#endif
+
         auto settings = PSXRecompV4::load_user_settings(session.settings);
         if (!settings.parse_error) {
             settings.disc_index = disc;
@@ -23172,6 +23192,10 @@ session_reboot:
     }
     /* Register vblank presentation callback. */
     gpu_set_vblank_callback(sdl_vblank_present);
+#ifdef AC1_RETROACHIEVEMENTS
+    if (!g_headless) Achievements::start(resolved_disc.string());
+#endif
+
 
     /* Delay-sync LAN (recomp-net). Menu/lobby UI is later work — CLI/env only.
      * Must start after SDL so local pad capture has devices; before the guest
@@ -23832,6 +23856,11 @@ session_reboot:
                    g_slice_exit_iter, g_slice_exit_dispatchable, g_slice_exit_dirty,
                    g_slice_exit_in_text, g_slice_exit_want); }
 
+#ifdef AC1_RETROACHIEVEMENTS
+    Achievements::shutdown();
+    Achievements::game = nullptr;
+    Achievements::ready = false;
+#endif
     shutdown_runtime();
     if (g_gl_active) gl_renderer_shutdown();
     SDL_DestroyTexture(sdl_texture);   /* NULL-safe in GL mode */

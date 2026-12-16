@@ -126,6 +126,11 @@ def check_archive(path):
             sys.exit('Missing Wine launcher')
         for item in ['README.txt','recomplauncher.json','scripts/recomplauncher.py','setup-files.json',
                      'launcher/link_vs.inc', 'psxrecomp/runtime/include/link_pad.hpp',
+                     'launcher/mod_panel.inc', 'launcher/mod_settings.cpp', 'launcher/mod_settings.hpp',
+                     'launcher/ra/client.cpp', 'launcher/ra/CMakeLists.txt', 'launcher/ra/rcheevos/LICENSE',
+                     'launcher/ra/panel.inc', 'launcher/ra/runtime.inc',
+                     *[f'mods/bundled/psx.presentation.bezel/1.0.0/bezels/{name}.png'
+                       for name in ('raven', 'eclipse', 'crown')],
                      'psxrecomp/runtime/src/sio1_link.inc', 'scripts/link_local.py',
                      'scripts/link_network.py', 'scripts/link_windows.py',
                      'overlay_toolchain/python/python.exe' if win else 'overlay_toolchain/python/bin/python3',

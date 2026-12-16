@@ -7,6 +7,8 @@ See the [quick start](../README.md) for installation and multiplayer. Run build 
 - [Creating release packages](#creating-an-end-user-release-package)
 - [In-game overlay options](../README.md#in-game-overlay)
 - [Launcher settings](#launcher-configuration)
+- [RetroAchievements](#retroachievements)
+- [Bezel images](../UI_ASSETS.md#bezel-artwork)
 
 ## RecompLauncher
 
@@ -34,14 +36,20 @@ For Project Phantasma use `--acpp=...` and `--title=project-phantasma`. For Mast
 
 #### Linux (Arch Linux / Manjaro)
 ```bash
-sudo pacman -S base-devel cmake ninja sdl3 freetype2 harfbuzz libpng zlib openssl vulkan-headers shaderc
+sudo pacman -S base-devel cmake ninja sdl3 freetype2 harfbuzz libpng zlib openssl curl vulkan-headers shaderc
 ```
 
 #### Linux (Ubuntu / Debian 24.04+)
 ```bash
 sudo apt-get update
-sudo apt-get install build-essential cmake ninja-build libsdl3-dev libfreetype-dev libharfbuzz-dev libpng-dev zlib1g-dev libssl-dev libvulkan-dev glslc
+sudo apt-get install build-essential cmake ninja-build libsdl3-dev libfreetype-dev libharfbuzz-dev libpng-dev zlib1g-dev libssl-dev libcurl4-openssl-dev libvulkan-dev glslc
 ```
+
+### RetroAchievements
+
+The main launcher stores one sign-in for all three games. Windows uses Credential Manager. Linux stores the username and login token in a user-only file at `$XDG_CONFIG_HOME/AC1Recomp/ra-token`, defaulting to `~/.config/AC1Recomp/ra-token`. Sign out from the Achievements tab to remove it. Never include that file in a bug report.
+
+Casual mode uses the original disc's RetroAchievements hash and the first 2 MiB of PlayStation RAM plus the 1 KiB scratchpad, including when the 8 MiB enhancement is active. Keep the `.pst.ra` file with each save state to restore achievement progress. Older states and rewind reset in-progress counters. Windows uses WinHTTP and Linux builds need libcurl development files. Configure with `-DAC1_RETROACHIEVEMENTS=OFF` to omit the client.
 
 ### Compiling
 
@@ -129,14 +137,8 @@ OpenBIOS image and license are included; a retail PS1 BIOS dump is not included.
 
 ## Launcher Configuration
 
-When starting the application without skipping the launcher, the GUI offers additional configuration tabs:
+Select a game in the main launcher. **Game** manages disc setup. **Video**, **Audio**, **Controls** and **System** manage playback, input and saves. See the [player guide](../README.md#configuring-mods) for graphics options and the [in-game menu](../README.md#in-game-overlay) for changes during play.
 
-- **Display Panel**: Select the graphics renderer, aspect ratio, internal resolution, VSync, scanlines, frame interpolation, Skip FMVs, geometry precision, and other presentation settings.
-- **Controller Configuration**:
-  - Rebind individual keyboard keys and controller buttons.
-  - Set per-controller stick deadzone percentage.
-  - Toggle **Dual analog mode** and **Duplicate face buttons on shoulders** with an on-screen reference legend.
-- **Audio & System**: Mute or adjust audio, select host frequency, choose the savestate slot, manage memory cards, and switch disc images.
-- **System settings**: Choose **Fast boot** to skip the BIOS startup sequence and **HLE BIOS** to enable high-level BIOS services; these match the in-game controls and persist in `settings.toml`.
+In **Mods**, the checkbox enables a feature and the name opens its options. **Video** and **Mods** edit the same resolution and CRT settings. Hover over a control for help. Use **Sync settings to games** to save changes before launching. **Link VS** also saves the selected mods before starting a session.
 
-Settings are saved automatically to [game.toml](../games/armored-core/game.toml) defaults and your user profile in `settings.toml`.
+Source builds store mod selections in `build/linux/mods/state.toml` or `build/windows/mods/state.toml`. Extracted setup packages use `runtime/build-release/mods/state.toml`. If you move an installation, select any artwork or texture folders again to update their paths.

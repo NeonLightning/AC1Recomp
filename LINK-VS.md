@@ -2,7 +2,9 @@
 
 ## Host and client
 
-Run `./scripts/Launcher.sh` for Linux or `./scripts/Launcher-Wine.sh` for the Windows build under Wine on each PC. Choose Armored Core, check the disc in **Game**, then select **Link VS**.
+For a downloaded release, complete setup for Armored Core on both PCs first. Open the main launcher and choose **Link VS**. Check your controller and mod selections before starting the session.
+
+For a source build, run `./scripts/Launcher.sh` for Linux or `./scripts/Launcher-Wine.sh` for the Windows build under Wine on each PC. Choose Armored Core, check the disc in **Game**, then select **Link VS**.
 
 1. Choose **Host** to see LAN addresses and the public IPv4 address. The latter uses api.ipify.org. If the lookup fails you can still play locally.
 2. Pick a TCP port (default 9418, range 1–65535) and click **Serve**. Share the IP and port with the other player.

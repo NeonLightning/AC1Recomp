@@ -123,6 +123,7 @@ psxrecomp_add_game_runtime(psx-master-of-arena
 set(AC_IMGUI "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/src/third_party/imgui")
 add_executable(psx-launcher
     launcher/main.cpp
+    launcher/mod_settings.cpp
     recomp-ui/src/third_party/tinyfiledialogs.c
     ${AC_IMGUI}/imgui.cpp
     ${AC_IMGUI}/imgui_draw.cpp
@@ -184,4 +185,19 @@ if(EXISTS "${AC_ICON_DIR}/ac1.png")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${AC_ICON_DIR}/ac1.png" "$<TARGET_FILE_DIR:psx-launcher>/assets/ac1.png"
         VERBATIM)
+endif()
+
+# Optional RetroAchievements client shared by the launcher and game processes.
+option(AC1_RETROACHIEVEMENTS "Enable casual RetroAchievements support" ON)
+if(AC1_RETROACHIEVEMENTS AND NOT WIN32)
+    find_package(CURL QUIET)
+    if(NOT CURL_FOUND)
+        message(WARNING "RetroAchievements disabled because libcurl development files are missing")
+        set(AC1_RETROACHIEVEMENTS OFF)
+    endif()
+endif()
+if(AC1_RETROACHIEVEMENTS)
+    add_subdirectory(launcher/ra)
+    set_property(SOURCE launcher/main.cpp psxrecomp/runtime/src/main.cpp APPEND
+                 PROPERTY COMPILE_DEFINITIONS AC1_RETROACHIEVEMENTS)
 endif()

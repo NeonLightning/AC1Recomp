@@ -1,0 +1,236 @@
+// Shared by the Mods tab and Video so both views edit a single selection.
+static ModFeature* find_feature(const char* id) {
+    for (auto& f : g_mod_features)
+        if (f.feature_id == id) return &f;
+    return nullptr;
+}
+
+static void option_control(ModFeature& feature, ModOption& opt) {
+    ImGui::PushID(opt.id.c_str());
+    auto* blocker = feature.option(opt.disabled_by);
+    const bool blocked = blocker && blocker->value == "true";
+    ImGui::BeginDisabled(blocked);
+    ImGui::TextWrapped("%s", opt.label.c_str());
+    bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    std::string next = opt.value;
+    if (opt.type == "choice") {
+        const char* preview = opt.value.c_str();
+        for (const auto& choice : opt.choices)
+            if (choice.value == opt.value) preview = choice.label.c_str();
+        if (ImGui::BeginCombo("##choice", preview, ImGuiComboFlags_HeightLarge)) {
+            for (const auto& choice : opt.choices) {
+                const bool selected = choice.value == opt.value;
+                if (ImGui::Selectable(choice.label.c_str(), selected)) next = choice.value;
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+    } else if (opt.type == "boolean") {
+        bool value = opt.value == "true";
+        if (ImGui::Checkbox("On", &value)) next = tf(value);
+    } else if (opt.type == "integer") {
+        int value = std::atoi(opt.value.c_str());
+        if (ImGui::SliderInt("##number", &value, opt.minimum, opt.maximum, "%d", ImGuiSliderFlags_AlwaysClamp))
+            next = std::to_string(value);
+    } else if (opt.type == "decimal") {
+        bool use_default = opt.value == "default";
+        if (ImGui::Checkbox("Game default", &use_default))
+            next = use_default ? "default" : std::to_string(opt.minimum);
+        if (!use_default) {
+            float value = (float)std::atof(next.c_str());
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::SliderFloat("##factor", &value, (float)opt.minimum, (float)opt.maximum,
+                                   "%.2fx", ImGuiSliderFlags_AlwaysClamp)) {
+                char text[24];
+                std::snprintf(text, sizeof(text), "%.2f", value);
+                next = text;
+            }
+        }
+    }
+    hovered |= ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+    ImGui::EndDisabled();
+    if (hovered && !opt.description.empty()) tooltip(opt.description.c_str());
+    if (next != opt.value) {
+        opt.value = next;
+        opt.dirty = feature.dirty = true;
+    }
+    ImGui::Spacing();
+    ImGui::PopID();
+}
+
+// Keep only the current artwork resident. Failed loads are cached until reselected.
+static GLuint bezel_texture = 0;
+static std::string bezel_path;
+
+static void clear_bezel_preview() {
+    if (bezel_texture) glDeleteTextures(1, &bezel_texture);
+    bezel_texture = 0;
+    bezel_path.clear();
+}
+
+static void bezel_preview(const std::string& path) {
+    if (path != bezel_path || (path.empty() && bezel_texture)) {
+        clear_bezel_preview();
+        bezel_path = path;
+        int w, h;
+        if (!path.empty()) bezel_texture = load_texture(fs::path(path), &w, &h);
+    }
+    if (path.empty()) return;
+    if (!bezel_texture) {
+        ImGui::TextWrapped("Preview unavailable. Check the image file or choose another.");
+        return;
+    }
+    // Match the renderer's full-window artwork with a centered 4:3 viewport.
+    const float width = std::min(ImGui::GetContentRegionAvail().x, 384.f * g_ui);
+    const float height = width * 9.f / 16.f;
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImGui::Image((ImTextureID)(intptr_t)bezel_texture, ImVec2(width, height));
+    auto* draw = ImGui::GetWindowDrawList();
+    const ImVec2 a(pos.x + width / 8, pos.y);
+    const ImVec2 b(pos.x + width * 7 / 8, pos.y + height);
+    draw->AddRectFilled(a, b, IM_COL32(16, 24, 32, 255));
+    draw->AddRect(a, b, IM_COL32(54, 74, 88, 255));
+    const char* label = "4:3 game area";
+    const auto size = ImGui::CalcTextSize(label);
+    if (size.x < b.x - a.x)
+        draw->AddText(ImVec2(pos.x + (width - size.x) / 2, pos.y + (height - size.y) / 2),
+                      IM_COL32(152, 174, 191, 255), label);
+}
+
+static void resource_control(ModFeature& feature, ModResource& res) {
+    ImGui::PushID(&res);
+    ImGui::TextWrapped("%s", res.label.c_str());
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) tooltip(res.description.c_str());
+    const bool bezel = feature.feature_id == "bezel" && res.id == "artwork";
+    bool browse = false;
+    if (bezel) {
+        struct Preset { const char* name; const char* file; };
+        static constexpr Preset presets[] = {
+            {"Raven - Armored Core", "raven.png"},
+            {"Eclipse - Project Phantasma", "eclipse.png"},
+            {"Crown - Master of Arena", "crown.png"},
+        };
+        const auto dir = feature.directory / "bezels";
+        const char* preview = nullptr;
+        for (const auto& item : presets)
+            if ((dir / item.file).generic_string() == res.path) preview = item.name;
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##bezel", preview ? preview :
+                (res.path.empty() ? "Select a bezel" : "Selected file..."))) {
+            for (const auto& item : presets) {
+                const auto file = dir / item.file;
+                std::error_code ec;
+                ImGui::BeginDisabled(!fs::is_regular_file(file, ec));
+                if (ImGui::Selectable(item.name, preview == item.name)) {
+                    clear_bezel_preview();
+                    res.path = file.generic_string();
+                    res.dirty = feature.dirty = true;
+                }
+                ImGui::EndDisabled();
+            }
+            browse = ImGui::Selectable("Selected file...", !preview && !res.path.empty());
+            ImGui::EndCombo();
+        }
+        bezel_preview(res.path);
+        if (!preview && !res.path.empty()) ImGui::TextWrapped("%s", res.path.c_str());
+        ImGui::TextWrapped("Use OpenGL with a 4:3 game image on a 16:9 display to see both panels.");
+    }
+    if (!bezel && !res.path.empty()) ImGui::TextWrapped("%s", res.path.c_str());
+    const bool folder = res.format == "directory";
+    if (browse || (!bezel && ImGui::Button(folder ? "Choose folder" : "Choose file"))) {
+        const std::string start = dialog_start(res.path.c_str());
+        std::vector<std::string> patterns;
+        for (size_t i = 0; i < res.patterns.size();) {
+            const size_t end = res.patterns.find(',', i);
+            patterns.push_back(res.patterns.substr(i, end - i));
+            if (end == std::string::npos) break;
+            i = end + 1;
+        }
+        std::vector<const char*> filters;
+        for (const auto& pattern : patterns) filters.push_back(pattern.c_str());
+        const char* path = folder ? tinyfd_selectFolderDialog(res.label.c_str(), start.c_str())
+            : tinyfd_openFileDialog(res.label.c_str(), start.c_str(), (int)filters.size(),
+                                    filters.data(), res.label.c_str(), 0);
+        if (path && *path) {
+            if (bezel) bezel_path.clear();
+            res.path = path;
+            res.dirty = feature.dirty = true;
+        }
+    }
+    if (!res.path.empty()) {
+        if (!bezel) ImGui::SameLine();
+        if (ImGui::Button("Clear")) {
+            if (bezel) bezel_path.clear();
+            res.path.clear();
+            res.dirty = feature.dirty = true;
+        }
+    }
+    ImGui::Spacing();
+    ImGui::PopID();
+}
+
+static void mod_controls(ModFeature& f, bool compact) {
+    ImGui::PushID(f.package_id.c_str());
+    if (compact) {
+        if (ImGui::Checkbox(f.name.c_str(), &f.enabled)) f.dirty = true;
+        if (ImGui::IsItemHovered()) tooltip(f.description.c_str());
+    }
+    if (!compact || f.enabled) {
+        ImGui::BeginDisabled(!f.enabled);
+        for (auto& opt : f.options) option_control(f, opt);
+        for (auto& res : f.resources) resource_control(f, res);
+        if (!compact && !f.options.empty() && ImGui::Button("Reset options")) {
+            for (auto& opt : f.options) {
+                opt.value = opt.initial;
+                opt.dirty = f.dirty = true;
+            }
+        }
+        ImGui::EndDisabled();
+    }
+    ImGui::PopID();
+}
+
+static void panel_mods() {
+    heading("MOD", "MODS");
+    if (g_mod_features.empty()) {
+        ImGui::TextWrapped("No mod catalog found. Rebuild once to stage the built-in mods.");
+        return;
+    }
+    ImGui::TextWrapped("Select a mod to see its settings. Tick the box to enable it for all games.");
+    ImGui::Spacing();
+    static size_t selected = []() -> size_t {
+        auto* resolution = find_feature("internal-resolution");
+        return resolution ? resolution - g_mod_features.data() : 0;
+    }();
+    const float width = ImGui::GetContentRegionAvail().x;
+    const bool stack = width < 490 * g_ui;
+    ImGui::BeginChild("mod_list", ImVec2(stack ? 0 : std::min(width * .46f, 295 * g_ui),
+                      stack ? ImGui::GetFrameHeightWithSpacing() * 5 : 0), ImGuiChildFlags_Borders);
+    for (size_t i = 0; i < g_mod_features.size(); ++i) {
+        auto& f = g_mod_features[i];
+        ImGui::PushID((int)i);
+        if (ImGui::Checkbox("##enabled", &f.enabled)) {
+            f.dirty = true;
+            selected = i;
+        }
+        bool hot = ImGui::IsItemHovered();
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        if (ImGui::Selectable(f.name.c_str(), selected == i)) selected = i;
+        if (hot || ImGui::IsItemHovered()) tooltip(f.description.c_str());
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+    if (!stack) ImGui::SameLine();
+    ImGui::BeginChild("mod_options", ImVec2(0, 0), ImGuiChildFlags_Borders);
+    auto& f = g_mod_features[selected];
+    ImGui::TextColored(kCyan, "%s", f.name.c_str());
+    ImGui::TextWrapped("%s", f.description.c_str());
+    ImGui::Spacing();
+    if (f.options.empty() && f.resources.empty()) ImGui::TextDisabled("This mod has no additional settings.");
+    else if (!f.enabled) ImGui::TextColored(kAmber, "Enable this mod to edit its settings.");
+    ImGui::Separator();
+    mod_controls(f, false);
+    ImGui::EndChild();
+}

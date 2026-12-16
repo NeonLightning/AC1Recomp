@@ -4,6 +4,18 @@ This document details the asset names, search paths, supported image formats, an
 
 ---
 
+## Bezel artwork
+
+Open **Mods → Bezel Artwork**, enable the checkbox and choose an image. The preview shows the area a 4:3 game covers on a 16:9 screen. Choose **Selected file...** to open a PNG, JPEG or BMP. Cancelling keeps the previous selection. Use **Clear** to return to black margins.
+
+| Preset | Theme | File |
+| --- | --- | --- |
+| Raven | Armored Core | `raven.png` |
+| Eclipse | Project Phantasma | `eclipse.png` |
+| Crown | Master of Arena | `crown.png` |
+
+The [bundled images](psxrecomp/mods/builtin/packages/psx.presentation.bezel/1.0.0/bezels) are 1920×1080 PNGs. For a matching design, put the artwork in the outer 240 pixels on each side. OpenGL scales the image to the window with linear filtering and draws the game over it. Movies use their own aspect ratio, so the visible margins can change.
+
 ## Asset Storage Locations
 
 The runtime searches for custom UI assets in any of the following directories (relative to the executable or project root):
