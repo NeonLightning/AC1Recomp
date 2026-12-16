@@ -1778,6 +1778,31 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
     std::string migration_error;
     if (!migrate_legacy_video_settings(s.manager, root.parent_path() / "settings.toml", &migration_error))
         std::fprintf(stderr, "psxrecomp: %s\n", migration_error.c_str());
+    /* Managed launches may override bundled features for this session.
+     * Leave the player's choices and unrelated packages alone when unset.
+     * The package manager validates option values against the installed catalog. */
+    if (std::getenv("RECOMPLAUNCHER_DATA")) {
+        static const struct {
+            const char *variable, *package, *feature, *option;
+        } controls[] = {
+            {"AC1_RL_RESOLUTION", "psx.enhancement.internal-resolution", "internal-resolution", "resolution"},
+            {"AC1_RL_CRT", "psx.enhancement.crt-filter", "crt-filter", "screen_model"},
+            {"AC1_RL_AUDIO", "psx.enhancement.enhanced-audio", "enhanced-audio", nullptr},
+            {"AC1_RL_LOADING", "psx.enhancement.fast-loading", "fast-loading", nullptr},
+            {"AC1_RL_REWIND", "psx.feature.rewind", "rewind", nullptr},
+        };
+        for (const auto& control : controls) {
+            const char *value = std::getenv(control.variable);
+            if (!value || !*value) continue;
+            const bool enable = std::strcmp(value, "off") != 0;
+            if ((enable && control.option && !s.manager.set_feature_option(
+                     control.package, control.feature, control.option, value, &s.error)) ||
+                !s.manager.set_feature_enabled(control.package, control.feature, enable, &s.error)) {
+                if (error) *error = s.error;
+                return false;
+            }
+        }
+    }
     /* A manifest that fails to parse used to be skipped in silence, so a mod
      * author's typo produced a mod that simply did not exist. Name every one. */
     for (const std::string& scan_error : s.manager.scan_errors())

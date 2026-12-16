@@ -1388,6 +1388,14 @@ void psx_check_interrupts(CPUState* cpu) {
     if (!in_exception && (i_stat & i_mask) == 0 && sw_pending == 0 &&
         !s_defer_switch_pending) {
 #if !defined(PSX_OBSERVATION_TIME) || !PSX_OBSERVATION_TIME
+#if defined(PSX_TURBO_WAIT_HEADER) && !defined(PSX_COSIM) && !defined(PSX_OBSERVATION_TIME)
+        uint32_t wait_pc = g_dirty_safe_resume_pc ? g_dirty_safe_resume_pc : s_compiled_interrupt_resume_pc;
+        if (!np_active && (wait_pc == 0x80028EF4u || wait_pc == 0x80029AF0u ||
+                           wait_pc == 0x80029B40u)) {
+            extern void psx_title_load_wait(CPUState*, uint32_t);
+            psx_title_load_wait(cpu, wait_pc);
+        }
+#endif
         if (g_idle_skip_enabled > 0) {
             uint32_t check_pc = g_dirty_safe_resume_pc ? g_dirty_safe_resume_pc
                                                        : s_compiled_interrupt_resume_pc;

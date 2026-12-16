@@ -14,7 +14,9 @@ See the [quick start](../README.md) for installation and multiplayer. Run build 
 
 RecompLauncher support starts with 0.2.2. The standalone launcher remains available.
 
-Choose a title and supply your own US CHD, CUE with its BIN, or raw BIN. Master of Arena needs both discs in order. Setup verifies the data track and builds each selected title locally. Linux needs the native build tools below. Windows may download a compiler. Leave the original disc images available for future setup requests.
+Choose a title and supply your own US CHD, CUE with its BIN, or raw BIN. Master of Arena needs both discs in order. Setup verifies the data track and builds each selected title locally. Linux needs the native build tools below. Windows may download a compiler. Setup retains the verified tracks for future builds. Keep your originals as a backup. A successful setup writes `games/prepared.json` in the data folder with the titles built for this SDK. Each game also has a separate completion marker.
+
+RecompLauncher installs the bundled mods during setup. The **Bundled mods** settings pass optional launch arguments. The runtime applies them through its package manager. Use **Open Mods Folder** for local packages under `mods/packages`. The native RecompLauncher Mods tab requires a compatible Thunderstore or GameBanana listing.
 
 RecompLauncher sets `RECOMPLAUNCHER_DATA` to the installation’s `recompdata` folder. The three games share `settings.toml`, `saves/` (memory cards and save states) and `mods/`. Look in `logs/setup.log` for build details. Disc copies and generated code live in `games/<title>/`. Build intermediates go in `cache/build/`. Back up `saves/` separately. Save states can require the same runtime profile that created them.
 
@@ -76,7 +78,9 @@ the combined launcher, choose a title and legal disc image, and use
 `games/*/generated/` directory and rebuilds the full game. Generated files stay
 ignored; only original runtime/UI code and project configuration are published.
 
-Armored Core uses the USA `SCUS-94182` disc.
+Armored Core requires the original USA v1.0 disc `SCUS-94182`. The USA v1.1 reprint `SLUS-01323` is unsupported. The expected raw BIN has SHA-1 `13ca2ba5279ddf6cef410bea1d2184d5afb1c284`. See the [disc hashes](https://titlescreen.org/release/rkamfg3v/armored-core) and [revision list](https://memoriacosmica.foroactivo.com/t112-revisiones-de-juegos).
+
+The offline Armored Core runtime accelerates card reads and the Raven’s Nest loading sequence. Set `AC1_FAST_SAVE_LOAD=0` or turn off **Faster save loading** in RecompLauncher to compare with normal timing.
 
 Armored Core: Master of Arena uses the USA `SLUS-01030` (Disc 1) and
 `SLUS-01081` (Disc 2) profile; pick the disc in its launcher's Disc Selection.
@@ -143,6 +147,19 @@ OpenBIOS image and license are included; a retail PS1 BIOS dump is not included.
 
 Select a game in the main launcher. **Game** manages disc setup. **Video**, **Audio**, **Controls** and **System** manage playback, input and saves. See the [player guide](../README.md#configuring-mods) for graphics options and the [in-game menu](../README.md#in-game-overlay) for changes during play.
 
-In **Mods**, the checkbox enables a feature and the name opens its options. **Video** and **Mods** edit the same resolution and CRT settings. Hover over a control for help. Use **Sync settings to games** to save changes before launching. **Link VS** also saves the selected mods before starting a session.
+In **Mods**, the checkbox enables a feature and the name opens its options. The **Cheats** entry is specific to the selected game and stored in `launcher.ini`. **Video** and **Mods** edit the same resolution and CRT settings. Hover over a control for help. Use **Sync settings to games** to save changes before launching. **Link VS** also saves the selected mods before starting a session.
 
 Source builds store mod selections in `build/linux/mods/state.toml` or `build/windows/mods/state.toml`. Extracted setup packages use `runtime/build-release/mods/state.toml`. If you move an installation, select any artwork or texture folders again to update their paths.
+
+## Testing the cheats mod
+
+Cheats are experimental. The standalone launcher passes the selected game's flags to its single-player process. The runtime checks the title and mounted US disc serial and skips achievement sign-in when a cheat is active. A checked master switch with no effects selected leaves achievements available.
+
+Run the isolated logic tests from the project root.
+
+```bash
+c++ -std=c++17 scripts/test_cheats.cpp -o /tmp/ac1-test-cheats
+/tmp/ac1-test-cheats
+```
+
+The profiles use data offsets from the US [Armored Core](https://etherealgames.com/ps1/a/armored-core/gameshark-codes/), [Project Phantasma](https://almarsguides.com/retro/walkthroughs/ps1/games/armoredcoreprojectphantasma/codebreaker/) and [Master of Arena 1.0](https://almarsguides.com/retro/walkthroughs/PS1/Games/ArmoredCoreMasterOfArena/CodeBreaker/Version1.0/) code lists. The Master of Arena 1.1 offsets differ. Only use the US discs supported by this project.

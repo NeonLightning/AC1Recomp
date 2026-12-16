@@ -191,13 +191,34 @@ static void mod_controls(ModFeature& f, bool compact) {
     ImGui::PopID();
 }
 
-static void panel_mods() {
+static void cheat_controls(int game) {
+    using namespace AcCheats;
+    unsigned& flags = g_cheats[game];
+    ImGui::TextColored(kCyan, "Cheats");
+    ImGui::TextWrapped("%s only. Changes apply next launch.", kGames[game].title);
+    ImGui::TextWrapped("Single player only. Active cheats pause RetroAchievements. Save to a separate slot to keep your original credits and parts.");
+    ImGui::Separator();
+    ImGui::BeginDisabled(!(flags & Enabled));
+    ImGui::CheckboxFlags("Max credits", &flags, Credits);
+    ImGui::CheckboxFlags("Infinite AP", &flags, Armor);
+    ImGui::CheckboxFlags("Infinite energy", &flags, Energy);
+    ImGui::CheckboxFlags("Infinite ammo", &flags, Ammo);
+    ImGui::CheckboxFlags("Unlock parts", &flags, Parts);
+    if (profiles[game].allowed & Plus) ImGui::CheckboxFlags("Human Plus", &flags, Plus);
+    if (profiles[game].allowed & Time) ImGui::CheckboxFlags("Unlimited mission time", &flags, Time);
+    if (profiles[game].allowed & Weak)
+        ImGui::CheckboxFlags(game == 0 ? "Weak enemies" : "Weak arena opponent", &flags, Weak);
+    ImGui::EndDisabled();
+    if (ImGui::Button("Clear cheats")) flags = 0;
+}
+
+static void panel_mods(int game) {
     heading("MOD", "MODS");
     if (g_mod_features.empty()) {
         ImGui::TextWrapped("No mod catalog found. Rebuild once to stage the built-in mods.");
         return;
     }
-    ImGui::TextWrapped("Select a mod to see its settings. Tick the box to enable it for all games.");
+    ImGui::TextWrapped("Select a mod to edit it. Cheats apply to the selected game. Other mods are shared.");
     ImGui::Spacing();
     static size_t selected = []() -> size_t {
         auto* resolution = find_feature("internal-resolution");
@@ -207,6 +228,12 @@ static void panel_mods() {
     const bool stack = width < 490 * g_ui;
     ImGui::BeginChild("mod_list", ImVec2(stack ? 0 : std::min(width * .46f, 295 * g_ui),
                       stack ? ImGui::GetFrameHeightWithSpacing() * 5 : 0), ImGuiChildFlags_Borders);
+    const size_t cheats = g_mod_features.size();
+    if (ImGui::CheckboxFlags("##enable_cheats", &g_cheats[game], AcCheats::Enabled)) selected = cheats;
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    if (ImGui::Selectable("Cheats", selected == cheats)) selected = cheats;
+    if (ImGui::IsItemHovered()) tooltip("Configure single-player cheats for the selected title.");
     for (size_t i = 0; i < g_mod_features.size(); ++i) {
         auto& f = g_mod_features[i];
         ImGui::PushID((int)i);
@@ -224,6 +251,11 @@ static void panel_mods() {
     ImGui::EndChild();
     if (!stack) ImGui::SameLine();
     ImGui::BeginChild("mod_options", ImVec2(0, 0), ImGuiChildFlags_Borders);
+    if (selected == cheats) {
+        cheat_controls(game);
+        ImGui::EndChild();
+        return;
+    }
     auto& f = g_mod_features[selected];
     ImGui::TextColored(kCyan, "%s", f.name.c_str());
     ImGui::TextWrapped("%s", f.description.c_str());

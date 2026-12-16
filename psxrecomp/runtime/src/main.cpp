@@ -1094,6 +1094,9 @@ static void post_load_probe_on_vblank(int turbo_active, int present_reached) {
  * restored VRAM — including a blank if display was disabled in the snapshot. */
 static void savestate_input_guard_arm(void);
 
+#include "../../../launcher/cheats.hpp"
+extern "C" uint8_t* g_psx_ram;
+static AcCheats::Session ac_cheats;
 #ifdef AC1_RETROACHIEVEMENTS
 #include "../../../launcher/ra/runtime.inc"
 #endif
@@ -2769,6 +2772,9 @@ extern "C" void psx_frontend_netplay_force_sw_gpu(void) {
  * enable and reports the frame counter. Enabled by game.toml [runtime]
  * turbo_loads (opt-in per game) or the turbo_loads TCP command. */
 extern "C" {
+#if defined(PSX_TURBO_WAIT_HEADER) && !defined(PSX_COSIM) && !defined(PSX_OBSERVATION_TIME)
+int psx_title_loading(void);
+#endif
 int      g_turbo_loads_enabled = 0;
 uint64_t g_turbo_loads_frames  = 0;   /* vblanks run unpaced (observability) */
 int      g_turbo_audio_sink_enabled = 0;
@@ -10269,6 +10275,13 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * old fast_boot snapshot restore; all guest timing is authentic. */
     if (psx_bios_hle_boot_turbo_active())
         turbo_loads_active = 1;
+    bool save_loading = false;
+#if defined(PSX_TURBO_WAIT_HEADER) && !defined(PSX_COSIM) && !defined(PSX_OBSERVATION_TIME)
+    save_loading = g_turbo_wait_sites && !psx_netplay_active() &&
+        !psx_selfcheck_resim_active() && fntrace_is_game_started() &&
+        !gpu_display_is_depth24() && psx_title_loading();
+    if (save_loading) turbo_loads_active = 1;
+#endif
     probe_turbo = turbo_loads_active;
 
     load_transition_note(cdrom_data_read_active(), logical_load_active,
@@ -10359,7 +10372,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         const int accelerated_audio_sink =
             (manual_turbo_requested && g_fast_forward_audio) ||
             (psx_audio_sync_enabled() && psx_bios_hle_boot_turbo_active()) ||
-            (turbo_loads_active && g_turbo_audio_sink_enabled);
+            (turbo_loads_active && (save_loading || g_turbo_audio_sink_enabled));
         const int accelerated_audio_mute =
             manual_turbo_requested && !g_fast_forward_audio;
         const int catchup_audio_sink = sdl_audio_catchup_sink(
@@ -10515,7 +10528,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             latency_ring_mark(LAT_PACED);
             turbo_load_paced = true;
         }
-        const int TL_PRESENT_EVERY = 30;
+        const int TL_PRESENT_EVERY = save_loading ? 4 : 30;
         s_turbo_present_skip = (s_turbo_present_skip + 1) % TL_PRESENT_EVERY;
         if (s_turbo_present_skip != 0) {
             ep.skip_pace = 1;
@@ -12002,6 +12015,9 @@ extern "C" int psx_dynres_status_json(char *out, int cap) {
 
 
 static void sdl_vblank_present(void) {
+    if (ac_cheats.flags && fntrace_is_game_started() && !sio1_link_active &&
+        !psx_netplay_active() && !psx_netplay_is_resimulating())
+        ac_cheats.tick(g_psx_ram);
 #ifdef AC1_RETROACHIEVEMENTS
     if (Achievements::game && !psx_netplay_is_resimulating()) Achievements::tick();
 #endif
@@ -22623,6 +22639,7 @@ session_reboot:
      * starts NTSC. The game's own GP1(08h) writes decide the rate from then
      * on: VBlank, Timer 1 HBlank and host pacing all follow
      * psx_video_timing. Re-derived on every session reboot (disc swap). */
+    ac_cheats = {};
     int power_on_pal = 0;
     if (!disc_path_str.empty()) {
         /* GetID must report the inserted disc's license region (the BIOS CD
@@ -22642,6 +22659,8 @@ session_reboot:
             disc_path_str, expected_serial, expected_crc,
             has_crc, /*compute_crc*/false);
         note_mounted_disc_warning(disc_path_str, ident.detected_serial);
+        ac_cheats.start(game_id.c_str(), ident.detected_serial.c_str(),
+                        std::getenv("AC1_CHEATS"), net_cfg.enabled || sio1_link_active);
         if (ident.region == "PAL") {
             cdrom_set_disc_scex("SCEE");
             power_on_pal = 1;
@@ -23201,8 +23220,12 @@ session_reboot:
     }
     /* Register vblank presentation callback. */
     gpu_set_vblank_callback(sdl_vblank_present);
+    if (ac_cheats.flags) {
+        std::fprintf(stdout, "AC1Recomp: cheats enabled for %s, achievements paused\n", game_id.c_str());
+        host_osd_push("Cheats enabled. Achievements paused for this session.", 5000);
+    }
 #ifdef AC1_RETROACHIEVEMENTS
-    if (!g_headless) Achievements::start(resolved_disc.string());
+    if (!g_headless && !ac_cheats.flags) Achievements::start(resolved_disc.string());
 #endif
 
 

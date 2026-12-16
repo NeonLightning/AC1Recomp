@@ -1,0 +1,107 @@
+#pragma once
+#include <cstdint>
+#include <cstring>
+#include <cstdlib>
+
+namespace AcCheats {
+enum Flag : unsigned {
+    Credits=1, Armor=2, Energy=4, Ammo=8, Parts=16, Plus=32, Time=64, Weak=128,
+    Enabled=256
+};
+struct Profile {
+    const char* serial;
+    unsigned credits, inventory, energy, ammo, armor, arena, allowed;
+};
+constexpr unsigned common = Credits|Armor|Energy|Ammo|Parts;
+constexpr Profile profiles[] = {
+    {"SCUS-94182",0x39ca4,0x31a94,0x40fbe,0x4128a,0x1a2818,0,common|Plus|Time|Weak},
+    {"SLUS-00670",0x3bcd0,0x342f0,0x42506,0x427d8,0x1e2f40,0x734f0,common},
+    {"SLUS-01030",0x3ea74,0x36fec,0x451ae,0x45480,0x1e73b0,0x1d8d70,common|Weak}
+};
+
+struct Session {
+    const Profile* p = nullptr;
+    unsigned flags = 0;
+    void start(const char* id, const char* serial, const char* selection, bool network) {
+        p = nullptr;
+        flags = 0;
+        if (network || !selection || !id || !serial) return;
+        for (auto& entry : profiles) {
+            if (std::strcmp(entry.serial, id) || std::strncmp(selection,id,10) ||
+                selection[10] != ':') continue;
+            if (std::strcmp(serial,id) && !(entry.arena == 0x1d8d70 && !std::strcmp(serial,"SLUS-01081"))) continue;
+            char* end = nullptr;
+            const auto n = std::strtoul(selection+11,&end,10);
+            if (*end || n >= Enabled) return;
+            flags = n & entry.allowed;
+            if (flags) p = &entry;
+            return;
+        }
+    }
+    void tick(uint8_t* ram) const {
+        if (!p || !ram) return;
+        auto read = [ram](unsigned a) -> unsigned { return ram[a] | (ram[a+1] << 8); };
+        auto set = [ram](unsigned a,unsigned v) { ram[a] = uint8_t(v); ram[a+1] = uint8_t(v >> 8); };
+        const bool original = p == profiles;
+        const bool arenaGame = p == profiles+2;
+        if (flags & Credits) {
+            constexpr unsigned money = 9999999;
+            set(p->credits,money);
+            set(p->credits+2,money >> 16);
+        }
+        if (flags & Plus) set(0x39d20,1);
+        if (flags & Parts) {
+            // Only ownership bytes. Leave reserved slots and equipped indices alone.
+            auto give = [ram,this](unsigned first,unsigned last) {
+                for (auto i=first;i<=last;i++) if (!ram[p->inventory+i]) ram[p->inventory+i]=1;
+            };
+            if (original) {
+                give(0,147);
+            } else if (arenaGame) {
+                give(0,14); give(18,22); give(29,29); give(31,37); give(43,50);
+                give(52,52); give(54,55); give(57,59); give(64,67); give(69,70);
+                give(72,77); give(80,85); give(93,101); give(108,118); give(123,135);
+                give(144,150); give(157,180); give(185,193); give(197,204);
+                give(209,214); give(219,242); give(243,247);
+            } else {
+                give(0,9); give(18,20); give(29,36); give(41,49);
+                give(53,53); give(56,59); give(61,61); give(63,67);
+                give(69,72); give(74,76); give(80,81); give(83,83);
+                give(93,101); give(108,117); give(124,135);
+                give(143,149); give(157,171); give(174,177);
+                give(184,192); give(196,203); give(208,210); give(217,240);
+            }
+        }
+        // These regions are reused by menus. Only refill a live AC, and
+        // preserve weapon capacities, empty slots and disabled parts.
+        const unsigned energy = read(p->energy);
+        const unsigned enMax = read(p->energy + 0x246);
+        const unsigned stride = original ? 60 : 62;
+        bool active = enMax >= 10000 && enMax <= 65000 && energy <= enMax;
+        for (unsigned slot=0;slot<3;slot++) {
+            const unsigned a = p->ammo + stride*slot;
+            const unsigned cap = read(a-2);
+            if (cap && cap <= 2000 && read(a)<=cap) {
+                active = true;
+                if (flags & Ammo) set(a,cap);
+            }
+        }
+        if (!active) return;
+        if (flags & Energy) set(p->energy, enMax>=10000 && enMax<=65000 ? enMax : 28000);
+        const bool arena = !original && (arenaGame ? read(0x7bbae)==0x1040 : read(0x41578)==1);
+        if (arenaGame && !arena && read(0x7b7ca)!=0x1040) return;
+        const auto ap = arena ? p->arena : p->armor;
+        const auto maxAP = read(ap+2);
+        if (maxAP < 4000 || maxAP > 60000 || read(ap)>maxAP) return;
+        if (flags & Armor) set(ap,maxAP);
+        if ((flags & Time) && read(0x19f52c)) set(0x19f52c,65535);
+        if (flags & Weak) {
+            auto weaken = [&](unsigned a) {
+                if (read(a)>4 && read(a)<=read(a+2) && read(a+2)<=60000) set(a,4);
+            };
+            if (original) for (unsigned i=1;i<=6;i++) weaken(ap+368*i);
+            else if (arena) weaken(0x1d8ee8);
+        }
+    }
+};
+} // namespace AcCheats

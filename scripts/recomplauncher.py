@@ -18,6 +18,19 @@ TITLES = {
 EXT = '.exe' if os.name == 'nt' else ''
 
 
+class WrongDisc(ValueError):
+    """Return the player to just the affected Easy Setup input."""
+
+    def __init__(self, key):
+        expected = {
+            'ac1': 'Armored Core USA v1.0 (SCUS-94182). The v1.1 rerelease (SLUS-01323) is unsupported',
+            'acpp': 'Project Phantasma USA (SLUS-00670)',
+            'moa1': 'Master of Arena USA Disc 1 (SLUS-01030)',
+            'moa2': 'Master of Arena USA Disc 2 (SLUS-01081)',
+        }
+        super().__init__(f'wrong-input {key} Select {expected[key]}. Check your CHD or BIN/CUE dump.')
+
+
 def progress(value, message):
     print(f'progress {value:g} {message}', flush=True)
 
@@ -91,7 +104,7 @@ def prepare(data, title, sources, version):
         sources = cues
     for i, path in enumerate(sources):
         if not path.is_file() or path.suffix.lower() not in ('.chd', '.cue', '.bin'):
-            raise ValueError(f'Select a US CHD, CUE or BIN for {title} disc {i+1}')
+            raise WrongDisc(keys[i])
         lib = None
         if path.suffix.lower() == '.chd':
             lib = ensure_chd_reader(data, report, build=False)
@@ -100,13 +113,12 @@ def prepare(data, title, sources, version):
             os.environ[LIB_ENV] = str(lib)
         try:
             identity = verify_disc_path(path, prep, skip_hash=False, progress=report, chd_lib=lib)
-        except DiscVerifyError as error:
-            raise ValueError(f'Expected the US release of {title}, disc {i+1}. {error}') from error
+        except (DiscVerifyError, ValueError, FileNotFoundError) as error:
+            raise WrongDisc(keys[i]) from error
         if identity['sha1'] != prep['known_sha1'][i]:
-            raise ValueError(f'Wrong disc for {title}, expected disc {i+1}')
+            raise WrongDisc(keys[i])
     if current:
-        progress(1, 'Already built')
-        return
+        return False
     marker.unlink(missing_ok=True)
     if len(sources) != len(keys):
         raise ValueError(f'Choose all discs for {title}')
@@ -132,13 +144,24 @@ def prepare(data, title, sources, version):
     tmp = marker.with_suffix('.tmp')
     tmp.write_text(version)
     tmp.replace(marker)
-    progress(1, 'Ready to play')
+    return True
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--prepare', action='store_true')
     parser.add_argument('--title', choices=TITLES)
+    parser.add_argument('--disc', type=int, choices=(1, 2))
+    parser.add_argument('--save-loading', choices=('on', 'off'))
+    mod_options = {
+        'resolution': ('off', '2x', '3x', '4x', '6x', '8x'),
+        'crt': ('off', 'crt', 'composite', 'trinitron'),
+        'audio': ('off', 'on'),
+        'loading': ('off', 'on'),
+        'rewind': ('off', 'on'),
+    }
+    for name, values in mod_options.items():
+        parser.add_argument('--mod-' + name, choices=values)
     for _, keys in TITLES.values():
         for key in keys:
             parser.add_argument('--' + key, type=Path)
@@ -154,6 +177,9 @@ def main():
     os.environ.setdefault('CMAKE_BUILD_PARALLEL_LEVEL', str(min(os.cpu_count() or 2, 6)))
     index = INSTALL / 'setup-files.json'
     version = digest(index)
+    # prepare.done is shared by the pack. Keep per-title checks too so
+    # installing one game can never start another game's setup host.
+    ready = data / 'games/prepared.json'
     if args.prepare:
         selected = {name: [getattr(args, key) for key in keys] for name, (_, keys) in TITLES.items()}
         selected = {k: [p.resolve() for p in v if p] for k, v in selected.items() if any(v)}
@@ -170,27 +196,48 @@ def main():
             stage(data, json.loads(index.read_text(encoding='utf-8')))
             os.chdir(data)
             sys.path.insert(0, str(data / 'psxrecomp'))
+            rebuilt = False
             for title, sources in selected.items():
                 if sources and len(sources) != len(TITLES[title][1]):
-                    parser.error('Master of Arena requires both discs')
-                prepare(data, title, sources, version)
+                    raise WrongDisc(next(k for k in TITLES[title][1] if not getattr(args, k)))
+                rebuilt |= prepare(data, title, sources, version)
+            built = {}
+            for name, (base, _) in TITLES.items():
+                marker = data / 'games' / name / 'prepared.json'
+                if marker.is_file() and marker.read_text() == version and (data / (base + EXT)).is_file():
+                    built[name] = version
+            tmp = ready.with_suffix('.tmp')
+            tmp.write_text(json.dumps(built), encoding='utf-8')
+            tmp.replace(ready)
+            progress(1, 'Ready to play' if rebuilt else 'Already built')
         return 0
     if not args.title:
         parser.error('Pick a title in RecompLauncher')
     config = data / 'games' / args.title / 'game.toml'
     exe = data / (TITLES[args.title][0] + EXT)
     marker = config.with_name('prepared.json')
-    if not exe.is_file() or not marker.is_file() or marker.read_text() != version:
-        raise ValueError('Run Easy Setup for this game first')
+    if (not ready.is_file() or json.loads(ready.read_text(encoding='utf-8')).get(args.title) != version
+            or not exe.is_file() or not marker.is_file() or marker.read_text() != version):
+        print('Run Easy Setup for this game first.', file=sys.stderr)
+        return 20
     game = tomllib.loads(config.read_text(encoding='utf-8'))['game']
     roster = game.get('discs') or [game['disc']]
     slot = 1
     if len(roster) > 1 and (data / 'settings.toml').is_file():
         settings = tomllib.loads((data / 'settings.toml').read_text(encoding='utf-8'))
         slot = settings.get('disc', {}).get('selected', 1)
+    if args.disc:
+        slot = args.disc
+    if args.title == 'armored-core' and args.save_loading:
+        os.environ['AC1_FAST_SAVE_LOAD'] = '1' if args.save_loading == 'on' else '0'
+    for name in mod_options:
+        choice = getattr(args, 'mod_' + name)
+        if choice:
+            os.environ['AC1_RL_' + name.upper()] = choice
     cue = data / roster[1 if slot == 2 and len(roster) > 1 else 0]
     if not cue.is_file() or not cue.with_suffix('.bin').is_file():
-        raise ValueError('Prepared disc missing. Run Easy Setup again.')
+        print('Prepared disc missing. Run Easy Setup again.', file=sys.stderr)
+        return 20
     return subprocess.call([exe, '--no-launcher', '--game', config, '--disc', cue,
                             '--memcard-dir', data / 'saves'], cwd=data)
 
@@ -198,6 +245,9 @@ def main():
 if __name__ == '__main__':
     try:
         sys.exit(main())
+    except WrongDisc as error:
+        print(error, flush=True)
+        sys.exit(1)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f'AC1Recomp: {error}', file=sys.stderr)
         sys.exit(1)

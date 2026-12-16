@@ -7,6 +7,7 @@
 #endif
 
 #include "imgui.h"
+#include "cheats.hpp"
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_opengl3_loader.h"
 #include "imgui_impl_sdl3.h"
@@ -52,6 +53,7 @@ static const GameDef kGames[] = {
     {"master-of-arena", "Master of Arena", "ArmoredCoreMasterOfArena", "games/master-of-arena"},
 };
 static const int kGameCount = (int)(sizeof(kGames) / sizeof(kGames[0]));
+static unsigned g_cheats[kGameCount]{};
 static const int kPathCap = 1024;
 
 // Settings shared by every game; written into each game's own settings.toml at launch.
@@ -456,6 +458,8 @@ static void load_hub() {
         } else
             for (int g = 0; g < kGameCount; ++g) {
                 const std::string id = kGames[g].id;
+                if (k == "cheats." + id && n >= 0)
+                    g_cheats[g] = unsigned(n) & (AcCheats::Enabled | AcCheats::profiles[g].allowed);
                 if (k == "boot." + id) g_state[g].boot = std::max(1, n);
                 for (size_t i = 0; i < g_state[g].edit.size(); ++i)
                     if (k == "path." + id + "." + std::to_string(i + 1)) set_buf(g_state[g].edit[i].data(), v);
@@ -480,6 +484,7 @@ static void save_hub() {
     for (int i = 0; i < kHotCount; ++i) f << "hot." << kHot[i].key << "=" << g_hot[i] << "\n";
     for (int i = 0; i < kHotCount; ++i) f << "hotpad." << kHot[i].key << "=" << g_hotpad[i] << "\n";
     for (int g = 0; g < kGameCount; ++g) {
+        f << "cheats." << kGames[g].id << "=" << g_cheats[g] << "\n";
         f << "boot." << kGames[g].id << "=" << g_state[g].boot << "\n";
         for (size_t i = 0; i < g_state[g].edit.size(); ++i)
             if (g_state[g].edit[i][0])
@@ -1190,6 +1195,7 @@ static void panel_game(int g) {
         }
         note("Switch discs while playing from the in-game menu (SYSTEM SETUP > Disc).");
     } else if (!s.edit.empty()) {
+        if (g == 0) note("Use the original USA v1.0 disc (SCUS-94182). The v1.1 rerelease (SLUS-01323) is unsupported.");
         path_row("Disc image", s.edit[0].data(), true, false, "Select a .cue / .chd file");
     }
     ImGui::Spacing();
@@ -1240,6 +1246,15 @@ static void launch_icon(ImDrawList* draw, ImVec2 c, bool setup) {
 
 static bool launch_game(int g, bool own_launcher) {
     sync_selected_game_sidecars(g);
+    // Only the selected single-player child inherits this setting.
+    const auto& profile = AcCheats::profiles[g];
+    const unsigned mask = (g_cheats[g] & AcCheats::Enabled) ? g_cheats[g] & profile.allowed : 0;
+    const auto choice = std::string(profile.serial) + ":" + std::to_string(mask);
+#ifdef _WIN32
+    if (_putenv_s("AC1_CHEATS", choice.c_str()) != 0) return false;
+#else
+    if (setenv("AC1_CHEATS", choice.c_str(), 1) != 0) return false;
+#endif
     const fs::path exe = g_exe_dir / (std::string(kGames[g].exe)
 #ifdef _WIN32
                                       + ".exe"
@@ -1685,7 +1700,7 @@ int main(int argc, char** argv) {
             }
             if (ImGui::BeginTabItem("Mods", nullptr, flag(4))) {
                 panel_begin("p_mods", ImGui::GetContentRegionAvail().x);
-                panel_mods();
+                panel_mods(selected);
                 ImGui::EndChild();
                 ImGui::EndTabItem();
             }

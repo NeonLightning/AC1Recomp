@@ -8,6 +8,8 @@ Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows
 
 You'll need your own US disc image for each game. Choose a CHD, CUE, or supported BIN file. Keep the BIN files beside their CUE. **Master of Arena** needs both discs in order.
 
+**Armored Core requires the original US v1.0 disc (SCUS-94182).** The US v1.1 rerelease (SLUS-01323) is unsupported. If you have a BIN, its CRC32 should be `F0E0806D`.
+
 | Download | How to start |
 | --- | --- |
 | [Windows ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.5/armored-core-recomp-0.2.5-windows-x64.zip) | Extract everything and open `ArmoredCoreLauncher.exe`. |
@@ -23,6 +25,12 @@ Keep the `runtime` folder beside the launcher. If you're using Wine and the Wind
 3. Follow the prompts, install any tools it asks for, and choose **Generate & rebuild**. Let it finish, even if the window closes.
 4. Reopen the launcher and click **▶ PLAY**. Keep your disc image available for future launches.
 
+## RecompLauncher
+
+Choose a game and run **Easy Setup** with your own disc images. After setup, press **Play** to start that game directly. In **Settings**, change display, audio and fast-forward options or turn on **Bundled mods**. Choose **Use game settings** to keep the selections from the in-game menu. Use **Open Mods Folder** for local packages.
+
+RecompLauncher backs up the shared `saves` folder for all three games. Use the in-game memory card when moving between builds. Quick saves may require the same build.
+
 ## Controls and saves
 
 Choose your controller under **Controls → Scheme → Control device**.
@@ -31,13 +39,23 @@ Find your saves under **System → Memory card folder**. Back up that folder bef
 
 ## Configuring mods
 
-In **Mods**, select a name to see its settings. Tick the box beside the name to enable it for all games. Click **Sync settings to games** to save now, or start a game.
+In **Mods**, select a name to see its settings. Tick the box beside the name to enable it. Graphics mods apply to all three games. Cheats are separate for each game. Click **Sync settings to games** to save now, or start a game.
 
 **Video** and **Mods** share the same graphics settings.
 
 - **Internal Resolution** defaults to **4x**. Pick a scale or choose **Auto**. Turning it off returns to native resolution.
 - **CRT Filter** needs a **Screen model** such as **CRT** or **Trinitron** for a visible change. For scanlines, set **Scanlines** to **On** and adjust **Scanline strength**.
 - **Bezel Artwork** fills the side margins when playing in 4:3 on a widescreen display with OpenGL. Choose **Raven**, **Eclipse** or **Crown**, or use **Selected file...** at the bottom of the dropdown to browse for your own image. The preview below the dropdown shows the 4:3 game area. The same bezel applies to all three games and stays visible during movies with side margins. Full-width video covers the artwork.
+
+### Single-player cheats
+
+Select a game, open **Mods → Cheats**, tick the box and choose the effects you want. Start the game from the launcher. Changes take effect on the next launch.
+
+- All three games offer max credits, infinite AP, energy and ammunition, and part unlocks.
+- Armored Core also offers Human Plus, unlimited mission time and weak enemies.
+- Master of Arena has a weak opponent option for the arena.
+
+Active cheats pause RetroAchievements for the session. Link VS ignores cheats. **Use a separate save slot.** Credits, inventory and other changes can remain in a saved game. **Clear cheats** turns off the options for future launches. It cannot undo changes you saved.
 
 ## RetroAchievements
 
@@ -47,7 +65,7 @@ AC1Recomp sends unlocks directly to [RetroAchievements](https://retroachievement
 
 Open **Achievements** in the main launcher and sign in once for all three games. Leave it blank to play offline. Unlocks and progress appear during play. Sign out in the same tab before switching accounts.
 
-This integration supports [casual mode](https://docs.retroachievements.org/general/recomps-and-decomps). You can keep mods, fast-forward and save states enabled. Hardcore mode and leaderboards are unavailable. An “Unknown Emulator” warning may appear until RetroAchievements registers AC1Recomp.
+This integration supports [casual mode](https://docs.retroachievements.org/general/recomps-and-decomps). You can keep visual mods, fast-forward and save states enabled. Hardcore mode and leaderboards are unavailable. An “Unknown Emulator” warning may appear until RetroAchievements registers AC1Recomp.
 
 ## In-game overlay
 
