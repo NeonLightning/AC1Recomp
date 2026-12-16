@@ -67,9 +67,11 @@ def export(dest, public):
         dest.mkdir(parents=True,exist_ok=False)
     for p in tracked(True):
         rel=p.as_posix()
-        if not (public and rel in {'Launcher-Wine.sh','Launcher.sh','Link-VS.sh','LINK-VS.md'}) and p.parts[0] not in {'assets','games','launcher','mods','psxrecomp','recomp-ui','scripts','tools',
+        if not (public and rel == 'LINK-VS.md') and p.parts[0] not in {'assets','games','launcher','mods','psxrecomp','recomp-ui','scripts','tools',
                               'CMakeLists.txt','README.md','UI_ASSETS.md','VERSION','framework_pins.txt',
-                              'recomplauncher.json','launch.sh','launch.bat','build.sh','.recomp.json','.gitignore','.github'}:
+                              'recomplauncher.json','launch.bat','.recomp.json','.gitignore','.github'}:
+            continue
+        if not public and rel in {'scripts/Launcher-Wine.sh','scripts/Launcher.sh','scripts/Link-VS.sh'}:
             continue
         if rel.startswith('.github/') and not (public and rel=='.github/workflows/release.yml'):
             continue

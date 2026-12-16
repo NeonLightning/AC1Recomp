@@ -56,7 +56,7 @@ for game in armored-core project-phantasma master-of-arena; do
     cp "games/$game/game.toml" "$STAGE/games/$game/"
 done
 if [[ -n "${EXT}" ]]; then
-  cp -p Launcher-Wine.sh "$STAGE/"
+  cp -p scripts/Launcher-Wine.sh "$STAGE/"
   IFS=':' read -r -a dll_dirs <<<"${PSXRECOMP_RUNTIME_BIN_DIR:-}"
   dll_dirs+=("${RUNTIME_DIR}" /usr/x86_64-w64-mingw32/bin)
   for d in "${dll_dirs[@]}"; do

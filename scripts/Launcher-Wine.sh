@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 if [[ -f setup-files.json && -f ../ArmoredCoreLauncher.exe ]]; then
     cd ..
 elif [[ ! -f ArmoredCoreLauncher.exe ]]; then
+    cd ..
     cd "${AC1RECOMP_WINDOWS_DIR:-build/windows}"
 fi
 default_prefix="${XDG_DATA_HOME:-$HOME/.local/share}/AC1Recomp-mptest/wine"

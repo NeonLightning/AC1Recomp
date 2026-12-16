@@ -2,7 +2,7 @@
 
 ## Host and client
 
-Run `./Launcher.sh` for Linux or `./Launcher-Wine.sh` for the Windows build under Wine on each PC. Choose Armored Core, check the disc in **Game**, then select **Link VS**.
+Run `./scripts/Launcher.sh` for Linux or `./scripts/Launcher-Wine.sh` for the Windows build under Wine on each PC. Choose Armored Core, check the disc in **Game**, then select **Link VS**.
 
 1. Choose **Host** to see LAN addresses and the public IPv4 address. The latter uses api.ipify.org. If the lookup fails you can still play locally.
 2. Pick a TCP port (default 9418, range 1–65535) and click **Serve**. Share the IP and port with the other player.
@@ -22,7 +22,7 @@ Host and client use the main memory card folder selected in System. Close single
 
 ## Two Wine windows on one PC
 
-Run `./Launcher-Wine.sh` twice in separate terminals. Use **Host > Serve** in one
+Run `./scripts/Launcher-Wine.sh` twice in separate terminals. Use **Host > Serve** in one
 and **Client > Connect** with `127.0.0.1` and the same port in the other.
 The script honors WINEPREFIX and otherwise creates a dedicated prefix under
 `$XDG_DATA_HOME/AC1Recomp-mptest/wine` (default `~/.local/share/AC1Recomp-mptest/wine`).
@@ -49,7 +49,7 @@ Keep the checkout intact. The Windows launcher uses the link scripts in this tre
 
 ## Two native Linux windows on one PC
 
-Run `./Link-VS.sh` from the Linux checkout. This starts two AC1 windows.
+Run `./scripts/Link-VS.sh` from the Linux checkout. This starts two AC1 windows.
 Player 1 uses the main cards and player 2 starts with a copy. The two windows keep separate settings and logs under
 `.cache/link/player1/` and `.cache/link/player2/`. Closing one game ends the pair.
 
@@ -57,13 +57,13 @@ Player 1 uses the main cards and player 2 starts with a copy. The two windows ke
 2. Select **VS Start** on both consoles (X on the keyboard). If the handshake times out, re-enter VS Mode on both.
 3. Use the first and second SDL gamepads in enumeration order. With one pad, keep the second window focused for keyboard control. Keyboard input follows focus.
 
-Run `./Link-VS.sh --trace` for detailed serial traffic in each player's `game.log`.
+Run `./scripts/Link-VS.sh --trace` for detailed serial traffic in each player's `game.log`.
 Use `--disc "/path/to/Armored Core.cue"` to change the disc for both consoles.
 
 ## Developer notes
 
 This experiment requires a private AC1 build with locally generated game
-code and a matching US disc. Rebuild on Linux with `./build.sh linux`.
+code and a matching US disc. Rebuild on Linux with `./scripts/build.sh linux`.
 The Linux Link-VS.sh script refreshes both copies of the executable on each run. It uses an
 inherited Unix socket pair with no listening port. SIO1 exchanges control lines
 and bytes with an eight-byte receive FIFO and IRQ8. Serial timing is approximate.

@@ -48,14 +48,14 @@ sudo apt-get install build-essential cmake ninja-build libsdl3-dev libfreetype-d
 Build and launch the optimized Linux version from the project root.
 
 ```bash
-./build.sh linux
-./launch.sh
+./scripts/build.sh linux
+./scripts/launch.sh
 ```
 
 The launcher and all three games build and run in `build/linux/`.
-For Windows, cross-compile with `./build.sh windows` and run `launch.bat`
-on Windows or `./Launcher-Wine.sh` on Linux. Both use `build/windows/`.
-Running `./build.sh` with no argument builds both platforms.
+For Windows, cross-compile with `./scripts/build.sh windows` and run `launch.bat`
+on Windows or `./scripts/Launcher-Wine.sh` on Linux. Both use `build/windows/`.
+Running `./scripts/build.sh` with no argument builds both platforms.
 
 Game-derived C, extracted boot executables, and disc assets are intentionally
 not committed. On a fresh checkout the three executables are setup hosts: launch
@@ -83,7 +83,7 @@ Windows uses `build/windows-setup` and Linux uses `build/appimage-setup`.
 The first argument optionally overrides the compiler work directory.
 Extract the whole archive into a writable directory, select your own disc
 and choose **Generate & rebuild**. Setup may download a compiler.
-Use `./build.sh` for private playable builds. Keep those folders off GitHub.
+Use `./scripts/build.sh` for private playable builds. Keep those folders off GitHub.
 
 GitHub Actions checks the tracked tree, build graph, setup hosts and archives.
 To publish from a previously private checkout with game data in its history,

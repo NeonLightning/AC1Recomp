@@ -1,10 +1,10 @@
 #!/bin/sh
 # Builds the launcher and all three games for Linux and Windows (MinGW cross-compile).
-# Usage: ./build.sh [linux|windows|all]   (default: all)
+# Usage: ./scripts/build.sh [linux|windows|all]   (default: all)
 # Build and run in build/linux and build/windows.
 set -eu
 
-ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TARGETS="psx-armored-core psx-project-phantasma psx-master-of-arena psx-launcher"
 JOBS=${BUILD_JOBS:-$(nproc)}
 
