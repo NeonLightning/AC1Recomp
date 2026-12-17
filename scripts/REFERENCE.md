@@ -14,7 +14,7 @@ See the [quick start](../README.md) for installation and multiplayer. Run build 
 
 RecompLauncher support starts with 0.2.2. The standalone launcher remains available.
 
-Choose a title and supply your own US CHD, CUE with its BIN, or raw BIN. Master of Arena needs both discs in order. Setup verifies the data track and builds each selected title locally. Linux needs the native build tools below. Windows may download a compiler. Setup retains the verified tracks for future builds. Keep your originals as a backup. A successful setup writes `games/prepared.json` in the data folder with the titles built for this SDK. Each game also has a separate completion marker.
+Choose a title and supply your own US CHD, CUE with its BIN, or raw BIN. Master of Arena needs both discs in order. Setup verifies the data track and builds each selected title locally. The Linux tarball needs the native build tools below. Starting with 0.2.6 the AppImage and Windows ZIP include build tools. Windows setup and RecompLauncher share the portable compiler in `runtime/toolchain/`. Keep that folder in place for future builds. Setup retains the verified tracks for future builds. Keep your originals as a backup. A successful setup writes `games/prepared.json` in the data folder with the titles built for this SDK. Each game also has a separate completion marker.
 
 RecompLauncher installs the bundled mods during setup. The **Bundled mods** settings pass optional launch arguments. The runtime applies them through its package manager. Use **Open Mods Folder** for local packages under `mods/packages`. The native RecompLauncher Mods tab requires a compatible Thunderstore or GameBanana listing.
 
@@ -98,7 +98,18 @@ Both scripts force first-run setup hosts, even if you already generated game C.
 Windows uses `build/windows-setup` and Linux uses `build/appimage-setup`.
 The first argument optionally overrides the compiler work directory.
 Extract the whole archive into a writable directory, select your own disc
-and choose **Generate & rebuild**. Setup may download a compiler.
+and choose **Generate & rebuild**.
+
+| Package | Build tools for players |
+| --- | --- |
+| Windows ZIP | Keep `runtime/toolchain/` in the extracted folder. It contains Clang, LLD, CMake, Ninja, Python, SDL3, zlib and MinGW OpenGL headers and libraries. |
+| Linux AppImage | Run the image directly. Allow about 900 MiB for the cached compiler in addition to the game build. |
+| Linux tar.gz | Install the [Linux prerequisites](#prerequisites) before setup. |
+
+Packaging fetches the Windows and Linux packs from RetComM version 1.0.14 and verifies each SHA-256 digest. Build hosts cache them in `.cache/windows-tools/` and `.cache/appimage-tools/`. RecompLauncher reads the bundled tools in place, outside the save backup. The separate `overlay_toolchain/` supplies runtime overlay support.
+
+For Windows troubleshooting, run `runtime\AC1.exe --setup-selfcheck` from the extracted folder. A fresh install can report `sources_missing: true` until you generate the game. Look for `"toolchain_ready": true`. In RecompLauncher, check `logs/setup.log` in the data folder if generation stops. Version 0.2.6 fixes redirected Unicode output and a Clang compilation error in RetroAchievements save-state handling.
+
 Use `./scripts/build.sh` for private playable builds. Keep those folders off GitHub.
 
 GitHub Actions checks the tracked tree, build graph, setup hosts and archives.
@@ -127,7 +138,14 @@ It is a first-run setup build: the complete source/SDK is embedded, but generate
 game C and disc content are not. On first launch, select a legal disc and use
 **Generate & rebuild**; the rebuilt executables are retained for later launches.
 
-All writable state is structured below
+The AppImage build verifies the SHA-256 of RetComM cmake-clang-v1 1.0.14
+and includes Clang, LLD, CMake, Ninja, Python, SDL3, zlib and a Linux sysroot
+with OpenGL and curl development files. Both launchers unpack these tools to
+`${XDG_CACHE_HOME:-~/.cache}/ACRecomp/toolchain-<hash>` on first use.
+No system compiler or development packages are required for this AppImage.
+Setup may still use the network to fetch source dependencies.
+
+Standalone game data lives below
 `${XDG_CONFIG_HOME:-~/.config}/ACRecomp/project-<version>-<build-id>/source`:
 
 - `games/<title>/generated/` — locally generated recompilation C

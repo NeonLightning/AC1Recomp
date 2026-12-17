@@ -78,6 +78,11 @@ for file in bios/openbios.bin bios/OpenBIOS.LICENSE; do
 done
 cp games/armored-core/game.toml "${PAYLOAD}/game.toml"
 
+# Keep build tools outside the game SDK index and user saves.
+python3 -B scripts/stage_appimage_tools.py "$PAYLOAD/toolchain" "$BUILD_DIR"
+TOOL_ID="$(cd "$PAYLOAD/toolchain" && find . -type f -print0 |
+  LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
+
 # Include SDK changes even when the setup hosts did not relink. Hash
 # relative paths so the same payload works across checkout locations.
 BUILD_ID="$(cd "$PROJECT_PAYLOAD" && find . -type f -print0 |
@@ -87,6 +92,28 @@ cat >"${TEMP}/AppRun" <<EOF
 set -eu
 APPDIR=\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)
 PAYLOAD="\$APPDIR/usr/share/${NAME}"
+# CMake caches absolute paths. AppImage mount points change on every run,
+# and the setup process can outlive the launcher that owns the mount.
+TOOLS="\${XDG_CACHE_HOME:-\${HOME:?HOME must be set}/.cache}/ACRecomp"
+SDK="\$TOOLS/toolchain-${TOOL_ID}"
+if [ ! -d "\$SDK" ]; then
+    mkdir -p "\$TOOLS"
+    TEMP_SDK=\$(mktemp -d "\$TOOLS/.toolchain.XXXXXXXX")
+    trap 'rm -rf "\$TEMP_SDK"' EXIT
+    cp -a "\$PAYLOAD/toolchain/." "\$TEMP_SDK/"
+    mv -T "\$TEMP_SDK" "\$SDK" || [ -d "\$SDK" ]
+    rm -rf "\$TEMP_SDK"
+    trap - EXIT
+fi
+unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH
+unset PYTHONHOME PYTHONPATH CMAKE_GENERATOR CMAKE_GENERATOR_PLATFORM CMAKE_GENERATOR_TOOLSET
+unset PSXRECOMP_TOOLCHAIN_DIR ZLIB_ROOT SDL3_DIR CMAKE_TOOLCHAIN_FILE CMAKE_PREFIX_PATH PKG_CONFIG_PATH
+export RETCOMM_TOOLCHAIN_DIR="\$SDK" RETCOMM_PYTHON="\$SDK/python/bin/python3"
+export PATH="\$SDK/bin:\$SDK/python/bin:\$PATH"
+export CC="\$SDK/bin/clang" CXX="\$SDK/bin/clang++"
+export AR="\$SDK/bin/llvm-ar" RANLIB="\$SDK/bin/llvm-ranlib"
+export CMAKE="\$SDK/bin/cmake" PKG_CONFIG_LIBDIR="\$SDK/deps/lib/pkgconfig"
+export LD_LIBRARY_PATH="\$SDK/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 if [ -n "\${RECOMPLAUNCHER_DATA:-}" ]; then
     export LD_LIBRARY_PATH="\$APPDIR/usr/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
     exec "\$PAYLOAD/project/ArmoredCoreLauncher" "\$@"

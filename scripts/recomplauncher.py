@@ -148,6 +148,15 @@ def prepare(data, title, sources, version):
 
 
 def main():
+    # The embedded interpreter runs with -I and ignores PYTHONUTF8.
+    # Redirected Windows streams otherwise reject Unicode emitter output.
+    if os.name == 'nt':
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                stream.reconfigure(encoding='utf-8')
+        pack = INSTALL / 'toolchain'
+        if (pack / 'bin/cmake.exe').is_file():
+            os.environ['RETCOMM_TOOLCHAIN_DIR'] = str(pack)
     parser = argparse.ArgumentParser()
     parser.add_argument('--prepare', action='store_true')
     parser.add_argument('--title', choices=TITLES)

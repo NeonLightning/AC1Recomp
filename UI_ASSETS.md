@@ -16,6 +16,10 @@ Open **Mods → Bezel Artwork**, enable the checkbox and choose an image. The pr
 
 The [bundled images](psxrecomp/mods/builtin/packages/psx.presentation.bezel/1.0.0/bezels) are 1920×1080 PNGs. For a matching design, put the artwork in the outer 240 pixels on each side. OpenGL scales the image to the window with linear filtering and draws the game over it. Movies use their own aspect ratio, so the visible margins can change.
 
+## Checking optional icons
+
+A missing icon warning identifies a UI image the launcher or overlay tried to load. It does not establish why a game screen went black. For startup issues, check whether the log reaches `GL GPU pipeline ready` and `bios phase: end=game_entry`. Include the last visible screen in the report.
+
 ## Asset Storage Locations
 
 The runtime searches for custom UI assets in any of the following directories (relative to the executable or project root):

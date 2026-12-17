@@ -2,7 +2,7 @@
 
 ## Host and client
 
-For a downloaded release, complete setup for Armored Core on both PCs first. Open the main launcher and choose **Link VS**. Check your controller and mod selections before starting the session.
+Complete setup for Armored Core on both PCs first. Starting with 0.2.6, the Windows ZIP and Linux AppImage include the build tools. For a Windows ZIP under Wine, run `bash runtime/Launcher-Wine.sh` from the extracted folder. Open the main launcher and choose **Link VS**. Check your controller and mod selections before starting the session.
 
 For a source build, run `./scripts/Launcher.sh` for Linux or `./scripts/Launcher-Wine.sh` for the Windows build under Wine on each PC. Choose Armored Core, check the disc in **Game**, then select **Link VS**.
 
@@ -24,7 +24,7 @@ Host and client use the main memory card folder selected in System. Close single
 
 ## Two Wine windows on one PC
 
-Run `./scripts/Launcher-Wine.sh` twice in separate terminals. Use **Host > Serve** in one
+Run `bash runtime/Launcher-Wine.sh` twice in separate terminals for an extracted ZIP. For a source build, use `./scripts/Launcher-Wine.sh`. Use **Host > Serve** in one
 and **Client > Connect** with `127.0.0.1` and the same port in the other.
 The script honors WINEPREFIX and otherwise creates a dedicated prefix under
 `$XDG_DATA_HOME/AC1Recomp-mptest/wine` (default `~/.local/share/AC1Recomp-mptest/wine`).

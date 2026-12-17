@@ -80,7 +80,7 @@ Armored Core Recomp ${VERSION} (${TAG})
    Select a game and your own US disc image. Keep BIN files beside their
    CUE. Master of Arena needs both discs in order.
 2. Choose SET UP (gear). The title window opens for first-run setup.
-   AC1 is the setup window for Armored Core. Install build tools if asked,
+   AC1 is the setup window for Armored Core. Follow the setup prompts,
    verify the disc, then choose Generate & rebuild. Let the build finish
    even if the window closes.
 3. Reopen the same launcher and choose PLAY (triangle). The launcher
@@ -122,6 +122,17 @@ fi
 bash psxrecomp/tools/stage_setup_sdk.sh --stage "$STAGE" --framework "$PWD/psxrecomp" \
     --recompiler-build "$PWD/$emit" --allow-no-toolchain "${sdk[@]}"
 python3 -B scripts/stage_recomplauncher.py "$STAGE" "$emit"
+# Keep the compiler outside setup-files.json. Both launchers use this
+# installation in place, without copying it into each player's data.
+if [[ -n "$EXT" ]]; then
+  mkdir -p .cache/windows-tools
+  pack=.cache/windows-tools/cmake-clang-v1-windows-x64.zip
+  python3 -B psxrecomp/tools/release_stage.py fetch-pinned \
+    --url "https://github.com/RetroPortingToolKit/RetroPorting-Toolchains/releases/download/v1.0.14/${pack##*/}" \
+    --sha256 28da9742385e7ff875b3d9311e8ed89dbdc84f27b6ecba2bc0d0acc11f6d2b4d \
+    --destination "$pack"
+  python3 -m zipfile -e "$pack" "$STAGE/toolchain"
+fi
 mv "$STAGE/$LAUNCH" "$STAGE/README.txt" "$STAGE/recomplauncher.json" "$PACKAGE/"
 if [[ -n "${EXT}" ]]; then
   ARCHIVE="${NAME}.zip"

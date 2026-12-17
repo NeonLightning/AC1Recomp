@@ -1,6 +1,8 @@
 # Preloaded mods
 
-Ship reviewed, default-disabled packages here:
+For players, use the launcher’s **Mods** tab to configure the [bundled features](../../README.md#configuring-mods). When updating, extract the new package into a fresh folder to avoid mixing old manifests with the new runtime.
+
+For maintainers, place reviewed, default-disabled packages here.
 
 ```text
 packages/<package-id>/<version>/

@@ -12,17 +12,19 @@ You'll need your own US disc image for each game. Choose a CHD, CUE, or supporte
 
 | Download | How to start |
 | --- | --- |
-| [Windows ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.5/armored-core-recomp-0.2.5-windows-x64.zip) | Extract everything and open `ArmoredCoreLauncher.exe`. |
-| [Linux tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.5/armored-core-recomp-0.2.5-linux-x64.tar.gz) | Extract everything and open `ArmoredCoreLauncher`. |
-| [Linux AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.5/armored-core-recomp-0.2.5-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
+| [Windows ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.6/armored-core-recomp-0.2.6-windows-x64.zip) | Extract everything and open `ArmoredCoreLauncher.exe`. |
+| [Linux tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.6/armored-core-recomp-0.2.6-linux-x64.tar.gz) | Extract everything and open `ArmoredCoreLauncher`. |
+| [Linux AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.6/armored-core-recomp-0.2.6-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
 
-These are setup packages. If you're updating, back up your saves and extract the new version into a fresh writable folder. Linux setup requires the [build dependencies](scripts/REFERENCE.md#prerequisites).
+### Setup in 0.2.6
 
-Keep the `runtime` folder beside the launcher. If you're using Wine and the Windows launcher closes immediately, try running `bash runtime/Launcher-Wine.sh` from the extracted folder.
+The **Windows ZIP** and **Linux AppImage** include the tools to build all three games. On Bazzite or SteamOS, use the AppImage. The **Linux tar.gz** still needs the [Linux build dependencies](scripts/REFERENCE.md#prerequisites).
+
+Back up your saves before updating. Extract archives into a fresh writable folder and keep `runtime` beside the launcher. On Windows, leave `runtime/toolchain` in place. Under Wine, you can start the extracted ZIP with `bash runtime/Launcher-Wine.sh`. The AppImage unpacks its build tools automatically on first launch.
 
 1. Choose a game and select your disc image in the **Game** tab.
 2. Click **⚙ SET UP**. A second window opens. For Armored Core, it's called **AC1**.
-3. Follow the prompts, install any tools it asks for, and choose **Generate & rebuild**. Let it finish, even if the window closes.
+3. Verify your disc and choose **Generate & rebuild**. Let it finish, even if the window closes.
 4. Reopen the launcher and click **▶ PLAY**. Keep your disc image available for future launches.
 
 ## RecompLauncher
@@ -95,6 +97,10 @@ Link VS is experimental and works with the original **Armored Core**. Finish set
 Each player uses their own single-player saves. Avoid pausing, fast-forwarding, or loading a save state during a match.
 
 **Playing on one PC?** Open the launcher twice and connect to `127.0.0.1`. With two controllers, **Automatic** assigns one to each player. If both windows use the same memory cards, the second plays on a copy. Its changes stay separate.
+
+## If the screen stays black
+
+Try **OpenGL** with **Internal Resolution** disabled. Turn off external textures and other graphics mods for the test. If it still happens, share the game version, GPU and driver, refresh rate, and whether you see the BIOS intro or the game logo. Include the latest log and mention whether you use Windows or Wine.
 
 ## More help
 

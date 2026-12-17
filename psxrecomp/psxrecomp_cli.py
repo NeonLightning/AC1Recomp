@@ -62,7 +62,11 @@ def activate_embedded_toolchain(
     project_root: Path, progress: Optional[ProgressReporter] = None
 ) -> bool:
     """Prepend resolved toolchain bin/ to PATH for cmake/ninja/clang."""
-    if sys.platform != "win32":
+    # Only opt Linux into the explicitly supplied pack. A shared cache
+    # must not override the compiler selected for a native source build.
+    if sys.platform != "win32" and not (
+        sys.platform.startswith("linux") and os.getenv("RETCOMM_TOOLCHAIN_DIR")
+    ):
         return False
     log = progress.log if progress else None
     bin_dir = resolve_toolchain_bin(project_root)

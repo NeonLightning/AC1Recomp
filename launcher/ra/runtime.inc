@@ -111,7 +111,7 @@ static void slot_progress(bool load, int slot) {
     std::error_code ec;
     auto stamp = std::filesystem::last_write_time(path, ec);
     if (ec) return;
-    auto header = hash + "\n" + std::to_string(stamp.time_since_epoch().count()) + "\n";
+    auto header = hash + "\n" + std::to_string(static_cast<long long>(stamp.time_since_epoch().count())) + "\n";
     std::string sidecar = std::string(path) + ".ra";
     if (load) {
         auto len = std::filesystem::file_size(sidecar, ec);

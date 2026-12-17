@@ -124,6 +124,14 @@ def check_archive(path):
             if forbidden(p) or p.name in {'psxrecomp.png','brand_psx.tga','brand_mark.tga','flags.png'}:
                 sys.exit('Unwanted release file '+entry)
             files[p.as_posix()]=entry
+        if win:
+            for name in ("retcomm-toolchain.json", "bin/cmake.exe", "bin/ninja.exe",
+                         "bin/clang.exe", "bin/clang++.exe", "bin/ld.lld.exe",
+                         "python/python.exe", "include/GL/gl.h",
+                         "x86_64-w64-mingw32/lib/libopengl32.a",
+                         "deps/lib/libSDL3.a", "deps/lib/libz.a"):
+                if 'toolchain/' + name not in files:
+                    sys.exit('Incomplete Windows toolchain: ' + name)
         if win and 'Launcher-Wine.sh' not in files:
             sys.exit('Missing Wine launcher')
         for item in ['README.txt','recomplauncher.json','scripts/recomplauncher.py','setup-files.json',
