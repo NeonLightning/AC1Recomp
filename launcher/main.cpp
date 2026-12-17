@@ -1267,7 +1267,7 @@ static void panel_game(int g) {
         }
         note("Switch discs while playing from the in-game menu (SYSTEM SETUP > Disc).");
     } else if (!s.edit.empty()) {
-        if (g == 0) note("Use the original USA v1.0 disc (SCUS-94182). The v1.1 rerelease (SLUS-01323) is unsupported.");
+        if (g == 0) note("Use either US disc, v1.0 (SCUS-94182) or v1.1 (SLUS-01323).");
         path_row("Disc image", s.edit[0].data(), true, false, "Select a .cue / .chd file");
     }
     ImGui::Spacing();

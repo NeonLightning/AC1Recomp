@@ -18,15 +18,20 @@ out_dir = "games/armored-core/disc"
 bin_name = "Armored Core.bin"
 cue_name = "Armored Core.cue"
 boot_exe = "SCUS_941.82"
-known_sizes = [524759424]
+# Both US pressings have the same executable bytes under different names.
+known_boot_exes = ["SCUS_941.82", "SLUS_013.23"]
+known_sizes = [524759424, 524759424]
 known_md5 = [
   "9a1e568c12e921ec51fd65dbe8ed8c53",
+  "34a3f5ea63ac6a6e9753e5fd38425d7e",
 ]
 known_sha1 = [
   "13ca2ba5279ddf6cef410bea1d2184d5afb1c284",
+  "9b4c1b5115804e16df7d254128594017857f3653",
 ]
 known_crc32 = [
   "f0e0806d",
+  "32d117f3",
 ]
 
 [recompiler]

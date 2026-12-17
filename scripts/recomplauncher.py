@@ -23,7 +23,7 @@ class WrongDisc(ValueError):
 
     def __init__(self, key):
         expected = {
-            'ac1': 'Armored Core USA v1.0 (SCUS-94182). The v1.1 rerelease (SLUS-01323) is unsupported',
+            'ac1': 'Armored Core USA v1.0 (SCUS-94182) or v1.1 (SLUS-01323)',
             'acpp': 'Project Phantasma USA (SLUS-00670)',
             'moa1': 'Master of Arena USA Disc 1 (SLUS-01030)',
             'moa2': 'Master of Arena USA Disc 2 (SLUS-01081)',
@@ -115,8 +115,18 @@ def prepare(data, title, sources, version):
             identity = verify_disc_path(path, prep, skip_hash=False, progress=report, chd_lib=lib)
         except (DiscVerifyError, ValueError, FileNotFoundError) as error:
             raise WrongDisc(keys[i]) from error
-        if identity['sha1'] != prep['known_sha1'][i]:
+        # Single-disc titles may have multiple accepted pressings. Multi-disc
+        # games still require the exact SHA-1 for the selected slot.
+        allowed = prep['known_sha1'] if len(keys) == 1 else [prep['known_sha1'][i]]
+        if identity['sha1'] not in allowed:
             raise WrongDisc(keys[i])
+        if current and len(allowed) > 1:
+            receipt = cues[i].with_suffix('.disc-receipt.json')
+            try:
+                previous = json.loads(receipt.read_text())['source_data_track']['sha1']
+            except (OSError, ValueError, KeyError, TypeError):
+                previous = None
+            current = previous == identity['sha1']
     if current:
         return False
     marker.unlink(missing_ok=True)

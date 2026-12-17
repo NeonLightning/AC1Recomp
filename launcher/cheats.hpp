@@ -1,4 +1,5 @@
 #pragma once
+#include "disc_revision.hpp"
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
@@ -29,7 +30,8 @@ struct Session {
         for (auto& entry : profiles) {
             if (std::strcmp(entry.serial, id) || std::strncmp(selection,id,10) ||
                 selection[10] != ':') continue;
-            if (std::strcmp(serial,id) && !(entry.arena == 0x1d8d70 && !std::strcmp(serial,"SLUS-01081"))) continue;
+            if (std::strcmp(serial,id) && !AcDisc::is_ac1_rerelease(id, serial) &&
+                !(entry.arena == 0x1d8d70 && !std::strcmp(serial,"SLUS-01081"))) continue;
             char* end = nullptr;
             const auto n = std::strtoul(selection+11,&end,10);
             if (*end || n >= Enabled) return;

@@ -78,7 +78,7 @@ the combined launcher, choose a title and legal disc image, and use
 `games/*/generated/` directory and rebuilds the full game. Generated files stay
 ignored; only original runtime/UI code and project configuration are published.
 
-Armored Core requires the original USA v1.0 disc `SCUS-94182`. The USA v1.1 reprint `SLUS-01323` is unsupported. The expected raw BIN has SHA-1 `13ca2ba5279ddf6cef410bea1d2184d5afb1c284`. See the [disc hashes](https://titlescreen.org/release/rkamfg3v/armored-core) and [revision list](https://memoriacosmica.foroactivo.com/t112-revisiones-de-juegos).
+Armored Core accepts USA v1.0 `SCUS-94182` (BIN SHA-1 `13ca2ba5279ddf6cef410bea1d2184d5afb1c284`) and USA v1.1 `SLUS-01323` (BIN SHA-1 `9b4c1b5115804e16df7d254128594017857f3653`). Setup keeps the selected disc intact and stages its identical executable under the original name for code generation. See the [disc hashes](https://titlescreen.org/release/rkamfg3v/armored-core) and [revision list](https://memoriacosmica.foroactivo.com/t112-revisiones-de-juegos).
 
 The offline Armored Core runtime accelerates card reads and the Raven’s Nest loading sequence. Set `AC1_FAST_SAVE_LOAD=0` or turn off **Faster save loading** in RecompLauncher to compare with normal timing.
 

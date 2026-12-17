@@ -58,8 +58,17 @@ class ManagedLaunch(unittest.TestCase):
             for slot, (key, disc) in enumerate(zip(keys, discs), 1):
                 row = inputs[key]
                 self.assertIn('--' + key + '={input:' + key + '}', PROFILE['prepare']['args'])
-                self.assertEqual(row['check']['ids'][0].replace('-', ''),
-                                 row['check']['iso9660'].replace('_', '').replace('.', ''))
+                if key == 'ac1':
+                    prep = meta['prepare_disc']
+                    self.assertEqual(row['check']['iso9660'], 'SYSTEM.CNF')
+                    self.assertEqual([s.replace('-', '') for s in row['check']['ids']],
+                                     [s.replace('_', '').replace('.', '') for s in prep['known_boot_exes']])
+                    self.assertEqual([d['crc32'] for d in row['dumps']], prep['known_crc32'])
+                    self.assertEqual([d['size'] for d in row['dumps']], prep['known_sizes'])
+                    self.assertEqual(len(row['dumps']), 2)
+                else:
+                    self.assertEqual(row['check']['ids'][0].replace('-', ''),
+                                     row['check']['iso9660'].replace('_', '').replace('.', ''))
                 self.assertIn(row['dumps'][0]['size'], meta['prepare_disc']['known_sizes'])
                 path = self.data / disc
                 path.parent.mkdir(exist_ok=True)

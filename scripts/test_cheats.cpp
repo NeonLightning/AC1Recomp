@@ -45,6 +45,12 @@ int main(int argc, char** argv) {
     assert(session.flags==Credits);
     session.start("SLUS-01030","SLUS-01030","SCUS-94182:1",false);
     assert(!session.flags);
+    session.start("SCUS-94182","SLUS-01323","SCUS-94182:1",false);
+    assert(session.flags==Credits && session.p==profiles);
+    session.start("SCUS-94182","SLUS-01323","SCUS-94182:1",true);
+    assert(!session.flags);
+    session.start("SCUS-94182","SLUS-00670","SCUS-94182:1",false);
+    assert(!session.flags);
     session.start("SCUS-94182","SCUS-94182","SCUS-94182:255",false);
     if (argc==3) {
         // Optional private 2 MiB RAM snapshots from the menu and a mission.

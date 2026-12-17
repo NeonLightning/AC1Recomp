@@ -8,15 +8,15 @@ Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows
 
 You'll need your own US disc image for each game. Choose a CHD, CUE, or supported BIN file. Keep the BIN files beside their CUE. **Master of Arena** needs both discs in order.
 
-**Armored Core requires the original US v1.0 disc (SCUS-94182).** The US v1.1 rerelease (SLUS-01323) is unsupported. If you have a BIN, its CRC32 should be `F0E0806D`.
+**Both US Armored Core discs are supported.** The original v1.0 (SCUS-94182) has BIN CRC32 `F0E0806D` and the v1.1 rerelease (SLUS-01323) has `32D117F3`.
 
 | Download | How to start |
 | --- | --- |
-| [Windows ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.7/armored-core-recomp-0.2.7-windows-x64.zip) | Extract everything and open `ArmoredCoreLauncher.exe`. |
-| [Linux tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.7/armored-core-recomp-0.2.7-linux-x64.tar.gz) | Extract everything and open `ArmoredCoreLauncher`. |
-| [Linux AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.7/armored-core-recomp-0.2.7-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
+| [Windows ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.8/armored-core-recomp-0.2.8-windows-x64.zip) | Extract everything and open `ArmoredCoreLauncher.exe`. |
+| [Linux tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.8/armored-core-recomp-0.2.8-linux-x64.tar.gz) | Extract everything and open `ArmoredCoreLauncher`. |
+| [Linux AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.8/armored-core-recomp-0.2.8-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
 
-### Setup in 0.2.7
+### Setup in 0.2.8
 
 The **Windows ZIP** and **Linux AppImage** include the tools to build all three games. On Bazzite or SteamOS, use the AppImage. The **Linux tar.gz** still needs the [Linux build dependencies](scripts/REFERENCE.md#prerequisites).
 

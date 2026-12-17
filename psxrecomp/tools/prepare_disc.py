@@ -97,6 +97,7 @@ class KnownImage:
     size: int = 0
     md5: str = ""
     sha1: str = ""
+    boot_exe: str = ""
 
 
 @dataclass
@@ -222,6 +223,7 @@ def load_config(project_root: Path, config_path: Path | None, out_dir_cli: str |
     cue_name = str(prep.get("cue_name") or (Path(bin_name).stem + ".cue"))
 
     known: list[KnownImage] = []
+    boots = prep.get("known_boot_exes") or []
     sizes = prep.get("known_sizes") or []
     md5s = prep.get("known_md5") or []
     sha1s = prep.get("known_sha1") or []
@@ -231,9 +233,12 @@ def load_config(project_root: Path, config_path: Path | None, out_dir_cli: str |
             len(md5s) if isinstance(md5s, list) else 0,
             len(sha1s) if isinstance(sha1s, list) else 0,
         )
+        if boots and (not isinstance(boots, list) or len(boots) != n):
+            raise SystemExit("known_boot_exes must match the known image list")
         for i in range(n):
             known.append(
                 KnownImage(
+                    boot_exe=str(boots[i]) if boots else "",
                     size=int(sizes[i]) if isinstance(sizes, list) and i < len(sizes) else 0,
                     md5=str(md5s[i]).lower()
                     if isinstance(md5s, list) and i < len(md5s)
@@ -675,11 +680,27 @@ def main() -> int:
         print(f"subchannel: {report['status']}")
         print(f"RESULT_CUE={cue_path.resolve()}")
 
+    # Select a pressing-specific ISO entry only for a recognized track.
+    # The emitter and generated dispatch files keep the canonical game.exe name.
+    source_boot = cfg.boot_exe
+    if not args.boot_exe:
+        for image in cfg.known:
+            if image.boot_exe and image.sha1 == src_sha1:
+                source_boot = image.boot_exe
+                break
+
+    def extract_boot(reader, data):
+        entries, files = extract_via(reader, data, source_boot)
+        if source_boot != cfg.boot_exe:
+            print(f"  staging {source_boot} as {cfg.boot_exe}")
+            files[cfg.boot_exe] = files.pop(source_boot)
+        return entries, files
+
     # Multi-track Redump: keep the cue + every track bin so CDDA works.
     if cue_src is not None and len(cue_bins) > 1 and kind == "bin2352":
         print(f"  preserving multi-track Redump set ({len(cue_bins)} files)")
         bin_data = src.read_bytes()
-        entries, files = extract_via(read_user_bin, bin_data, cfg.boot_exe)
+        entries, files = extract_boot(read_user_bin, bin_data)
         print(f"  root entries: {sorted(entries)[:24]}")
         pc0 = struct.unpack_from("<I", files[cfg.boot_exe], 0x10)[0]
         print(f"  {cfg.boot_exe} PC0={pc0:#010x} ({len(files[cfg.boot_exe])} bytes)")
@@ -700,17 +721,17 @@ def main() -> int:
 
     if kind == "bin2352":
         bin_data = src.read_bytes()
-        entries, files = extract_via(read_user_bin, bin_data, cfg.boot_exe)
+        entries, files = extract_boot(read_user_bin, bin_data)
     elif kind == "iso":
         iso_data = src.read_bytes()
-        entries, files = extract_via(read_user_iso, iso_data, cfg.boot_exe)
+        entries, files = extract_boot(read_user_iso, iso_data)
         print(f"  converting {len(iso_data) // USER} sectors ISO -> MODE2/2352...")
         bin_data = iso_to_bin(iso_data)
-        extract_via(read_user_bin, bin_data, cfg.boot_exe)
+        extract_boot(read_user_bin, bin_data)
     elif kind == "raw2448":
         print("  converting 2448 -> 2352...")
         bin_data = raw2448_to_bin(src)
-        entries, files = extract_via(read_user_bin, bin_data, cfg.boot_exe)
+        entries, files = extract_boot(read_user_bin, bin_data)
     else:
         print(f"unsupported kind {kind}", file=sys.stderr)
         return 1

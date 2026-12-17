@@ -5,6 +5,7 @@
 // which is what real .bin/.cue and .iso dumps use respectively).
 
 #include "disc_identity.h"
+#include "../../../launcher/disc_revision.hpp"
 #include "disc_toc_fingerprint.h"
 
 #include "crc32.h"
@@ -282,7 +283,8 @@ DiscIdentity identify_disc(const fs::path& path,
                     return std::search(scan.begin(), scan.end(),
                         needle.begin(), needle.end()) != scan.end();
                 };
-                v.serial_matches = contains(serial_id) || contains(exe_id) ||
+                v.serial_matches = AcDisc::is_ac1_rerelease(serial_id, v.detected_serial) ||
+                    contains(serial_id) || contains(exe_id) ||
                     (!v.detected_serial.empty() &&
                      v.detected_serial == serial_id);
             }
@@ -363,7 +365,8 @@ DiscIdentity identify_disc(const fs::path& path,
                 return std::search(scan.begin(), scan.end(), needle.begin(), needle.end()) !=
                        scan.end();
             };
-            v.serial_matches = contains(serial_id) || contains(exe_id);
+            v.serial_matches = AcDisc::is_ac1_rerelease(serial_id, v.detected_serial) ||
+                contains(serial_id) || contains(exe_id);
             if (!v.serial_matches && !v.detected_serial.empty() &&
                 v.detected_serial == serial_id)
                 v.serial_matches = true;  // boot line agrees even if the literal bytes differ

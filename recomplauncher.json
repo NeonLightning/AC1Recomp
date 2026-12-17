@@ -40,7 +40,7 @@
   "inputs": [
     {
       "id": "ac1",
-      "label": "Armored Core (USA v1.0, SCUS-94182)",
+      "label": "Armored Core (USA, original or rerelease)",
       "role": "disc",
       "formats": [
         {
@@ -52,11 +52,12 @@
           ]
         }
       ],
-      "help": "Use the original US pressing. The v1.1 rerelease (SLUS-01323) is unsupported. Select CHD, CUE or BIN. Keep all track files beside the CUE.",
+      "help": "Choose US v1.0 (SCUS-94182) or v1.1 (SLUS-01323). Select CHD, CUE or BIN. Keep all track files beside the CUE.",
       "check": {
-        "iso9660": "SCUS_941.82",
+        "iso9660": "SYSTEM.CNF",
         "ids": [
-          "SCUS-94182"
+          "SCUS-94182",
+          "SLUS-01323"
         ]
       },
       "dumps": [
@@ -64,6 +65,11 @@
           "name": "Armored Core (USA v1.0, SCUS-94182)",
           "size": 524759424,
           "crc32": "f0e0806d"
+        },
+        {
+          "name": "Armored Core (USA v1.1, SLUS-01323)",
+          "size": 524759424,
+          "crc32": "32d117f3"
         }
       ]
     },
