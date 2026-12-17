@@ -143,7 +143,17 @@ and includes Clang, LLD, CMake, Ninja, Python, SDL3, zlib and a Linux sysroot
 with OpenGL and curl development files. Both launchers unpack these tools to
 `${XDG_CACHE_HOME:-~/.cache}/ACRecomp/toolchain-<hash>` on first use.
 No system compiler or development packages are required for this AppImage.
-Setup may still use the network to fetch source dependencies.
+The AppImage includes the pinned libwebp source archive for offline setup.
+
+Before publishing, test the finished AppImage with a private US Armored Core
+disc. The test uses Bubblewrap on the build machine to disable networking
+and hide host development tools and headers. It checks all three setup hosts,
+builds AC1 and checks which compiler, Ninja, sysroot and OpenGL library were
+used. The temporary build is removed on exit.
+
+```sh
+scripts/test_appimage_offline.sh dist/armored-core-recomp-$(cat VERSION)-linux-x64-setup.AppImage "/path/to/Armored Core.chd"
+```
 
 Standalone game data lives below
 `${XDG_CONFIG_HOME:-~/.config}/ACRecomp/project-<version>-<build-id>/source`:
