@@ -127,9 +127,11 @@ static void resource_control(ModFeature& feature, ModResource& res) {
                     res.path = file.generic_string();
                     res.dirty = feature.dirty = true;
                 }
+                if (preview == item.name) ImGui::SetItemDefaultFocus();
                 ImGui::EndDisabled();
             }
             browse = ImGui::Selectable("Selected file...", !preview && !res.path.empty());
+            if (!preview && !res.path.empty()) ImGui::SetItemDefaultFocus();
             ImGui::EndCombo();
         }
         bezel_preview(res.path);
@@ -227,7 +229,7 @@ static void panel_mods(int game) {
     const float width = ImGui::GetContentRegionAvail().x;
     const bool stack = width < 490 * g_ui;
     ImGui::BeginChild("mod_list", ImVec2(stack ? 0 : std::min(width * .46f, 295 * g_ui),
-                      stack ? ImGui::GetFrameHeightWithSpacing() * 5 : 0), ImGuiChildFlags_Borders);
+                      stack ? ImGui::GetFrameHeightWithSpacing() * 5 : 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
     const size_t cheats = g_mod_features.size();
     if (ImGui::CheckboxFlags("##enable_cheats", &g_cheats[game], AcCheats::Enabled)) selected = cheats;
     ImGui::SameLine();
@@ -250,7 +252,7 @@ static void panel_mods(int game) {
     }
     ImGui::EndChild();
     if (!stack) ImGui::SameLine();
-    ImGui::BeginChild("mod_options", ImVec2(0, 0), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("mod_options", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
     if (selected == cheats) {
         cheat_controls(game);
         ImGui::EndChild();

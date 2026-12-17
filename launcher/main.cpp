@@ -7,6 +7,7 @@
 #endif
 
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "cheats.hpp"
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_opengl3_loader.h"
@@ -422,6 +423,68 @@ static void refresh_pads() {
     }
 }
 
+// Move focus immediately across child windows. A deferred tab request can be
+// cancelled when the previously focused widget is submitted later in the frame.
+static void focus_menu_item() {
+    ImGui::NavMoveRequestCancel();
+    ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+    ImGui::SetNavCursorVisible(true);
+}
+
+// Directional scoring from a tab can otherwise land in the game list, which
+// starts higher on screen than the first setting in the selected panel.
+static void enter_menu_panel(bool down) {
+    if (down && ImGui::IsItemFocused()) {
+        ImGui::NavMoveRequestCancel();
+        ImGui::NavInitWindow(ImGui::GetCurrentWindow(), true);
+    }
+}
+
+static bool capturing_binding() {
+    return g_capture >= 0 || g_pad_capture >= 0 || g_hot_capture >= 0;
+}
+
+// Use the hub's existing SDL handles so every connected pad can drive the
+// menus without changing the player's gameplay device. Merge the left stick
+// with the D-pad for directional focus and ImGui's normal key repeat.
+static void menu_gamepad_input(ImGuiIO& io, bool blocked) {
+    static bool wait_for_release = false;
+    unsigned buttons = 0;
+    for (const auto& device : g_pads) {
+        if (!device.pad) continue;
+        for (int i = 0; i <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT; ++i)
+            if (SDL_GetGamepadButton(device.pad, static_cast<SDL_GamepadButton>(i)))
+                buttons |= 1u << i;
+        const int x = SDL_GetGamepadAxis(device.pad, SDL_GAMEPAD_AXIS_LEFTX);
+        const int y = SDL_GetGamepadAxis(device.pad, SDL_GAMEPAD_AXIS_LEFTY);
+        if (std::max(std::abs(x), std::abs(y)) > 16000) {
+            const auto direction = std::abs(x) > std::abs(y)
+                ? (x < 0 ? SDL_GAMEPAD_BUTTON_DPAD_LEFT : SDL_GAMEPAD_BUTTON_DPAD_RIGHT)
+                : (y < 0 ? SDL_GAMEPAD_BUTTON_DPAD_UP : SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+            buttons |= 1u << direction;
+        }
+    }
+    // A button used for a binding, or held when focus returns from the game,
+    // must be released before it can activate a menu item.
+    if (blocked) wait_for_release = true;
+    if (wait_for_release && !buttons) wait_for_release = false;
+    if (blocked || wait_for_release) buttons = 0;
+    if (!g_pads.empty()) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    auto feed = [&](ImGuiKey key, SDL_GamepadButton button) {
+        io.AddKeyEvent(key, (buttons & (1u << button)) != 0);
+    };
+    feed(ImGuiKey_GamepadDpadLeft, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+    feed(ImGuiKey_GamepadDpadRight, SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+    feed(ImGuiKey_GamepadDpadUp, SDL_GAMEPAD_BUTTON_DPAD_UP);
+    feed(ImGuiKey_GamepadDpadDown, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    feed(ImGuiKey_GamepadFaceDown, SDL_GAMEPAD_BUTTON_SOUTH);
+    feed(ImGuiKey_GamepadFaceRight, SDL_GAMEPAD_BUTTON_EAST);
+    feed(ImGuiKey_GamepadFaceLeft, SDL_GAMEPAD_BUTTON_WEST);
+    feed(ImGuiKey_GamepadL1, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+    feed(ImGuiKey_GamepadR1, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    feed(ImGuiKey_GamepadStart, SDL_GAMEPAD_BUTTON_START);
+}
+
 static int g_link_port = 9418;
 
 static void load_hub() {
@@ -743,8 +806,10 @@ static void combo_row(const char* label, int* v, const char* const* items, int n
     row_label(label);
     *v = std::clamp(*v, 0, n - 1);
     if (ImGui::BeginCombo("##c", items[*v])) {
-        for (int i = 0; i < n; ++i)
+        for (int i = 0; i < n; ++i) {
             if (ImGui::Selectable(items[i], *v == i)) *v = i;
+            if (*v == i) ImGui::SetItemDefaultFocus();
+        }
         ImGui::EndCombo();
     }
     row_tip(tip);
@@ -827,7 +892,7 @@ static void path_row(const char* label, char* buf, bool is_disc, bool folder, co
 }
 
 static bool panel_begin(const char* id, float w) {
-    const bool open = ImGui::BeginChild(id, ImVec2(w, 0), ImGuiChildFlags_Borders);
+    const bool open = ImGui::BeginChild(id, ImVec2(w, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
     g_row_x = ImGui::GetContentRegionAvail().x * 0.48f;
     return open;
 }
@@ -1006,16 +1071,19 @@ static void panel_device() {
             g_device = "keyboard";
             g_device_key.clear();
         }
+        if (g_device == "keyboard") ImGui::SetItemDefaultFocus();
         if (ImGui::Selectable("Automatic", g_device == "auto")) {
             g_device = "auto";
             g_device_key.clear();
         }
+        if (g_device == "auto") ImGui::SetItemDefaultFocus();
         for (const auto& item : g_pads) {
             ImGui::PushID(static_cast<int>(item.id));
             if (ImGui::Selectable(item.name.c_str(), &item == pad)) {
                 g_device = item.guid;
                 g_device_key = item.key;
             }
+            if (&item == pad) ImGui::SetItemDefaultFocus();
             ImGui::PopID();
         }
         ImGui::EndCombo();
@@ -1042,14 +1110,14 @@ static void panel_device() {
 
 static void panel_padmap() {
     heading("MAP", "CONTROLLER BUTTONS");
-    note("Click a button, then press the control on your controller. Esc cancels, Delete unbinds.");
+    note("Select a binding, then press the control on your controller. Esc cancels, Delete unbinds.");
     ImGui::Spacing();
     for (int i = 0; i < kKeyCount; ++i) {
         ImGui::PushID(2000 + i);
         row_label(kKeys[i].label);
         const bool waiting = g_pad_capture == i;
         if (waiting) ImGui::PushStyleColor(ImGuiCol_Button, kControlHot);
-        if (ImGui::Button(waiting ? "Press a control..." : g_padmap[i].c_str(), ImVec2(-FLT_MIN, 0)))
+        if (ImGui::Button((std::string(waiting ? "Press a control..." : g_padmap[i].c_str()) + "###binding").c_str(), ImVec2(-FLT_MIN, 0)))
             g_pad_capture = waiting ? -1 : i;
         if (waiting) ImGui::PopStyleColor();
         ImGui::PopID();
@@ -1060,14 +1128,14 @@ static void panel_padmap() {
 
 static void panel_input() {
     heading("KBD", "KEYBOARD");
-    note("Keyboard controls are the same in every game. Click a button, then press a key. Esc cancels, Delete or Backspace unbinds.");
+    note("Keyboard controls are the same in every game. Select a binding, then press a key. Esc cancels, Delete or Backspace unbinds.");
     ImGui::Spacing();
     for (int i = 0; i < kKeyCount; ++i) {
         ImGui::PushID(i);
         row_label(kKeys[i].label);
         const bool waiting = g_capture == i;
         if (waiting) ImGui::PushStyleColor(ImGuiCol_Button, kControlHot);
-        if (ImGui::Button(waiting ? "Press a key..." : bind_name(g_binds[i]), ImVec2(-FLT_MIN, 0)))
+        if (ImGui::Button((std::string(waiting ? "Press a key..." : bind_name(g_binds[i])) + "###binding").c_str(), ImVec2(-FLT_MIN, 0)))
             g_capture = waiting ? -1 : i;
         if (waiting) ImGui::PopStyleColor();
         ImGui::PopID();
@@ -1100,9 +1168,9 @@ static std::string hotpad_label(int v) {
 
 static void panel_hotkeys() {
     heading("KEY", "HOTKEYS");
-    note("Each action can have a keyboard shortcut and a controller shortcut at the same time. Click, then "
+    note("Each action can have a keyboard shortcut and a controller shortcut at the same time. Select a binding, then "
          "press the keys (keyboard) or hold the buttons (controller) before the timer runs out. "
-         "Right-click unbinds, Esc cancels.");
+         "Right-click, Delete or X/Square unbinds. Esc cancels.");
     ImGui::Spacing();
     const double now = SDL_GetTicks() / 1000.0;
     const double left = std::max(0.0, kCaptureSecs - (now - g_hot_t0));
@@ -1129,7 +1197,7 @@ static void panel_hotkeys() {
                 std::snprintf(cap, sizeof(cap), col == 0 ? "[ press keys... %d ]" : "[ hold buttons... %d ]", secs);
                 const std::string shown = col == 0 ? (g_hot[i].empty() ? "None" : g_hot[i]) : hotpad_label(g_hotpad[i]);
                 if (waiting) ImGui::PushStyleColor(ImGuiCol_Button, kControlHot);
-                if (ImGui::Button(waiting ? cap : shown.c_str(), ImVec2(-FLT_MIN, 0))) {
+                if (ImGui::Button((std::string(waiting ? cap : shown.c_str()) + "###binding").c_str(), ImVec2(-FLT_MIN, 0))) {
                     if (waiting) {
                         g_hot_capture = -1;
                     } else {
@@ -1141,9 +1209,13 @@ static void panel_hotkeys() {
                     }
                 }
                 if (waiting) ImGui::PopStyleColor();
-                if (ImGui::IsItemHovered() && g_hot_capture < 0) {
-                    tooltip("Click to rebind, right-click to unbind");
-                    if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+                if (g_hot_capture < 0) {
+                    const bool hover = ImGui::IsItemHovered();
+                    if (hover) tooltip("Select to rebind. Right-click, Delete or X/Square to unbind.");
+                    const bool clear = ImGui::IsItemFocused() &&
+                        (ImGui::IsKeyPressed(ImGuiKey_Delete, false) ||
+                         ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false));
+                    if (clear || (hover && ImGui::IsMouseReleased(ImGuiMouseButton_Right))) {
                         if (col == 0) g_hot[i].clear();
                         else g_hotpad[i] = 0;
                     }
@@ -1466,6 +1538,8 @@ int main(int argc, char** argv) {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    io.ConfigNavEscapeClearFocusItem = false;
     g_ui = std::max(1.0f, SDL_GetWindowDisplayScale(win));
     ImFont* title = nullptr;
     const std::string regular = (g_exe_dir / "assets/fonts/LatoLatin-Regular.ttf").string();
@@ -1478,12 +1552,16 @@ int main(int argc, char** argv) {
     }
     apply_style();
     ImGui_ImplSDL3_InitForOpenGL(win, gl);
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
     ImGui_ImplOpenGL3_Init("#version 330");
 
     int brand_w = 0, brand_h = 0;
     const GLuint brand = load_texture(g_exe_dir / "assets/ac1.png", &brand_w, &brand_h);
 
     int selected = 0;
+    int active_tab = 0;
+    int first_tab = std::getenv("AC_HUB_TAB") ? std::atoi(std::getenv("AC_HUB_TAB")) : -1;
+    bool initial_focus = true;
     bool running = true;
     refresh_pads();
     while (running && g_launch < 0) {
@@ -1498,9 +1576,15 @@ int main(int argc, char** argv) {
 #endif
         SDL_Event ev;
         bool pads_changed = false;
+        const bool was_capturing = capturing_binding();
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_EVENT_GAMEPAD_ADDED || ev.type == SDL_EVENT_GAMEPAD_REMOVED) pads_changed = true;
             if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) identify_pad(ev.gbutton.which);
+            if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && ev.gbutton.button == SDL_GAMEPAD_BUTTON_EAST &&
+                (g_capture >= 0 || (g_hot_capture >= 0 && g_hot_col == 0))) {
+                g_capture = g_hot_capture = -1;
+                continue;
+            }
             if (g_pad_capture >= 0) {
                 std::string src;
                 if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
@@ -1523,7 +1607,8 @@ int main(int argc, char** argv) {
                     g_padmap[g_pad_capture] = src;
                     g_pad_capture = -1;
                 }
-                if (ev.type != SDL_EVENT_QUIT && ev.type != SDL_EVENT_WINDOW_CLOSE_REQUESTED) continue;
+                if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+                    ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) continue;
             }
             if (g_hot_capture >= 0) {
                 if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
@@ -1584,7 +1669,33 @@ int main(int argc, char** argv) {
         }
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
+        const bool blocked = was_capturing || capturing_binding() ||
+                             !(SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS);
+        menu_gamepad_input(io, blocked);
+        const bool shortcuts = !blocked && !io.WantTextInput && !ImGui::IsAnyItemActive() &&
+                               !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
         ImGui::NewFrame();
+        auto pressed = [&](ImGuiKey key, ImGuiKey button) {
+            return shortcuts && (ImGui::IsKeyPressed(key, false) || ImGui::IsKeyPressed(button, false));
+        };
+        const bool back = pressed(ImGuiKey_Escape, ImGuiKey_GamepadFaceRight);
+        const bool focus_play = pressed(ImGuiKey_F5, ImGuiKey_GamepadStart);
+        const int step = int(pressed(ImGuiKey_F2, ImGuiKey_GamepadR1)) -
+                         int(pressed(ImGuiKey_F1, ImGuiKey_GamepadL1));
+        if (step) {
+            do {
+                active_tab = (active_tab + step + 8) % 8;
+#if !defined(__linux__) && !defined(_WIN32)
+                if (active_tab == 6) continue;
+#endif
+#ifndef AC1_RETROACHIEVEMENTS
+                if (active_tab == 7) continue;
+#endif
+                break;
+            } while (true);
+            first_tab = active_tab;
+        }
+        const bool down = pressed(ImGuiKey_DownArrow, ImGuiKey_GamepadDpadDown);
 
         ImDrawList* bgl = ImGui::GetBackgroundDrawList();
         bgl->AddRectFilledMultiColor(ImVec2(0, 0), io.DisplaySize, u32(kBg2), u32(kBg2), u32(kBg), u32(kBg));
@@ -1615,6 +1726,12 @@ int main(int argc, char** argv) {
             ImGui::SetCursorScreenPos(ImVec2(tx, p.y + 28 * g_ui));
             ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
             ImGui::TextUnformatted("PLAYSTATION");
+            const char* hints = "F1/F2 or LB/RB  Tabs     Esc or B  Games     F5 or Start  Focus Play";
+            const float hint_x = ImGui::GetWindowWidth() - ImGui::CalcTextSize(hints).x - ImGui::GetStyle().WindowPadding.x;
+            if (hint_x > tx + 160 * g_ui) {
+                ImGui::SameLine(hint_x);
+                ImGui::TextUnformatted(hints);
+            }
             ImGui::PopStyleColor();
             ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + bh + 10 * g_ui));
             const float w = ImGui::GetContentRegionAvail().x;
@@ -1625,30 +1742,44 @@ int main(int argc, char** argv) {
         }
 
         const float footer = 76.0f * g_ui;
-        ImGui::BeginChild("games", ImVec2(230.0f * g_ui, -footer));
+        ImGui::BeginChild("games", ImVec2(230.0f * g_ui, -footer), ImGuiChildFlags_NavFlattened);
         ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+        const bool focus_tab = ImGui::IsWindowFocused() &&
+                               pressed(ImGuiKey_RightArrow, ImGuiKey_GamepadDpadRight);
         ImGui::TextUnformatted("SELECT GAME");
         ImGui::PopStyleColor();
         ImGui::Spacing();
         for (int g = 0; g < kGameCount; ++g) {
             const ImVec2 p = ImGui::GetCursorScreenPos();
             const float h = ImGui::GetFrameHeight() * 1.6f;
-            if (ImGui::Selectable(kGames[g].title, selected == g, 0, ImVec2(0, h))) selected = g;
+            // Keep the focus rectangle inside the child. ImGui clears gamepad
+            // focus on movement if a full-width selectable extends past its edge.
+            if (ImGui::Selectable(kGames[g].title, selected == g,
+                                  ImGuiSelectableFlags_NoPadWithHalfSpacing, ImVec2(0, h)))
+                selected = g;
+            if (g == selected && (initial_focus || back)) focus_menu_item();
             if (selected == g)
                 ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + 3 * g_ui, p.y + h), u32(kAmber));
         }
         ImGui::EndChild();
 
+        initial_focus = false;
         ImGui::SameLine();
-        ImGui::BeginChild("detail", ImVec2(0, -footer), ImGuiChildFlags_None);
+        ImGui::BeginChild("detail", ImVec2(0, -footer), ImGuiChildFlags_NavFlattened);
         bool link_tab = false;
         if (ImGui::BeginTabBar("tabs")) {
-            static int first_tab = std::getenv("AC_HUB_TAB") ? std::atoi(std::getenv("AC_HUB_TAB")) : -1;
-            auto flag = [&](int i) {
-                return first_tab == i ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+            auto tab = [&](const char* label, int i) {
+                const bool open = ImGui::BeginTabItem(label, nullptr,
+                    first_tab == i ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None);
+                if ((step && first_tab == i) || (focus_tab && open)) focus_menu_item();
+                if (open) {
+                    active_tab = i;
+                    enter_menu_panel(down);
+                }
+                return open;
             };
-            if (ImGui::BeginTabItem("Game", nullptr, flag(0))) {
-                ImGui::BeginChild("tab_game", ImVec2(0, 0), ImGuiChildFlags_Borders);
+            if (tab("Game", 0)) {
+                ImGui::BeginChild("tab_game", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
                 g_row_x = ImGui::GetContentRegionAvail().x * 0.48f;
                 ImGui::BeginDisabled(linking);
                 panel_game(selected);
@@ -1656,38 +1787,42 @@ int main(int argc, char** argv) {
                 ImGui::EndChild();
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("Video", nullptr, flag(1))) {
+            if (tab("Video", 1)) {
                 two_panels(panel_display, panel_graphics);
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("Audio", nullptr, flag(2))) {
+            if (tab("Audio", 2)) {
                 two_panels(panel_audio, [] {});
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("Controls", nullptr, flag(3))) {
+            if (tab("Controls", 3)) {
                 if (ImGui::BeginTabBar("controls")) {
                     static int first_sub = std::getenv("AC_HUB_SUB") ? std::atoi(std::getenv("AC_HUB_SUB")) : -1;
                     auto sub = [&](int i) { return first_sub == i ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None; };
                     const float fw = ImGui::GetContentRegionAvail().x;
                     if (ImGui::BeginTabItem("Scheme", nullptr, sub(0))) {
+                        enter_menu_panel(down);
                         panel_begin("p_dev", fw);
                         panel_device();
                         ImGui::EndChild();
                         ImGui::EndTabItem();
                     }
                     if (ImGui::BeginTabItem("Keyboard")) {
+                        enter_menu_panel(down);
                         panel_begin("p_kbd", fw);
                         panel_input();
                         ImGui::EndChild();
                         ImGui::EndTabItem();
                     }
                     if (ImGui::BeginTabItem("Controller")) {
+                        enter_menu_panel(down);
                         panel_begin("p_pad", fw);
                         panel_padmap();
                         ImGui::EndChild();
                         ImGui::EndTabItem();
                     }
                     if (ImGui::BeginTabItem("Hotkeys", nullptr, sub(3))) {
+                        enter_menu_panel(down);
                         panel_begin("p_hot", fw);
                         panel_hotkeys();
                         ImGui::EndChild();
@@ -1698,18 +1833,18 @@ int main(int argc, char** argv) {
                 }
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("Mods", nullptr, flag(4))) {
+            if (tab("Mods", 4)) {
                 panel_begin("p_mods", ImGui::GetContentRegionAvail().x);
                 panel_mods(selected);
                 ImGui::EndChild();
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("System", nullptr, flag(5))) {
+            if (tab("System", 5)) {
                 two_panels(panel_system, panel_saves);
                 ImGui::EndTabItem();
             }
 #if defined(__linux__) || defined(_WIN32)
-            if (ImGui::BeginTabItem("Link VS", nullptr, flag(6))) {
+            if (tab("Link VS", 6)) {
                 link_tab = true;
                 panel_begin("p_link", ImGui::GetContentRegionAvail().x);
                 LinkVS::panel(selected);
@@ -1718,7 +1853,7 @@ int main(int argc, char** argv) {
             }
 #endif
 #ifdef AC1_RETROACHIEVEMENTS
-            if (ImGui::BeginTabItem("Achievements", nullptr, flag(7))) {
+            if (tab("Achievements", 7)) {
                 panel_begin("p_achievements", ImGui::GetContentRegionAvail().x);
                 AchievementPanel::draw();
                 ImGui::EndChild();
@@ -1771,16 +1906,18 @@ int main(int argc, char** argv) {
             const float offset = show_icon ? 15 * g_ui : 0;
             ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign,
                                 ImVec2(.5f + offset / (bw - text_width), .5f));
+            ImGui::PushStyleColor(ImGuiCol_NavCursor, kCyan);
             if (ImGui::Button(label, ImVec2(bw, bh))) {
                 g_launch = selected;
                 g_own_launcher = false;
             }
+            if (focus_play && show_icon) focus_menu_item();
             ImGui::PopStyleVar();
             if (show_icon)
                 launch_icon(ImGui::GetWindowDrawList(),
                             {b.x + (bw - text_width) * .5f - 6 * g_ui, b.y + bh * .5f}, setup);
             ImGui::EndDisabled();
-            ImGui::PopStyleColor(4);
+            ImGui::PopStyleColor(5);
         }
         ImGui::End();
 

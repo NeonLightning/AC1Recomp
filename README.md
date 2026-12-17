@@ -12,11 +12,11 @@ You'll need your own US disc image for each game. Choose a CHD, CUE, or supporte
 
 | Download | How to start |
 | --- | --- |
-| [Windows ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.6/armored-core-recomp-0.2.6-windows-x64.zip) | Extract everything and open `ArmoredCoreLauncher.exe`. |
-| [Linux tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.6/armored-core-recomp-0.2.6-linux-x64.tar.gz) | Extract everything and open `ArmoredCoreLauncher`. |
-| [Linux AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.6/armored-core-recomp-0.2.6-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
+| [Windows ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.7/armored-core-recomp-0.2.7-windows-x64.zip) | Extract everything and open `ArmoredCoreLauncher.exe`. |
+| [Linux tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.7/armored-core-recomp-0.2.7-linux-x64.tar.gz) | Extract everything and open `ArmoredCoreLauncher`. |
+| [Linux AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.7/armored-core-recomp-0.2.7-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
 
-### Setup in 0.2.6
+### Setup in 0.2.7
 
 The **Windows ZIP** and **Linux AppImage** include the tools to build all three games. On Bazzite or SteamOS, use the AppImage. The **Linux tar.gz** still needs the [Linux build dependencies](scripts/REFERENCE.md#prerequisites).
 
@@ -35,7 +35,19 @@ RecompLauncher backs up the shared `saves` folder for all three games. Use the i
 
 ## Controls and saves
 
-Choose your controller under **Controls → Scheme → Control device**.
+Use the keyboard or any connected controller in the standalone launcher. The amber outline shows focus. The Play button uses a cyan outline.
+
+| Action | Keyboard | Controller |
+| --- | --- | --- |
+| Move between items | Arrow keys or Tab / Shift+Tab | D-pad or left stick |
+| Select or toggle | Enter or Space | A / Cross |
+| Previous or next tab | F1 / F2 | LB / RB or L1 / R1 |
+| Close a list, stop editing or return to games | Esc | B / Circle |
+| Focus Play or Set Up | F5 | Start / Options |
+
+Press Right from the game list to focus the active tab, then Down to enter its settings. Long lists scroll as you move. Focusing Play or Set Up requires a separate press to confirm. Use a keyboard for typed text and keyboard bindings.
+
+Choose your gameplay controller under **Controls → Scheme → Control device**.
 
 Find your saves under **System → Memory card folder**. Back up that folder before updating. If you use RecompLauncher, back up `recompdata/saves/`.
 
