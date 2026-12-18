@@ -16,7 +16,7 @@ MARKER = b'This executable is the first-run setup host'
 SERIAL = re.compile(r'(?:SCUS|SLUS|SLES|SCES|SLPS|SCPS)[_-]\d{3}[.]?\d{2}', re.I)
 PRIVATE = {'.git', '.cache', 'disc', 'saves', 'cache', 'prepared_disc', 'overlay_captures.json.d',
            'recompdata', 'build-linux', 'build-windows', 'build-cpu-opt', 'build-recompiler'}
-DATA = {'.iso', '.img', '.chd', '.cue', '.mcd', '.mcr', '.pst', '.sub', '.ccd', '.rom', '.ranges'}
+DATA = {'.acu', '.xdelta', '.vcdiff', '.iso', '.img', '.chd', '.cue', '.mcd', '.mcr', '.pst', '.sub', '.ccd', '.rom', '.ranges'}
 STATE = {'settings.toml','launcher.ini','launcher-window.ini','config.ini','keybinds.ini','input.ini',
          'state.toml','disc.cfg','bios.cfg','rom.cfg','overlay_captures.json'}
 
@@ -135,6 +135,7 @@ def check_archive(path):
         if win and 'Launcher-Wine.sh' not in files:
             sys.exit('Missing Wine launcher')
         for item in ['README.txt','recomplauncher.json','scripts/recomplauncher.py','setup-files.json',
+                     'scripts/undub.py','psxrecomp/runtime/src/undub.hpp',
                      'launcher/link_vs.inc', 'psxrecomp/runtime/include/link_pad.hpp',
                      'launcher/mod_panel.inc', 'launcher/mod_settings.cpp', 'launcher/mod_settings.hpp',
                      'launcher/ra/client.cpp', 'launcher/ra/CMakeLists.txt', 'launcher/ra/rcheevos/LICENSE',

@@ -5,15 +5,19 @@
  */
 
 #include "host_span_ring.h"
-#include "iso_reader.h"
+#include "undub.hpp"
 #include "mod_runtime.h"
 #include <cstdio>
 #include <cstring>
 
 extern "C" {
 
+int iso_undub_voice(void* handle, uint32_t lba) {
+    return handle && static_cast<GameDisc*>(handle)->voiceSector(lba);
+}
+
 void* iso_open(const char* path) {
-    auto* reader = new PS1::ISOReader();
+    auto* reader = new GameDisc();
     if (!reader->Open(path)) {
         delete reader;
         return nullptr;
@@ -23,7 +27,7 @@ void* iso_open(const char* path) {
 
 int iso_read_sector(void* handle, uint32_t lba, uint8_t* buffer, int size) {
     if (!handle || !buffer || size < 2048) return 0;
-    auto* reader = static_cast<PS1::ISOReader*>(handle);
+    auto* reader = static_cast<GameDisc*>(handle);
     const uint64_t span_t0 = host_span_begin();
     const bool read_ok = mod_runtime_read_disc_extent(lba, 0, buffer, size) || reader->ReadSector(lba, buffer);
     host_span_end(HSPAN_DISC_READ, span_t0, lba);   /* a stalled disk shows here, not as an unexplained frame */
@@ -34,7 +38,7 @@ int iso_read_sector(void* handle, uint32_t lba, uint8_t* buffer, int size) {
 
 int iso_read_raw_sector(void* handle, uint32_t lba, uint8_t* buffer, int size) {
     if (!handle || !buffer || size < 2352) return 0;
-    auto* reader = static_cast<PS1::ISOReader*>(handle);
+    auto* reader = static_cast<GameDisc*>(handle);
     const uint64_t span_t0 = host_span_begin();
     const bool read_ok = mod_runtime_read_disc_extent(lba, 1, buffer, size) || reader->ReadRawSector(lba, buffer);
     host_span_end(HSPAN_DISC_READ, span_t0, lba);
@@ -46,7 +50,7 @@ int iso_read_raw_sector(void* handle, uint32_t lba, uint8_t* buffer, int size) {
 int iso_read_subq(void* handle, uint32_t lba, uint8_t* buffer, int size,
                   int* valid) {
     if (!handle || !buffer || size < 12 || !valid) return 0;
-    const auto* reader=static_cast<PS1::ISOReader*>(handle);
+    const auto* reader=static_cast<GameDisc*>(handle);
     const uint32_t start=mod_runtime_disc_extent_start();
     if (start && lba>=start && lba<mod_runtime_disc_sector_count(start)) {
         const auto bcd=[](uint32_t v) {return uint8_t((v/10)*16+v%10);};
@@ -64,49 +68,49 @@ int iso_read_subq(void* handle, uint32_t lba, uint8_t* buffer, int size,
         *valid=1;return 1;
     }
     bool crc_valid = false;
-    if (!static_cast<PS1::ISOReader*>(handle)->ReadSubChannelQ(
+    if (!static_cast<GameDisc*>(handle)->ReadSubChannelQ(
             lba, buffer, &crc_valid)) return 0;
     *valid = crc_valid ? 1 : 0;
     return 1;
 }
 
 int iso_has_subq_replacements(void* handle) {
-    return handle && static_cast<PS1::ISOReader*>(handle)->HasSubChannelReplacements();
+    return handle && static_cast<GameDisc*>(handle)->HasSubChannelReplacements();
 }
 
 uint32_t iso_sector_count(void* handle) {
     if (!handle) return 0;
-    auto* reader = static_cast<PS1::ISOReader*>(handle);
+    auto* reader = static_cast<GameDisc*>(handle);
     return mod_runtime_disc_sector_count(reader->GetSectorCount());
 }
 
 /* CD-track TOC accessors (multi-track / CD-DA support). track is 1-based. */
 int iso_track_count(void* handle) {
     if (!handle) return 1;
-    return static_cast<PS1::ISOReader*>(handle)->TrackCount() + (mod_runtime_disc_extent_start()?1:0);
+    return static_cast<GameDisc*>(handle)->TrackCount() + (mod_runtime_disc_extent_start()?1:0);
 }
 
 uint32_t iso_track_start_lba(void* handle, int track) {
     if (!handle) return 0;
-    auto* reader=static_cast<PS1::ISOReader*>(handle);
+    auto* reader=static_cast<GameDisc*>(handle);
     if (track==reader->TrackCount()+1 && mod_runtime_disc_extent_start()) return mod_runtime_disc_extent_start();
     return reader->TrackStartLBA(track);
 }
 
 uint32_t iso_track_pregap_lba(void* handle, int track) {
-    auto* reader = static_cast<PS1::ISOReader*>(handle);
+    auto* reader = static_cast<GameDisc*>(handle);
     if (reader && track==reader->TrackCount()+1 && mod_runtime_disc_extent_start()) return mod_runtime_disc_extent_start();
     return reader ? reader->TrackPregapLBA(track) : 0;
 }
 
 int iso_track_is_audio(void* handle, int track) {
     if (!handle) return 0;
-    return static_cast<PS1::ISOReader*>(handle)->TrackIsAudio(track) ? 1 : 0;
+    return static_cast<GameDisc*>(handle)->TrackIsAudio(track) ? 1 : 0;
 }
 
 void iso_close(void* handle) {
     if (!handle) return;
-    auto* reader = static_cast<PS1::ISOReader*>(handle);
+    auto* reader = static_cast<GameDisc*>(handle);
     reader->Close();
     delete reader;
 }
@@ -134,7 +138,7 @@ int iso_read_cdda_sector(void* handle,uint32_t lba,uint8_t* buffer,int size) {
     if(!mod_runtime_cdda_track_count()) return iso_read_raw_sector(handle,lba,buffer,size);
     uint32_t source=0;
     const int kind=mod_runtime_read_cdda_sector(lba,buffer,size,&source);
-    return kind==1 || (kind==2 && static_cast<PS1::ISOReader*>(handle)->ReadRawSector(source,buffer));
+    return kind==1 || (kind==2 && static_cast<GameDisc*>(handle)->ReadRawSector(source,buffer));
 }
 
 } /* extern "C" */

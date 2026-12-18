@@ -9,6 +9,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "cheats.hpp"
+#include "../psxrecomp/runtime/src/undub.hpp"
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_opengl3_loader.h"
 #include "imgui_impl_sdl3.h"
@@ -54,6 +55,7 @@ static const GameDef kGames[] = {
     {"master-of-arena", "Master of Arena", "ArmoredCoreMasterOfArena", "games/master-of-arena"},
 };
 static const int kGameCount = (int)(sizeof(kGames) / sizeof(kGames[0]));
+static bool g_undub[kGameCount]{};
 static unsigned g_cheats[kGameCount]{};
 static const int kPathCap = 1024;
 
@@ -521,6 +523,7 @@ static void load_hub() {
         } else
             for (int g = 0; g < kGameCount; ++g) {
                 const std::string id = kGames[g].id;
+                if (k == "undub." + id) g_undub[g] = n == 1;
                 if (k == "cheats." + id && n >= 0)
                     g_cheats[g] = unsigned(n) & (AcCheats::Enabled | AcCheats::profiles[g].allowed);
                 if (k == "boot." + id) g_state[g].boot = std::max(1, n);
@@ -547,6 +550,7 @@ static void save_hub() {
     for (int i = 0; i < kHotCount; ++i) f << "hot." << kHot[i].key << "=" << g_hot[i] << "\n";
     for (int i = 0; i < kHotCount; ++i) f << "hotpad." << kHot[i].key << "=" << g_hotpad[i] << "\n";
     for (int g = 0; g < kGameCount; ++g) {
+        f << "undub." << kGames[g].id << "=" << g_undub[g] << "\n";
         f << "cheats." << kGames[g].id << "=" << g_cheats[g] << "\n";
         f << "boot." << kGames[g].id << "=" << g_state[g].boot << "\n";
         for (size_t i = 0; i < g_state[g].edit.size(); ++i)
@@ -1263,15 +1267,17 @@ static void panel_game(int g) {
         for (size_t i = 0; i < s.edit.size(); ++i) {
             char label[64];
             std::snprintf(label, sizeof(label), "Disc %d image", (int)i + 1);
-            path_row(label, s.edit[i].data(), true, false, "Select a .cue / .chd file");
+            path_row(label, s.edit[i].data(), true, false, "Select a CUE, BIN, raw ISO or CHD");
         }
         note("Switch discs while playing from the in-game menu (SYSTEM SETUP > Disc).");
     } else if (!s.edit.empty()) {
-        if (g == 0) note("Use either US disc, v1.0 (SCUS-94182) or v1.1 (SLUS-01323).");
-        path_row("Disc image", s.edit[0].data(), true, false, "Select a .cue / .chd file");
+        if (g == 0) note("Use US v1.0 (SCUS-94182) or v1.1 (SLUS-01323).");
+        path_row("Disc image", s.edit[0].data(), true, false, "Select a CUE, BIN, raw ISO or CHD");
     }
     ImGui::Spacing();
-    if (ImGui::Button("Open this game's own launcher")) {
+    if (g == 0) undub_disc_status();
+    if (g_undub[g]) note("For live Undub, select an original US disc and import Xdelta under Mods. Already patched images work with Undub off.");
+    if (ImGui::Button("Open this game's own launcher") && undub_ready(g)) {
         g_launch = g;
         g_own_launcher = true;
     }
@@ -1284,8 +1290,19 @@ static void sync_selected_game_sidecars(int g) {
         std::error_code ec;
         const fs::path source = selected_dir / name;
         if (!fs::exists(source, ec) || ec) continue;
+#ifdef _WIN32
+        // Wine on ntfs3 can block in CopyFile when overwriting these files.
+        // Read the small sidecar completely before opening the destination.
+        std::ifstream input(source, std::ios::binary);
+        if (!input) continue;
+        const std::string data((std::istreambuf_iterator<char>(input)), {});
+        if (input.bad() || data.empty()) continue;
+        std::ofstream output(g_exe_dir / name, std::ios::binary | std::ios::trunc);
+        output.write(data.data(), data.size());
+#else
         fs::copy_file(source, g_exe_dir / name,
                       fs::copy_options::overwrite_existing, ec);
+#endif
     }
 }
 
@@ -1321,10 +1338,13 @@ static bool launch_game(int g, bool own_launcher) {
     // Only the selected single-player child inherits this setting.
     const auto& profile = AcCheats::profiles[g];
     const unsigned mask = (g_cheats[g] & AcCheats::Enabled) ? g_cheats[g] & profile.allowed : 0;
+    const auto undub = g_undub[g] ? undub_dir().u8string() : std::string();
     const auto choice = std::string(profile.serial) + ":" + std::to_string(mask);
 #ifdef _WIN32
+    if (_putenv_s("AC1_UNDUB", undub.c_str()) != 0) return false;
     if (_putenv_s("AC1_CHEATS", choice.c_str()) != 0) return false;
 #else
+    if (setenv("AC1_UNDUB", undub.c_str(), 1) != 0) return false;
     if (setenv("AC1_CHEATS", choice.c_str(), 1) != 0) return false;
 #endif
     const fs::path exe = g_exe_dir / (std::string(kGames[g].exe)
@@ -1907,7 +1927,7 @@ int main(int argc, char** argv) {
             ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign,
                                 ImVec2(.5f + offset / (bw - text_width), .5f));
             ImGui::PushStyleColor(ImGuiCol_NavCursor, kCyan);
-            if (ImGui::Button(label, ImVec2(bw, bh))) {
+            if (ImGui::Button(label, ImVec2(bw, bh)) && undub_ready(selected)) {
                 g_launch = selected;
                 g_own_launcher = false;
             }
@@ -1954,6 +1974,7 @@ int main(int argc, char** argv) {
     ImGui::DestroyContext();
     SDL_GL_DestroyContext(gl);
     SDL_DestroyWindow(win);
+    if (undub_import) SDL_DestroyProcess(undub_import);
     SDL_Quit();
 
     if (g_launch >= 0 && !launch_game(g_launch, g_own_launcher)) {

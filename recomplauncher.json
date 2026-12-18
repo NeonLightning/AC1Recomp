@@ -48,11 +48,12 @@
           "extensions": [
             "chd",
             "cue",
-            "bin"
+            "bin",
+            "iso"
           ]
         }
       ],
-      "help": "Choose US v1.0 (SCUS-94182) or v1.1 (SLUS-01323). Select CHD, CUE or BIN. Keep all track files beside the CUE.",
+      "help": "Choose US v1.0 (SCUS-94182) or v1.1 (SLUS-01323). Select CHD, CUE, BIN or raw ISO. Keep all track files beside the CUE. Accepts swosho UNDUB v1.1-beta on the US reprint.",
       "check": {
         "iso9660": "SYSTEM.CNF",
         "ids": [
@@ -70,6 +71,11 @@
           "name": "Armored Core (USA v1.1, SLUS-01323)",
           "size": 524759424,
           "crc32": "32d117f3"
+        },
+        {
+          "name": "Armored Core (USA v1.1, SLUS-01323) – swosho UNDUB v1.1-beta",
+          "size": 526419936,
+          "crc32": "37f01718"
         }
       ]
     },
@@ -83,11 +89,12 @@
           "extensions": [
             "chd",
             "cue",
-            "bin"
+            "bin",
+            "iso"
           ]
         }
       ],
-      "help": "Select CHD, CUE or BIN. Keep all track files beside the CUE.",
+      "help": "Select CHD, CUE, BIN or raw ISO. Keep all track files beside the CUE. Accepts swosho UNDUB v1.1-beta.",
       "check": {
         "iso9660": "SLUS_006.70",
         "ids": [
@@ -99,6 +106,11 @@
           "name": "Armored Core: Project Phantasma (USA, SLUS-00670)",
           "size": 454072416,
           "crc32": "aaa1ef9c"
+        },
+        {
+          "name": "Armored Core: Project Phantasma (USA, SLUS-00670) – swosho UNDUB v1.1-beta",
+          "size": 461544720,
+          "crc32": "e5fafe9c"
         }
       ]
     },
@@ -112,11 +124,12 @@
           "extensions": [
             "chd",
             "cue",
-            "bin"
+            "bin",
+            "iso"
           ]
         }
       ],
-      "help": "Select CHD, CUE or BIN. Keep all track files beside the CUE.",
+      "help": "Select CHD, CUE, BIN or raw ISO. Keep all track files beside the CUE. Accepts swosho UNDUB v1.1-beta.",
       "check": {
         "iso9660": "SLUS_010.30",
         "ids": [
@@ -128,6 +141,11 @@
           "name": "Armored Core: Master of Arena Disc 1 (USA, SLUS-01030)",
           "size": 700507920,
           "crc32": "446ae06c"
+        },
+        {
+          "name": "Armored Core: Master of Arena Disc 1 (USA, SLUS-01030) – swosho UNDUB v1.1-beta",
+          "size": 701865024,
+          "crc32": "221ba210"
         }
       ]
     },
@@ -141,11 +159,12 @@
           "extensions": [
             "chd",
             "cue",
-            "bin"
+            "bin",
+            "iso"
           ]
         }
       ],
-      "help": "Select CHD, CUE or BIN. Keep all track files beside the CUE.",
+      "help": "Select CHD, CUE, BIN or raw ISO. Keep all track files beside the CUE. Accepts swosho UNDUB v1.1-beta.",
       "check": {
         "iso9660": "SLUS_010.81",
         "ids": [
@@ -157,6 +176,11 @@
           "name": "Armored Core: Master of Arena Disc 2 (USA, SLUS-01081)",
           "size": 700507920,
           "crc32": "9afeb2c5"
+        },
+        {
+          "name": "Armored Core: Master of Arena Disc 2 (USA, SLUS-01081) – swosho UNDUB v1.1-beta",
+          "size": 701865024,
+          "crc32": "3462cb30"
         }
       ]
     }

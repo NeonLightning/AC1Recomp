@@ -322,8 +322,8 @@ def detect_kind(path: Path, size: int) -> str:
     suf = path.suffix.lower()
     if suf == ".cue":
         return "cue"
-    if suf == ".iso":
-        return "iso"
+    # A raw Xdelta output may be named .iso. Check sector sync before
+    # falling back to the cooked 2048-byte format below.
     # MotK-style 2448 before generic 2352 (some sizes divisible by both).
     if size % SRC_2448 == 0 and size > SRC_2448 and size % DST_SEC != 0:
         return "raw2448"

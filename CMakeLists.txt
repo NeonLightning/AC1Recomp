@@ -119,11 +119,18 @@ psxrecomp_add_game_runtime(psx-master-of-arena
     CODEGEN_SETUP_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/games/master-of-arena"
 )
 
+# Keep standalone PSXRecomp drive tests independent of the game-specific mixer.
+set_property(SOURCE psxrecomp/runtime/src/cdrom.c psxrecomp/runtime/src/spu.c
+             APPEND PROPERTY COMPILE_DEFINITIONS AC_UNDUB_XA=1)
+
 # Hub launcher: game picker, per-game disc and shared settings.
 set(AC_IMGUI "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/src/third_party/imgui")
 add_executable(psx-launcher
     launcher/main.cpp
     launcher/mod_settings.cpp
+    psxrecomp/runtime/src/iso_reader.cpp
+    psxrecomp/runtime/src/cue_sheet.cpp
+    psxrecomp/runtime/src/psx_sha256.c
     recomp-ui/src/third_party/tinyfiledialogs.c
     ${AC_IMGUI}/imgui.cpp
     ${AC_IMGUI}/imgui_draw.cpp
@@ -133,9 +140,9 @@ add_executable(psx-launcher
     ${AC_IMGUI}/backends/imgui_impl_opengl3.cpp)
 set_target_properties(psx-launcher PROPERTIES
     OUTPUT_NAME ArmoredCoreLauncher CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-target_include_directories(psx-launcher PRIVATE ${AC_IMGUI} ${AC_IMGUI}/backends
+target_include_directories(psx-launcher PRIVATE psxrecomp/runtime/include psxrecomp/recompiler/include ${AC_IMGUI} ${AC_IMGUI}/backends
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/src/third_party)
-target_link_libraries(psx-launcher PRIVATE ${PSX_SDL_LIBRARIES} ${CMAKE_DL_LIBS})
+target_link_libraries(psx-launcher PRIVATE chdr-static ${PSX_SDL_LIBRARIES} ${CMAKE_DL_LIBS})
 if(MINGW)
     # The standalone launcher lives above the setup hosts and their DLLs.
     target_link_options(psx-launcher PRIVATE -static)

@@ -1239,7 +1239,25 @@ static int16_t clamp16_cd(int32_t v) {
     return (int16_t)v;
 }
 
+#ifdef AC_UNDUB_XA
+extern int iso_undub_voice(void*, uint32_t);
+extern void spu_undub_cancel(void);
+extern int spu_undub_begin(void);
+extern void spu_undub_append(const int16_t*, uint32_t);
+static uint32_t voice_next;
+static int voice_pending;
+static void voice_clear(void) {
+    voice_pending = 0;
+    spu_undub_cancel();
+}
+#else
+#define voice_clear() ((void)0)
+#endif
+
 static void xa_reset_decode(void) {
+#ifdef AC_UNDUB_XA
+    voice_pending = 0;
+#endif
     xa_hist_l[0] = xa_hist_l[1] = 0;
     xa_hist_r[0] = xa_hist_r[1] = 0;
     xa_stream_file = 0xFF;
@@ -1408,6 +1426,35 @@ static void xa_zero_scan(const int16_t *stereo, int frames, int lba,
     }
 }
 
+#ifdef AC_UNDUB_XA
+// US textbox timers can stop the drive before the Japanese line's EOF.
+// Read ahead only on interruption. The next matching mono sector is 16
+// sectors away. Leave drive position, command timing and IRQs untouched.
+// Called immediately before a decoder reset, so the XA predictor history
+// still matches the interrupted line and will be discarded afterwards.
+static void finish_voice(void) {
+    if (!voice_pending || !xa_stream_active || cd_muted) return;
+    voice_pending = 0;
+    if (!spu_undub_begin()) return;
+    uint8_t raw[RAW_SECTOR_SIZE];
+    int16_t native[XA_NATIVE_FRAMES * 2], pcm[XA_MAX_44100_FRAMES * 2];
+    const int rate = xa_stream_coding == 4 ? 18900 : 37800;
+    for (unsigned n = 0; voice_next && n < 226; ++n, voice_next += 16) {
+        if (!iso_undub_voice(iso_handle, voice_next) ||
+            !iso_read_raw_sector(iso_handle, voice_next, raw, sizeof raw) ||
+            raw[16] != xa_stream_file || raw[17] != xa_stream_channel ||
+            raw[19] != xa_stream_coding || (raw[18] != 0x64 && raw[18] != 0xe4)) break;
+        int count = xa_decode_sector_4bit_mono(raw + XA_DATA_OFFSET, native);
+        count = xa_resample_to_44100(native, count, rate, pcm, XA_MAX_44100_FRAMES);
+        cd_apply_decode_volume(pcm, count);
+        spu_undub_append(pcm, count);
+        if (raw[18] & XA_SUBMODE_EOF) break;
+    }
+}
+#else
+#define finish_voice() ((void)0)
+#endif
+
 static int maybe_deliver_xa_audio(const uint8_t* raw_data, int lba,
                                   const CDROMSectorDelivery *delivery) {
     if (!(mode_reg & 0x40u) || !raw_data || !delivery || cd_muted) return 0;
@@ -1455,6 +1502,13 @@ static int maybe_deliver_xa_audio(const uint8_t* raw_data, int lba,
      * cdc.cpp GetCDAudio comment). */
     cd_apply_decode_volume(pcm_44100, out_frames);
     xa_zero_scan(pcm_44100, out_frames, lba, 1);
+#ifdef AC_UNDUB_XA
+    if ((coding == 0 || coding == 4) && iso_undub_voice(iso_handle, lba)) {
+        spu_undub_cancel();
+        voice_pending = 1;
+        voice_next = (delivery->xa_submode & XA_SUBMODE_EOF) ? 0 : (uint32_t)lba + 16;
+    }
+#endif
     spu_cd_audio_push(pcm_44100, out_frames);
     trace_cdrom('A', 0,
                 ((uint32_t)file << 24) | ((uint32_t)channel << 16) |
@@ -1680,6 +1734,7 @@ static void start_read_stream(uint8_t cmd) {
      * AIP on Play/Read/Pause/Stop/Seek alike). */
     cdrom_clear_pending_dataready();
     if (mode_reg & 0x40u) {
+        finish_voice();
         xa_reset_decode();
         spu_cd_audio_reset();
     }
@@ -2306,6 +2361,7 @@ static void exec_command(uint8_t cmd) {
                 * timeout) and never advances past its first content load. */
         stop_read_stream();
         stop_cdda_playback();
+        finish_voice();
         xa_reset_decode();
         spu_cd_audio_reset();
         stat_reg &= ~(CDSTAT_READ | CDSTAT_PLAY | CDSTAT_SEEK);
@@ -2323,6 +2379,7 @@ static void exec_command(uint8_t cmd) {
         int complete_delay = pause_complete_delay_cycles();
         stop_read_stream();
         stop_cdda_playback();
+        finish_voice();
         xa_reset_decode();
         spu_cd_audio_reset();
         /* PSX-SPX cdromdrive, "Pause - Command 09h": during some phases of a seek,
@@ -2338,6 +2395,7 @@ static void exec_command(uint8_t cmd) {
     }
 
     case 0x0A: /* Init */
+        voice_clear();
         stop_read_stream();
         stop_cdda_playback();
         spu_cd_audio_reset();
@@ -2376,6 +2434,7 @@ static void exec_command(uint8_t cmd) {
         if (param_count >= 2) {
             filter_file = param_fifo[0];
             filter_channel = param_fifo[1];
+            finish_voice();
             xa_reset_decode();
         }
         response_push(stat_reg);
@@ -2386,6 +2445,7 @@ static void exec_command(uint8_t cmd) {
         if (param_count >= 1) {
             mode_reg = param_fifo[0];
             if (!(mode_reg & 0x40u)) {
+                finish_voice();
                 xa_reset_decode();
                 spu_cd_audio_reset();
             }
@@ -2561,6 +2621,7 @@ static void exec_command(uint8_t cmd) {
         }
         ++s_stream_generation;
         stop_read_stream();
+        finish_voice();
         xa_reset_decode();
         spu_cd_audio_reset();
         stop_cdda_playback();
@@ -2972,6 +3033,7 @@ void cdrom_init(const char* cue_path) {
     filter_channel = 0;
     cd_muted = 0;
     xa_data_end_pending = 0;
+    voice_clear();
     xa_reset_decode();
     spu_cd_audio_reset();
     /* Rematch: pending.cmd/delay/phase and read MSF used to survive with
@@ -3875,6 +3937,7 @@ void cdrom_snapshot_write(uint8_t *p) {
 int cdrom_snapshot_read(const uint8_t *p, uint32_t len) {
     PstR r;
     if (!cdrom_snapshot_validate(p, len)) return 0;
+    voice_clear();
     pst_r_init(&r, p, len);
     const uint32_t current = cdrom_snapshot_bytes();
     const int extended = len == cdrom_snapshot_legacy_bytes() ? 0 :
@@ -3906,6 +3969,7 @@ static void begin_tray_open_cycle(void) {
     /* Stop the old transfer before exposing a physical tray-open event. */
     stop_read_stream();
     stop_cdda_playback();
+    voice_clear();
     xa_reset_decode();
     spu_cd_audio_reset();
 

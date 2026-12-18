@@ -6,17 +6,19 @@ Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows
 
 ## Getting started
 
-You'll need your own US disc image for each game. Choose a CHD, CUE, or supported BIN file. Keep the BIN files beside their CUE. **Master of Arena** needs both discs in order.
+You'll need your own US disc image for each game. Choose a CHD, CUE, BIN or raw ISO. Keep the BIN files beside their CUE. **Master of Arena** needs both discs in order.
 
 **Both US Armored Core discs are supported.** The original v1.0 (SCUS-94182) has BIN CRC32 `F0E0806D` and the v1.1 rerelease (SLUS-01323) has `32D117F3`.
 
+**Japanese voices** — You can select images already patched with [swosho’s UNDUB v1.1-beta](https://www.reddit.com/r/armoredcore/comments/pm8j6f/undub_patches_for_the_entire_1st_gen/). Use the US rerelease for Armored Core, the US disc for Project Phantasma and both US discs in order for Master of Arena. For a prepatched copy, select the image during setup. To keep your original image, use **Mods → Undub** instead. Keep the full 2,352-byte sectors or compress the patched BIN/CUE to CHD. A 2,048-byte ISO loses audio data. The player lets interrupted Japanese voice lines finish at their original speed. A new spoken line takes priority.
+
 | Download | How to start |
 | --- | --- |
-| [Windows ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.8/armored-core-recomp-0.2.8-windows-x64.zip) | Extract everything and open `ArmoredCoreLauncher.exe`. |
-| [Linux tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.8/armored-core-recomp-0.2.8-linux-x64.tar.gz) | Extract everything and open `ArmoredCoreLauncher`. |
-| [Linux AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.8/armored-core-recomp-0.2.8-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
+| [Windows ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.9/armored-core-recomp-0.2.9-windows-x64.zip) | Extract everything and open `ArmoredCoreLauncher.exe`. |
+| [Linux tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.9/armored-core-recomp-0.2.9-linux-x64.tar.gz) | Extract everything and open `ArmoredCoreLauncher`. |
+| [Linux AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.9/armored-core-recomp-0.2.9-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
 
-### Setup in 0.2.8
+### Setup in 0.2.9
 
 The **Windows ZIP** and **Linux AppImage** include the tools to build all three games. On Bazzite or SteamOS, use the AppImage. The **Linux tar.gz** still needs the [Linux build dependencies](scripts/REFERENCE.md#prerequisites).
 
@@ -54,6 +56,16 @@ Find your saves under **System → Memory card folder**. Back up that folder bef
 ## Configuring mods
 
 In **Mods**, select a name to see its settings. Tick the box beside the name to enable it. Graphics mods apply to all three games. Cheats are separate for each game. Click **Sync settings to games** to save now, or start a game.
+
+**Japanese voices without patching the disc**
+
+1. Set up the original US game. Armored Core needs the v1.1 rerelease (SLUS-01323). The launcher checks the image when you press Play. If it detects US v1.0 (SCUS-94182), choose the rerelease under **Game** or turn off Undub.
+2. Open **Mods → Undub → Import Xdelta** in Armored Core Launcher. Choose the extracted [swosho v1.1-beta patch](https://www.reddit.com/r/armoredcore/comments/pm8j6f/undub_patches_for_the_entire_1st_gen/). For Master of Arena, import each disc’s patch separately.
+3. Wait for **Imported**, tick **Undub** for the game and press **Play**. Untick it and relaunch to restore English voices.
+
+Under Wine, start the launcher with `bash scripts/Launcher-Wine.sh` from the source folder or `bash runtime/Launcher-Wine.sh` from the extracted ZIP. Wait for import to finish before closing the launcher.
+
+The mod reads replacement data as you play. It leaves your disc untouched and uses about 83–122 MiB of local storage per disc. Use a memory card save when switching versions. An already patched image will keep its Japanese voices even with the mod off.
 
 **Video** and **Mods** share the same graphics settings.
 

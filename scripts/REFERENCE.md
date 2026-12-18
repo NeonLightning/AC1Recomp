@@ -14,7 +14,7 @@ See the [quick start](../README.md) for installation and multiplayer. Run build 
 
 RecompLauncher support starts with 0.2.2. The standalone launcher remains available.
 
-Choose a title and supply your own US CHD, CUE with its BIN, or raw BIN. Master of Arena needs both discs in order. Setup verifies the data track and builds each selected title locally. The Linux tarball needs the native build tools below. Starting with 0.2.6 the AppImage and Windows ZIP include build tools. Windows setup and RecompLauncher share the portable compiler in `runtime/toolchain/`. Keep that folder in place for future builds. Setup retains the verified tracks for future builds. Keep your originals as a backup. A successful setup writes `games/prepared.json` in the data folder with the titles built for this SDK. Each game also has a separate completion marker.
+Choose a title and supply your own US CHD, CUE with its BIN, or raw BIN/ISO. Master of Arena needs both discs in order. Setup verifies the data track and builds each selected title locally. The Linux tarball needs the native build tools below. Starting with 0.2.6 the AppImage and Windows ZIP include build tools. Windows setup and RecompLauncher share the portable compiler in `runtime/toolchain/`. Keep that folder in place for future builds. Setup retains the verified tracks for future builds. Keep your originals as a backup. A successful setup writes `games/prepared.json` in the data folder with the titles built for this SDK. Each game also has a separate completion marker.
 
 RecompLauncher installs the bundled mods during setup. The **Bundled mods** settings pass optional launch arguments. The runtime applies them through its package manager. Use **Open Mods Folder** for local packages under `mods/packages`. The native RecompLauncher Mods tab requires a compatible Thunderstore or GameBanana listing.
 
@@ -88,6 +88,35 @@ Armored Core: Master of Arena uses the USA `SLUS-01030` (Disc 1) and
 Project Phantasma uses the USA `SLUS-00670` profile. Keep your legally dumped
 disc in the configured local disc path or select it in that title's launcher;
 disc images are not included in the repository.
+
+### Live Undub
+
+The standalone launcher stores a per-title switch in `launcher.ini`. Import runs `scripts/undub.py PATCH DESTINATION` using bundled Python. It accepts only four pinned v1.1-beta Xdelta files and indexes VCDIFF instructions without reading the original image. Each local `mods/undub/*.acu` contains a little-endian ACU1 header, target length, span count, pairs of target starts and source offsets, then literal bytes. Bit 31 selects literal offsets. Keep these files private.
+
+On launch, `AC1_UNDUB` points the single-player drive to this directory. Each mount checks the original sector count and SHA-256 of the first 128 sectors, then verifies the entire index against a pinned digest. This supplements full setup verification. Incompatible, prepatched or missing inputs leave the mounted image unchanged. Look for `Undub active` or `Undub skipped` in the log. Restart after toggling. For regression testing, link `scripts/test_undub.cpp` with the runtime ISO reader, cue sheet, SHA-256 and libchdr. Set `AC1_UNDUB` and pass the clean image followed by an independently patched raw BIN to compare every sector.
+
+The standalone launcher checks AC1 against the sector count and SHA-256 of the leading 128 raw sectors via ISOReader. It recognizes original, rerelease and prepatched media including CHD. With Undub enabled it blocks Play on v1.0, an unrecognized image or a missing rerelease index. The per-game setup wizard still verifies the full track.
+
+Wine 11.23 can hang in a MountPointManager request when its bundled Python opens python313.zip on ntfs3. On that filesystem Launcher-Wine.sh disables mountmgr.sys for the dedicated prefix at launch. The script leaves custom prefixes and explicit overrides alone. Native Windows needs no wrapper.
+
+The index format is identical on Linux and Windows. If Wine stalls starting its embedded Python, use native Linux Python from the project root with `python3 scripts/undub.py "/path/to/patch.xdelta" build/windows/mods/undub`. In a Windows setup package use `runtime/mods/undub` under the extracted directory. The launcher lists imported discs automatically.
+
+### XA voice playback
+
+On verified live or prepatched images the drive recognizes the CPU and TALK voice file ranges. When a command interrupts speech it preserves unplayed samples, follows the same file and channel at 16-sector intervals and decodes up to EOF. The host mixes those samples outside the guest CD queue. It leaves music, movies, guest timing and capture RAM alone. A subsequent voice takes priority. A scene skip can let the previous line continue briefly. Continuations are cleared on state restore.
+
+Compile `scripts/test_undub_audio.c` and `scripts/test_undub_mix.c` separately with `cc -O2 -ffunction-sections -fdata-sections -Ipsxrecomp/runtime/include -Wl,--gc-sections`. Run the mixer test without arguments. Pass the decoder test a private patched BIN, first voice sector and exclusive limit. Use `43596 72764` for AC1, `43760 75072` for Project Phantasma and `105648 133104` for each Master of Arena disc. The test interrupts every line halfway through and compares remaining PCM samples with uninterrupted decoding.
+
+### Prepatched UNDUB images
+
+Setup checks swosho’s v1.1-beta output against the same list for raw images and decompressed CHD tracks. These CRC32 values refer to raw 2,352-byte sectors. The boot executables are unchanged. Keep the original and patched discs separate. Re-run Easy Setup with the new selection to change an installed copy.
+
+| US patch base | Patched track CRC32 |
+| --- | --- |
+| Armored Core v1.1 | `37F01718` |
+| Project Phantasma | `E5FAFE9C` |
+| Master of Arena disc 1 | `221BA210` |
+| Master of Arena disc 2 | `3462CB30` |
 
 ### Creating an End-User Release Package
 

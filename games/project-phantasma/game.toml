@@ -18,15 +18,19 @@ out_dir = "games/project-phantasma/disc"
 bin_name = "Armored Core - Project Phantasma (USA).bin"
 cue_name = "Armored Core - Project Phantasma (USA).cue"
 boot_exe = "SLUS_006.70"
-known_sizes = [454072416]
+# US retail, then swosho UNDUB v1.1-beta.
+known_sizes = [454072416, 461544720]
 known_md5 = [
   "91badb09339ee7e3b6d235609e8da1be",
+  "9cbf5c5e4a42a0199b262a82141c43ec",
 ]
 known_sha1 = [
   "0d3b5bbf3f860fad1482c242566b2ba890f314e2",
+  "3975c9bac127803e99202221524c3c8e56f88740",
 ]
 known_crc32 = [
   "aaa1ef9c",
+  "e5fafe9c",
 ]
 
 [recompiler]

@@ -98,3 +98,8 @@ starvation_dump.jsonl
 /psxrecomp/.cache/
 **/overlay_captures.json*
 *.pst
+
+# User-supplied Undub patches and local indexes
+*.acu
+*.xdelta
+*.vcdiff

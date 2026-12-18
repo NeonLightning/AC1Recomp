@@ -193,6 +193,101 @@ static void mod_controls(ModFeature& f, bool compact) {
     ImGui::PopID();
 }
 
+static fs::path undub_dir() { return g_exe_dir / "mods" / "undub"; }
+static SDL_Process* undub_import = nullptr;
+
+static GameDisc::Revision selected_ac_revision(bool refresh) {
+    const auto& edits = g_state[0].edit;
+    const std::string path = edits.empty() ? "" : edits[0].data();
+    static std::string previous;
+    static auto revision = GameDisc::Revision::Unknown;
+    if (refresh || path != previous) {
+        previous = path;
+        revision = path.empty() ? GameDisc::Revision::Unknown : GameDisc::identifyAC(path);
+    }
+    return revision;
+}
+
+static const char* undub_problem(GameDisc::Revision rev) {
+    using Rev = GameDisc::Revision;
+    if (rev == Rev::Original)
+        return "Armored Core US v1.0 (SCUS-94182) detected. Undub requires US v1.1 (SLUS-01323). Select the rerelease or turn off Undub.";
+    if (rev == Rev::Unknown)
+        return "Cannot verify the selected disc. Choose Armored Core US v1.1 (SLUS-01323) or turn off Undub.";
+    std::error_code ec;
+    if (rev != Rev::Patched && !fs::is_regular_file(undub_dir() / "ac.acu", ec))
+        return "Import the Armored Core Xdelta in Mods > Undub or turn off Undub.";
+    return nullptr;
+}
+
+static void undub_disc_status() {
+    if (!g_undub[0]) return;
+    using Rev = GameDisc::Revision;
+    const auto rev = selected_ac_revision(false);
+    if (rev == Rev::Patched) ImGui::TextColored(kGood, "US v1.1 (SLUS-01323) - already patched");
+    else if (rev == Rev::Rerelease) ImGui::TextColored(kGood, "US v1.1 (SLUS-01323) - compatible");
+    else {
+        ImGui::PushStyleColor(ImGuiCol_Text, kAmber);
+        ImGui::TextWrapped("%s", undub_problem(rev));
+        ImGui::PopStyleColor();
+    }
+}
+
+static bool undub_ready(int game) {
+    if (game != 0 || !g_undub[0]) return true;
+    const char* error = undub_problem(selected_ac_revision(true));
+    if (!error) return true;
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Undub unavailable", error, SDL_GetKeyboardFocus());
+    return false;
+}
+
+static void undub_controls(int game) {
+    ImGui::TextColored(kCyan, "Japanese voices (Undub)");
+    ImGui::TextWrapped("Use your original US disc. Import swosho's v1.1-beta Xdelta once, enable this mod and start the game. The original image stays unchanged.");
+    if (game == 0) undub_disc_status();
+    if (game == 2) ImGui::TextWrapped("Import both patches separately for disc swaps.");
+    static const char* files[] = {"ac.acu", "pp.acu", "m1.acu", "m2.acu"};
+    for (int i = game; i <= game + (game == 2); ++i) {
+        std::error_code ec;
+        bool ready = fs::is_regular_file(undub_dir() / files[i], ec);
+        ImGui::Text("Disc %d: %s", i-game+1, ready ? "Imported" : "Missing patch");
+    }
+    static const char* status = "";
+    int result = 1;
+    if (undub_import && SDL_WaitProcess(undub_import, false, &result)) {
+        SDL_DestroyProcess(undub_import);
+        undub_import = nullptr;
+        status = result == 0 ? "Import complete. Check the matching game's disc list."
+                             : "Import failed. Check the patch version and available disk space.";
+    }
+    if (undub_import) {
+        ImGui::TextWrapped("Indexing patch. Wait for import to finish before playing.");
+        if (ImGui::Button("Cancel import")) {
+            SDL_KillProcess(undub_import, true);
+            SDL_DestroyProcess(undub_import);
+            undub_import = nullptr;
+            status = "Import canceled.";
+        }
+    } else if (ImGui::Button("Import Xdelta...")) {
+        const char* patterns[] = {"*.xdelta", "*.vcdiff"};
+        const char* file = tinyfd_openFileDialog("Choose Undub patch", "", 2, patterns, "Xdelta patch", 0);
+        if (file) {
+#ifdef _WIN32
+            const auto python = g_exe_dir / "overlay_toolchain/python/python.exe";
+#else
+            const auto python = g_exe_dir / "overlay_toolchain/python/bin/python3";
+#endif
+            const auto interpreter = python.u8string();
+            const auto script = (g_root / "scripts/undub.py").u8string();
+            const auto dest = undub_dir().u8string();
+            const char* args[] = {interpreter.c_str(), "-I", "-B", script.c_str(), file, dest.c_str(), nullptr};
+            undub_import = SDL_CreateProcess(args, false);
+            status = undub_import ? "" : "Could not start the bundled Python interpreter.";
+        }
+    }
+    if (*status) ImGui::TextWrapped("%s", status);
+}
+
 static void cheat_controls(int game) {
     using namespace AcCheats;
     unsigned& flags = g_cheats[game];
@@ -220,7 +315,7 @@ static void panel_mods(int game) {
         ImGui::TextWrapped("No mod catalog found. Rebuild once to stage the built-in mods.");
         return;
     }
-    ImGui::TextWrapped("Select a mod to edit it. Cheats apply to the selected game. Other mods are shared.");
+    ImGui::TextWrapped("Select a mod to edit it. Cheats and Undub apply to the selected game. Other mods are shared.");
     ImGui::Spacing();
     static size_t selected = []() -> size_t {
         auto* resolution = find_feature("internal-resolution");
@@ -231,6 +326,11 @@ static void panel_mods(int game) {
     ImGui::BeginChild("mod_list", ImVec2(stack ? 0 : std::min(width * .46f, 295 * g_ui),
                       stack ? ImGui::GetFrameHeightWithSpacing() * 5 : 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
     const size_t cheats = g_mod_features.size();
+    const size_t undub = cheats + 1;
+    if (ImGui::Checkbox("##enable_undub", &g_undub[game])) selected = undub;
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    if (ImGui::Selectable("Undub", selected == undub)) selected = undub;
     if (ImGui::CheckboxFlags("##enable_cheats", &g_cheats[game], AcCheats::Enabled)) selected = cheats;
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
@@ -253,6 +353,11 @@ static void panel_mods(int game) {
     ImGui::EndChild();
     if (!stack) ImGui::SameLine();
     ImGui::BeginChild("mod_options", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+    if (selected == undub) {
+        undub_controls(game);
+        ImGui::EndChild();
+        return;
+    }
     if (selected == cheats) {
         cheat_controls(game);
         ImGui::EndChild();

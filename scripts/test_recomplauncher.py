@@ -58,18 +58,24 @@ class ManagedLaunch(unittest.TestCase):
             for slot, (key, disc) in enumerate(zip(keys, discs), 1):
                 row = inputs[key]
                 self.assertIn('--' + key + '={input:' + key + '}', PROFILE['prepare']['args'])
+                prep = meta['prepare_disc']
                 if key == 'ac1':
-                    prep = meta['prepare_disc']
                     self.assertEqual(row['check']['iso9660'], 'SYSTEM.CNF')
-                    self.assertEqual([s.replace('-', '') for s in row['check']['ids']],
-                                     [s.replace('_', '').replace('.', '') for s in prep['known_boot_exes']])
-                    self.assertEqual([d['crc32'] for d in row['dumps']], prep['known_crc32'])
-                    self.assertEqual([d['size'] for d in row['dumps']], prep['known_sizes'])
-                    self.assertEqual(len(row['dumps']), 2)
+                    self.assertEqual({s.replace('-', '') for s in row['check']['ids']},
+                                     {s.replace('_', '').replace('.', '') for s in prep['known_boot_exes']})
                 else:
                     self.assertEqual(row['check']['ids'][0].replace('-', ''),
                                      row['check']['iso9660'].replace('_', '').replace('.', ''))
-                self.assertIn(row['dumps'][0]['size'], meta['prepare_disc']['known_sizes'])
+                self.assertIn('iso', row['formats'][0]['extensions'])
+                self.assertEqual(len(row['dumps']), 3 if key == 'ac1' else 2)
+                hashes = adapter.disc_hashes(prep, slot)
+                self.assertEqual(len(hashes), len(row['dumps']))
+                for sha, dump in zip(hashes, row['dumps']):
+                    idx = prep['known_sha1'].index(sha)
+                    self.assertEqual(dump['crc32'], prep['known_crc32'][idx])
+                    self.assertEqual(dump['size'], prep['known_sizes'][idx])
+                    if len(keys) == 2:
+                        self.assertNotIn(sha, adapter.disc_hashes(prep, 3 - slot))
                 path = self.data / disc
                 path.parent.mkdir(exist_ok=True)
                 path.touch()

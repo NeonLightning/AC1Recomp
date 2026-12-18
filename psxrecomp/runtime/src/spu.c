@@ -454,6 +454,51 @@ static inline int16_t cd_input_volume(uint16_t raw) {
     return (int16_t)raw;
 }
 
+#ifdef AC_UNDUB_XA
+// Host-only speech continuation. Do not feed extra samples into guest capture
+// RAM, the hardware CD queue, or snapshots. A new line supersedes this one.
+static int16_t *speech;
+static uint32_t speech_pos, speech_end;
+static int16_t speech_l, speech_r;
+#define SPEECH_LIMIT (44100u * 25u)
+
+void spu_undub_cancel(void) {
+    speech_pos = speech_end = 0;
+}
+
+void spu_undub_append(const int16_t *pcm, uint32_t frames) {
+    if (!speech || frames > SPEECH_LIMIT - speech_end) return;
+    memcpy(speech + 2 * speech_end, pcm, frames * 2 * sizeof(*pcm));
+    speech_end += frames;
+}
+
+int spu_undub_begin(void) {
+    spu_catch_up();
+    if (!speech) speech = malloc(SPEECH_LIMIT * 2 * sizeof(*speech));
+    if (!speech) return 0;
+    spu_undub_cancel();
+    speech_l = cd_input_volume(spu_regs[reg_index(0x1F801DB0u)]);
+    speech_r = cd_input_volume(spu_regs[reg_index(0x1F801DB2u)]);
+    // Keep samples already decoded but not yet played at the command boundary.
+    while (cd_frame_count) {
+        spu_undub_append(&cd_ring[2 * cd_read_pos], 1);
+        cd_read_pos = (cd_read_pos + 1) % SPU_CD_RING_FRAMES;
+        cd_frame_count--;
+    }
+    return 1;
+}
+
+static inline void mix_undub(int32_t *left, int32_t *right) {
+    if (speech_pos >= speech_end) return;
+    *left += ((int32_t)speech[2 * speech_pos] * speech_l) >> 15;
+    *right += ((int32_t)speech[2 * speech_pos + 1] * speech_r) >> 15;
+    ++speech_pos;
+}
+#else
+#define mix_undub(l,r) ((void)0)
+#define spu_undub_cancel() ((void)0)
+#endif
+
 static void cd_audio_reset_queue(void) {
     memset(cd_ring, 0, sizeof(cd_ring));
     cd_read_pos = 0;
@@ -539,6 +584,7 @@ int spu_cd_snapshot_read(const uint8_t *p, uint32_t len) {
     cd_read_pos = 0;
     cd_write_pos = n % SPU_CD_RING_FRAMES;
     cd_frame_count = n;
+    spu_undub_cancel();
     g_spu_cd_restored = 1;
     return 1;
 }
@@ -1200,6 +1246,7 @@ void spu_init(void) {
     memset(sweep_main_env, 0, sizeof(sweep_main_env));
     s_event_idx = 0;
     s_event_seq = 0;
+    spu_undub_cancel();
     cd_audio_reset_queue(); /* whole-unit reset must not render old state */
     s_shadow_tap_on = 0;
     s_shadow_tap_frame = 0;
@@ -1336,6 +1383,7 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
                 mix_r += wet_r;
             }
 
+            mix_undub(&mix_l, &mix_r);
             mix_l = clamp16(mix_l);
             mix_r = clamp16(mix_r);
             mix_l = ((int32_t)mix_l * main_l) >> 15;
@@ -1505,6 +1553,7 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
 
             /* The 16-bit mix bus saturates BEFORE the main volume applies
              * (documented mixer order: sum -> saturate -> main volume). */
+            mix_undub(&mix_l, &mix_r);
             mix_l = clamp16(mix_l);
             mix_r = clamp16(mix_r);
             mix_l = ((int32_t)mix_l * main_l) >> 15;

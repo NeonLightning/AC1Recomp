@@ -27,17 +27,26 @@ out_dir = "games/master-of-arena/disc"
 bin_name = "Armored Core - Master of Arena (USA) (Disc 1).bin"
 cue_name = "Armored Core - Master of Arena (USA) (Disc 1).cue"
 boot_exe = "SLUS_010.30"
-known_sizes = [700507920]
+# Retail discs 1 and 2, then swosho UNDUB v1.1-beta discs 1 and 2.
+known_disc_numbers = [1, 2, 1, 2]
+known_sizes = [700507920, 700507920, 701865024, 701865024]
 known_md5 = [
   "4d5774c4baa65d6eaf281db59ee8e945",
   "809f240cfecf2b90ade1322cba61c013",
+  "1f248fedd72500e3c9528db02048fb8a",
+  "b24c25d32a082a0a178921b9996ad4b9",
 ]
 known_sha1 = [
   "96f5fcc9513ca47b19fd44bd72ee51c65a55cd43",
   "c9ca14a6f25d663b0aec66df096205b9cb1bc3cc",
+  "ffe2d8d2493ff953a53f3db02718f42761e93af9",
+  "6bdff6d1c574f986cd23c2ba12722e1991889a8c",
 ]
 known_crc32 = [
   "446ae06c",
+  "9afeb2c5",
+  "221ba210",
+  "3462cb30",
 ]
 
 [recompiler]

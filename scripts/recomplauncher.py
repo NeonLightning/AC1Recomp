@@ -28,7 +28,7 @@ class WrongDisc(ValueError):
             'moa1': 'Master of Arena USA Disc 1 (SLUS-01030)',
             'moa2': 'Master of Arena USA Disc 2 (SLUS-01081)',
         }
-        super().__init__(f'wrong-input {key} Select {expected[key]}. Check your CHD or BIN/CUE dump.')
+        super().__init__(f'wrong-input {key} Select {expected[key]}. Check your CHD, raw ISO or BIN/CUE dump.')
 
 
 def progress(value, message):
@@ -82,6 +82,12 @@ def acquire_lock(path):
     return handle
 
 
+def disc_hashes(prep, slot):
+    hashes = prep['known_sha1']
+    numbers = prep.get('known_disc_numbers', [1] * len(hashes))
+    return [digest for digest, number in zip(hashes, numbers, strict=True) if number == slot]
+
+
 def prepare(data, title, sources, version):
     from psxrecomp_cli import DiscVerifyError, ProgressReporter, verify_disc_path, ensure_chd_reader
     from psx_chd import LIB_ENV
@@ -103,7 +109,7 @@ def prepare(data, title, sources, version):
     if not sources and not current:
         sources = cues
     for i, path in enumerate(sources):
-        if not path.is_file() or path.suffix.lower() not in ('.chd', '.cue', '.bin'):
+        if not path.is_file() or path.suffix.lower() not in ('.chd', '.cue', '.bin', '.iso'):
             raise WrongDisc(keys[i])
         lib = None
         if path.suffix.lower() == '.chd':
@@ -115,9 +121,7 @@ def prepare(data, title, sources, version):
             identity = verify_disc_path(path, prep, skip_hash=False, progress=report, chd_lib=lib)
         except (DiscVerifyError, ValueError, FileNotFoundError) as error:
             raise WrongDisc(keys[i]) from error
-        # Single-disc titles may have multiple accepted pressings. Multi-disc
-        # games still require the exact SHA-1 for the selected slot.
-        allowed = prep['known_sha1'] if len(keys) == 1 else [prep['known_sha1'][i]]
+        allowed = disc_hashes(prep, i + 1)
         if identity['sha1'] not in allowed:
             raise WrongDisc(keys[i])
         if current and len(allowed) > 1:
