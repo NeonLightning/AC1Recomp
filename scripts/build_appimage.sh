@@ -68,15 +68,6 @@ psxrecomp/tools/stage_setup_sdk.sh \
 cp -a "$PAYLOAD/bios" "$PROJECT_PAYLOAD/"
 mkdir -p "$PROJECT_PAYLOAD/mods"
 cp -a "$PAYLOAD/mods/bundled" "$PROJECT_PAYLOAD/mods/"
-# Include the decoder source before indexing the SDK. CMake otherwise
-# downloads it during first-run setup even with the bundled compiler.
-read -r webp_name webp_sha webp_url < <(
-  awk '$1 == "psx_libwebp" {print $2, $3, $4}' psxrecomp/third_party/deps.manifest
-)
-mkdir -p .cache/appimage-tools
-python3 -B psxrecomp/tools/release_stage.py fetch-pinned \
-  --url "$webp_url" --sha256 "$webp_sha" --destination ".cache/appimage-tools/$webp_name"
-cp ".cache/appimage-tools/$webp_name" "$PROJECT_PAYLOAD/psxrecomp/third_party/"
 python3 -B scripts/stage_recomplauncher.py "$PROJECT_PAYLOAD" build-recompiler
 cp recomplauncher.json "$PAYLOAD/"
 for file in bios/openbios.bin bios/OpenBIOS.LICENSE; do

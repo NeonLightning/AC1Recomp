@@ -1,5 +1,7 @@
 """Validate setup builds and export source without local game data or Git history."""
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -158,6 +160,16 @@ def check_archive(path):
                      'psxrecomp/recompiler/build/psxrecomp-bios'+ext]+['games/'+g+'/game.toml' for g in GAMES]:
             if item not in files:
                 sys.exit('Missing setup file '+item)
+        def contents(name):
+            entry = files[name]
+            return package.read(entry) if win else package.extractfile(entry).read()
+        deps = (ROOT/'psxrecomp/third_party/deps.manifest').read_text()
+        _, name, digest, _ = next(line.split() for line in deps.splitlines()
+                                  if line.startswith('psx_libwebp '))
+        decoder = 'psxrecomp/third_party/' + name
+        if (decoder not in files or json.loads(contents('setup-files.json')).get(decoder) != digest
+                or hashlib.sha256(contents(decoder)).hexdigest() != digest):
+            sys.exit('Missing or invalid offline WebP source in setup package')
         manifest = files['recomplauncher.json']
         content = package.read(manifest) if win else package.extractfile(manifest).read()
         if content != (ROOT/'recomplauncher.json').read_bytes():

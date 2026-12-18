@@ -182,7 +182,7 @@ and includes Clang, LLD, CMake, Ninja, Python, SDL3, zlib and a Linux sysroot
 with OpenGL and curl development files. Both launchers unpack these tools to
 `${XDG_CACHE_HOME:-~/.cache}/ACRecomp/toolchain-<hash>` on first use.
 No system compiler or development packages are required for this AppImage.
-The AppImage includes the pinned libwebp source archive for offline setup.
+All three packages include the pinned libwebp source archive in the setup index. The Linux tarball still requires the host build dependencies.
 
 Before publishing, test the finished AppImage with a private US Armored Core
 disc. The test uses Bubblewrap on the build machine to disable networking

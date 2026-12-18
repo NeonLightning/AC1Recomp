@@ -28,6 +28,15 @@ for folder in py.rglob('__pycache__'):
 lib = 'libchdr.dll' if windows else 'libchdr.so'
 shutil.copy2(emit / lib, dest / 'psxrecomp/recompiler/build' / lib)
 shutil.copy2(root / 'recomplauncher.json', dest)
+# All platforms need the decoder source at configure time. Stage it before
+# hashing the SDK so managed setup copies it into the writable project too.
+deps = root / 'psxrecomp/third_party/deps.manifest'
+_, name, digest, url = next(line.split() for line in deps.read_text().splitlines()
+                            if line.startswith('psx_libwebp '))
+archive = root / '.cache/appimage-tools' / name
+archive.parent.mkdir(parents=True, exist_ok=True)
+stage.get_pinned_archive(url, digest, str(archive))
+shutil.copy2(archive, dest / 'psxrecomp/third_party' / name)
 # Never recursively copy an install (it can contain recompdata itself).
 index = {}
 for path in sorted(dest.rglob('*')):
