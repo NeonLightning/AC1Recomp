@@ -25,7 +25,10 @@ STATE = {'settings.toml','launcher.ini','launcher-window.ini','config.ini','keyb
 def forbidden(path):
     parts = set(path.parts)
     return (path.is_absolute() or '..' in parts or bool(parts & PRIVATE)
-            or path.parts[:2] == ('mods','music') or path.name.endswith('.pst.music')
+            or (len(path.parts)>2 and path.parts[0]=='mods' and path.parts[2] in {'dump','replacement'})
+            or (path.parts[:2] == ('mods','texture-packs') and len(path.parts)>3
+                and path.parts[3] in {'fmvs','dumps'})
+            or path.parts[:2] in {('mods','music'), ('mods','videos')} or path.name.endswith('.pst.music')
             or ('generated' in parts and 'games' in parts)
             or path.suffix.lower() in DATA or path.name in STATE
             or SERIAL.match(path.name) or (path.suffix.lower()=='.bin' and
@@ -138,7 +141,9 @@ def check_archive(path):
         if win and 'Launcher-Wine.sh' not in files:
             sys.exit('Missing Wine launcher')
         for item in ['README.txt','recomplauncher.json','scripts/recomplauncher.py','setup-files.json',
-                     'scripts/undub.py','psxrecomp/runtime/src/undub.hpp',
+                     'scripts/undub.py','scripts/dump_fmvs.py','psxrecomp/runtime/src/undub.hpp',
+                     'launcher/native_analog.hpp','psxrecomp/runtime/src/ac_movies.h',
+                     'psxrecomp/runtime/src/ac_pack_paths.hpp',
                      'launcher/music.inc','launcher/music_titles.hpp','psxrecomp/runtime/src/music.hpp',
                      'psxrecomp/runtime/src/music_xa.h','psxrecomp/runtime/src/music_decoder.c',
                      'psxrecomp/runtime/src/music_decoder.h','psxrecomp/third_party/music/miniaudio.h',

@@ -192,8 +192,12 @@ def main():
     data = Path(os.environ['RECOMPLAUNCHER_DATA']).resolve()
     if INSTALL.is_relative_to(data):
         raise ValueError('Use a dedicated RecompLauncher data folder')
-    for folder in ('cache', 'saves', 'logs', 'mods/packages', 'mods/texture-packs'):
+    for folder in ('cache', 'saves', 'logs', 'mods/packages'):
         (data / folder).mkdir(parents=True, exist_ok=True)
+    for game in ('armored-core-1.0', 'armored-core-1.1', 'project-phantasma', 'master-of-arena'):
+        for branch in ('dump', 'replacement'):
+            for kind in ('fmv', 'textures', 'music'):
+                (data/'mods'/game/branch/kind).mkdir(parents=True, exist_ok=True)
     os.environ.update(RETCOMM_TOOLCHAIN_CACHE=str(data / 'toolchain'),
                       XDG_CACHE_HOME=str(data / 'cache'), PYTHONDONTWRITEBYTECODE='1',
                       PYTHONUTF8='1', PYTHONNOUSERSITE='1')

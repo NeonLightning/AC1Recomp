@@ -9,6 +9,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "cheats.hpp"
+#include "../psxrecomp/runtime/src/ac_pack_paths.hpp"
 #include "../psxrecomp/runtime/src/undub.hpp"
 #include "../psxrecomp/runtime/src/music.hpp"
 #include "imgui_impl_opengl3.h"
@@ -72,6 +73,7 @@ struct CommonSettings {
     int dynres_min = 0;  // same index scale as res
     int fullscreen = 0;  // 0 off, 1 borderless, 2 exclusive
     int aspect = 1;      // 0 4:3, 1 16:9, 2 21:9
+    int mipmap = 0, anisotropy = 1, movies = 0, native_analog = 0;
     int texfilter = 1;   // 0 nearest, 1 bilinear, 2 xbr
     int aa = 0;
     int fmv = 0;  // 0 nearest, 1 bilinear, 2 sharp, 3 bicubic
@@ -238,6 +240,8 @@ static void init_fields() {
     g_fields = {
         {"window", &c.window, 0, 4}, {"renderer", &c.renderer, 0, 2}, {"res", &c.res, 0, 15},
         {"dynres", &c.dynres, 0, 1}, {"dynres_min", &c.dynres_min, 0, 15}, {"fullscreen", &c.fullscreen, 0, 2}, {"aspect", &c.aspect, 0, 2},
+        {"mipmap", &c.mipmap, 0, 1}, {"anisotropy", &c.anisotropy, 1, 16},
+        {"movies", &c.movies, 0, 1}, {"native_analog", &c.native_analog, 0, 1},
         {"texfilter", &c.texfilter, 0, 2}, {"aa", &c.aa, 0, 1}, {"fmv", &c.fmv, 0, 3},
         {"geometry", &c.geometry, 0, 1}, {"persp", &c.persp, 0, 1}, {"screen", &c.screen, 0, 3},
         {"scanlines", &c.scanlines, 0, 1}, {"scan_strength", &c.scan_strength, 0, 100},
@@ -664,6 +668,8 @@ static void apply_to_game(int g) {
     d.set("video", "vsync", c.vsync == 0 ? "\"immediate\"" : c.vsync == 2 ? "\"adaptive\"" : "\"on\"");
     d.set("video", "texture_filtering",
           c.texfilter == 2 ? "\"xbr\"" : c.texfilter == 1 ? "\"bilinear\"" : "\"nearest\"");
+    d.set("video", "texture_lod", quote(c.mipmap ? "mipmap" : "off"));
+    d.set("video", "anisotropic_filtering", std::to_string(c.anisotropy));
     d.set("video", "antialiasing", tf(c.aa));
     static const char* const kFmv[] = {"\"nearest\"", "\"bilinear\"", "\"sharp\"", "\"bicubic\""};
     d.set("video", "fmv_filter", kFmv[c.fmv]);
@@ -956,9 +962,19 @@ static void panel_display() {
     combo_row("Texture filtering", &c.texfilter, kTex, 3,
               "How textures are smoothed. Nearest keeps the original blocky look, Bilinear smooths, xBR sharpens edges.");
     static const char* const kOff[] = {"Off", "On"};
+    ImGui::BeginDisabled(c.renderer != 1);
+    check_row("Mipmap emulation", &c.mipmap,
+              "OpenGL averages distant texture details to reduce shimmering. Higher filtering levels cost more GPU time.");
+    slider_row("Anisotropic filtering", &c.anisotropy, 1, 16, "%dx",
+               "Sharpens textures at shallow angles. Enable mipmap emulation for original textures. HD packs use the GPU limit. 1x disables it.");
+    ImGui::EndDisabled();
     combo_row("Antialiasing", &c.aa, kOff, 2, "Smooths jagged polygon edges.");
     static const char* const kFmv[] = {"Nearest", "Bilinear", "Sharp", "Bicubic"};
     combo_row("FMV filtering", &c.fmv, kFmv, 4, "Scaling filter used for pre-rendered movies.");
+    ImGui::BeginDisabled(c.renderer != 1);
+    check_row("Custom movies", &c.movies,
+              "OpenGL plays local MP4 or WebM videos in mods/<game>/replacement/fmv with FFmpeg. Original sound, timing and skips stay active. Disable Skip FMVs.");
+    ImGui::EndDisabled();
     static const char* const kVs[] = {"Off", "On", "Adaptive"};
     combo_row("VSync", &c.vsync, kVs, 3,
               "Syncs frames to your display to prevent tearing. Adaptive only syncs when running at full speed.");
@@ -1103,6 +1119,9 @@ static void panel_device() {
     ImGui::PopID();
     check_row("Dual analog buttons", &c.dual,
               "Maps the right stick to buttons so two-stick control works with a digital pad.");
+    if (c.dual)
+        check_row("Proportional sticks", &c.native_analog,
+                  "Experimental single-player controls. Stick travel adjusts walking, turning and vertical aim. Boost and menus keep their original behavior.");
     if (c.dual)
         check_row("Duplicate face on shoulders", &c.dual_dup,
                   "Also presses L1 = Triangle, R1 = Cross, L2 = Circle, R2 = Square while dual analog is on.");
@@ -1347,12 +1366,32 @@ static bool launch_game(int g, bool own_launcher) {
     const unsigned mask = (g_cheats[g] & AcCheats::Enabled) ? g_cheats[g] & profile.allowed : 0;
     const auto music = g_music[g].enabled ? std::to_string(g) + "|" + hub_ini().u8string() : std::string();
     const auto undub = g_undub[g] ? undub_dir().u8string() : std::string();
+    const bool analog = g_common.dual && g_common.native_analog;
+    const auto pack = game_mod_folder(g);
+    const auto videos = pack / "replacement/fmv";
+    const auto soundtrack = (pack / "replacement/music").u8string();
+    const bool movies = g_common.movies && g_common.renderer==1 && !g_common.skipfmv;
+    if (movies) {
+        std::error_code ec;
+        fs::create_directories(videos,ec);
+        if (!ec && !fs::exists(videos/"README.txt",ec)) {
+            std::ofstream(videos/"README.txt") <<
+                "Place local MP4 or WebM files here. Name each after the movie's starting sector (see movies.log).\n"
+                "Requires FFmpeg. Keep the original audio and duration in mind. Restart to pick up changes.\n";
+        }
+    }
     const auto choice = std::string(profile.serial) + ":" + std::to_string(mask);
 #ifdef _WIN32
+    if (_putenv_s("AC1_NATIVE_ANALOG",analog?"1":"0") ||
+        _putenv_s("AC1_VIDEO_DIR",movies?videos.u8string().c_str():"")) return false;
+    if (_putenv_s("AC1_MUSIC_DIR", soundtrack.c_str()) != 0) return false;
     if (_putenv_s("AC1_MUSIC", music.c_str()) != 0) return false;
     if (_putenv_s("AC1_UNDUB", undub.c_str()) != 0) return false;
     if (_putenv_s("AC1_CHEATS", choice.c_str()) != 0) return false;
 #else
+    if (setenv("AC1_NATIVE_ANALOG",analog?"1":"0",1) ||
+        setenv("AC1_VIDEO_DIR",movies?videos.u8string().c_str():"",1)) return false;
+    if (setenv("AC1_MUSIC_DIR", soundtrack.c_str(), 1) != 0) return false;
     if (setenv("AC1_MUSIC", music.c_str(), 1) != 0) return false;
     if (setenv("AC1_UNDUB", undub.c_str(), 1) != 0) return false;
     if (setenv("AC1_CHEATS", choice.c_str(), 1) != 0) return false;
@@ -1529,6 +1568,15 @@ int main(int argc, char** argv) {
     const char* managed = std::getenv("RECOMPLAUNCHER_DATA");
     if (managed && *managed) return managed_main(argc, argv);
     g_root = find_root();
+    for (const auto* serial : {"SCUS-94182", "SLUS-01323", "SLUS-00670", "SLUS-01030"}) {
+        const auto pack = g_exe_dir / "mods" / AcPacks::name(serial);
+        for (const auto* subdir : {"dump/fmv", "dump/textures", "dump/music", "replacement/fmv", "replacement/textures"}) {
+            std::error_code ec;
+            fs::create_directories(pack / subdir, ec);
+            if (ec) std::fprintf(stderr, "Could not create %s: %s\n",
+                                 (pack / subdir).u8string().c_str(), ec.message().c_str());
+        }
+    }
     for (int g = 0; g < kGameCount; ++g) {
         GameState& s = g_state[g];
         s.default_roster = read_roster(g);
@@ -1988,6 +2036,7 @@ int main(int argc, char** argv) {
     SDL_DestroyWindow(win);
     music_stop();
     if (undub_import) SDL_DestroyProcess(undub_import);
+    if (fmv_dump) SDL_DestroyProcess(fmv_dump);
     SDL_Quit();
 
     if (g_launch >= 0 && !launch_game(g_launch, g_own_launcher)) {

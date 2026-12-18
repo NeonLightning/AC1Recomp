@@ -1,3 +1,4 @@
+#include "ac_pack_paths.hpp"
 #include "psx_path_utf8.h"
 /* Small read-only installer validation. Target metadata is a declaration,
  * never proof that every translated asset has a replacement. */
@@ -25,6 +26,11 @@ static bool target_matches(const fs::path& root,const std::string& game) {
         auto targets=toml::find<std::vector<std::string>>(data,"game_ids");
         return std::any_of(targets.begin(),targets.end(),[&](const std::string& id){return normalized(id)==normalized(game);});
     }
+    if (AcPacks::nested(root)) {
+        const auto* folder = AcPacks::name(game);
+        return (folder && root.filename()==folder) ||
+            (game=="SCUS-94182" && root.filename()=="armored-core-1.1");
+    }
     return normalized(psx_path::utf8(root.filename()))==normalized(game);
 }
 extern "C" int gpu_hd_textures_validate_install(const char* input,const char* game,
@@ -35,10 +41,10 @@ extern "C" int gpu_hd_textures_validate_install(const char* input,const char* ga
         if(!input||!input[0]) {say("No texture pack installed");return 0;}
         fs::path root=fs::u8path(input);
         if(!fs::is_directory(root)){say("No texture pack installed - selected folder is missing.");return 0;}
-        if(root.filename()=="replacements") root=root.parent_path();
+        root=AcPacks::root(root);
         std::vector<fs::path> candidates;
         auto candidate=[&](const fs::path& dir){
-            if(fs::is_directory(dir/"replacements") && target_matches(dir,game?game:""))candidates.push_back(dir);
+            if(fs::is_directory(AcPacks::replacements(dir)) && target_matches(dir,game?game:""))candidates.push_back(dir);
         };
         candidate(root);
         if(candidates.empty()) {
@@ -63,7 +69,7 @@ extern "C" int gpu_hd_textures_validate_install(const char* input,const char* ga
         // This installer deliberately accepts the shared DuckStation wire format.
         // Beetle packs remain usable by legacy manifests without texture_game_id.
         size_t count=0;uint64_t total=0;
-        for(const auto& entry:fs::recursive_directory_iterator(root/"replacements")) {
+        for(const auto& entry:fs::recursive_directory_iterator(AcPacks::replacements(root))) {
             if(entry.is_symlink())throw std::runtime_error("Linked replacement files are not supported.");
             if(!entry.is_regular_file())continue;
             std::string ext=psx_path::utf8(entry.path().extension());std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return char(std::tolower(c));});

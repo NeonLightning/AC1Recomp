@@ -1097,6 +1097,20 @@ static void savestate_input_guard_arm(void);
 #include "../../../launcher/cheats.hpp"
 extern "C" uint8_t* g_psx_ram;
 static AcCheats::Session ac_cheats;
+#include "../../../launcher/native_analog.hpp"
+static const AcAnalog::Layout* ac_native_analog;
+static AcAnalog::Sticks ac_axes;
+extern "C" void overlay_set_game_slice(int (*)(CPUState*,uint32_t,uint32_t,int));
+extern "C" void (*psx_input_step)(CPUState*,uint32_t);
+static void ac_input_step(CPUState* cpu, uint32_t pc) {
+    if (ac_native_analog && g_psx_ram)
+        AcAnalog::adjust(*ac_native_analog,pc,cpu->gpr,g_psx_ram,ac_axes);
+}
+static int ac_input_slice(CPUState* cpu, uint32_t pc, uint32_t cycles, int effects) {
+    if (psx_slice_block_impl(cpu, pc, cycles, effects)) return 1;
+    ac_input_step(cpu,pc);
+    return 0;
+}
 #ifdef AC1_RETROACHIEVEMENTS
 #include "../../../launcher/ra/runtime.inc"
 #endif
@@ -7151,6 +7165,7 @@ static int capture_pad_slot_view(int s, PsxNetPad* out, bool guarded,
     if (!out) return 0;
     /* An open overlay menu owns the controls: the game sees released pads. */
     if (psx_host_ui_capture_active()) guarded = true;
+    if (!s && !host_view && ac_native_analog) ac_axes = {};
     out->buttons = 0xFFFFu;
     out->lx = out->ly = out->rx = out->ry = 0x80u;
     out->analog = 0;
@@ -7206,6 +7221,12 @@ static int capture_pad_slot_view(int s, PsxNetPad* out, bool guarded,
         return 1;
     }
 
+    if (!s && !host_view && ac_native_analog && dual_analog_buttons && src.device &&
+        p.kind==2 && !p.steering_wheel && !eff_analog && !sio1_link_active) {
+        uint8_t axes[4];
+        pad_sticks_for(p,player,axes);
+        ac_axes.sample(axes);
+    }
     /* Buttons: merge the assigned device with the keyboard (PSX pad word is
      * active-low, so AND combines "pressed on either source"). In dev mode P1
      * also folds in the keyboard binds and EVERY connected controller. When the
@@ -20590,9 +20611,15 @@ int main(int argc, char** argv) {
      * psx_mod_set_* callbacks — is inert until this runs. */
     {
         std::string mod_error;
+        bool ac_rerelease = false;
+        if (game_id == "SCUS-94182") {
+            const auto disc = disc_override_path ? normalize_disc_path_for_launch(disc_override_path) : resolved_disc;
+            if (!disc.empty())
+                ac_rerelease = PSXRecompV4::identify_disc(disc, game_id, 0, false, false).detected_serial == "SLUS-01323";
+        }
         if (!PSXRecompV4::mod_runtime_initialize(
                 exe_dir_from_argv(argv[0]) / "mods", game_id,
-                game_entry_pc, text_guard_exe_path, &mod_error)) {
+                game_entry_pc, text_guard_exe_path, &mod_error, ac_rerelease)) {
             std::fprintf(stderr, "psxrecomp: mods unavailable: %s\n",
                          mod_error.c_str());
         }
@@ -20643,6 +20670,8 @@ int main(int argc, char** argv) {
             capture_persist_dir.empty() ? nullptr :
                 capture_persist_dir.c_str(),
             game_id.c_str());
+        overlay_set_game_slice(std::getenv("AC1_NATIVE_ANALOG") &&
+            !std::strcmp(std::getenv("AC1_NATIVE_ANALOG"),"1") ? ac_input_slice : nullptr);
         overlay_loader_init(cache_dir.c_str(), game_id.c_str(),
                             deferred_overlay_config_hash);
         for (uint32_t addr : deferred_overlay_native_block) {
@@ -22640,6 +22669,8 @@ session_reboot:
      * on: VBlank, Timer 1 HBlank and host pacing all follow
      * psx_video_timing. Re-derived on every session reboot (disc swap). */
     ac_cheats = {};
+    psx_input_step=nullptr;
+    ac_native_analog=nullptr;
     int power_on_pal = 0;
     if (!disc_path_str.empty()) {
         /* GetID must report the inserted disc's license region (the BIOS CD
@@ -22659,6 +22690,16 @@ session_reboot:
             disc_path_str, expected_serial, expected_crc,
             has_crc, /*compute_crc*/false);
         note_mounted_disc_warning(disc_path_str, ident.detected_serial);
+        ac_native_analog = nullptr;
+        const char *analog = std::getenv("AC1_NATIVE_ANALOG");
+        if (analog && !std::strcmp(analog,"1") && !net_cfg.enabled && !sio1_link_active &&
+            (ident.detected_serial==game_id || AcDisc::is_ac1_rerelease(game_id,ident.detected_serial))) {
+            if (game_id=="SCUS-94182") ac_native_analog=&AcAnalog::ac1;
+            if (game_id=="SLUS-00670") ac_native_analog=&AcAnalog::pp;
+            if (game_id=="SLUS-01030") ac_native_analog=&AcAnalog::moa;
+        }
+        psx_input_step=ac_native_analog ? ac_input_step : nullptr;
+        ac_axes = {};
         ac_cheats.start(game_id.c_str(), ident.detected_serial.c_str(),
                         std::getenv("AC1_CHEATS"), net_cfg.enabled || sio1_link_active);
         if (ident.region == "PAL") {

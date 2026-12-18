@@ -1,9 +1,12 @@
 #include "music_titles.hpp"
 #include <map>
 // Only seed the built-in folders. A custom folder may be a shared music library.
+static fs::path game_mod_folder(int game);
 static void ensure_music_guides() {
-    for (int game = 0; game < kGameCount; ++game) {
-        const auto dir = g_exe_dir / "mods" / "music" / kGames[game].id;
+    for (int index = 0; index <= kGameCount; ++index) {
+        const int game = index == kGameCount ? 0 : index;
+        const auto dir = g_exe_dir / "mods" / AcPacks::name(AcCheats::profiles[game].serial,
+                                                            index == kGameCount) / "replacement/music";
         std::error_code ec;
         fs::create_directories(dir, ec);
         if (ec) continue;
@@ -103,7 +106,7 @@ static void music_controls(int game) {
     static std::string folderError;
     static Uint64 nextScan = 0;
     const auto folder =
-        s.folder.empty() ? g_exe_dir / "mods" / "music" / kGames[game].id : fs::u8path(s.folder);
+        s.folder.empty() ? game_mod_folder(game) / "replacement/music" : fs::u8path(s.folder);
     if (previous != game || folder != scanned) {
         music_stop();
         if (previous != game) slot = 0;

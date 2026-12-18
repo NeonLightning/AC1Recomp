@@ -1,12 +1,17 @@
 #pragma once
 #include "iso_reader.h"
+#include "cue_sheet.h"
 #include "psx_sha256.h"
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <vector>
+
+// libchdr cdrom.h lacks C++ linkage guards.
+extern "C" void ecc_generate(uint8_t*);
 
 // Only the emulated drive sees the overlay. Setup and identification continue
 // to use the original ISOReader. Each disc swap opens a fresh drive.
@@ -40,6 +45,42 @@ class GameDisc : public PS1::ISOReader {
         return digest(ctx);
     }
 
+    bool originalAC = false;
+
+    // The 1.0 master leaves XA Form 2 EDC blank. The delta copies even
+    // fragments of those checksums into unrelated sectors, so restore them
+    // on the cached source before evaluating COPY instructions.
+    static void writeEDC(uint8_t* raw, unsigned end) {
+        static const auto table = [] {
+            std::array<uint32_t, 256> values{};
+            for (unsigned i = 0; i < values.size(); ++i) {
+                uint32_t n = i;
+                for (int bit = 0; bit < 8; ++bit)
+                    n = (n >> 1) ^ ((n & 1) ? 0xd8018001u : 0);
+                values[i] = n;
+            }
+            return values;
+        }();
+        uint32_t edc = 0;
+        for (unsigned i = 16; i < end; ++i)
+            edc = (edc >> 8) ^ table[(edc ^ raw[i]) & 255];
+        for (unsigned i = 0; i < 4; ++i) raw[end+i] = uint8_t(edc >> (8*i));
+    }
+
+    // Only for the pinned ac.acu. FDAT.T uses three MENU_TIM.T byte
+    // sequences as a dictionary. Redirect those runs to identical bytes
+    // elsewhere on 1.0, without changing the menu itself.
+    static void remapArchive(std::vector<Span>& map) {
+        auto it = std::lower_bound(map.begin(), map.end(), 84765 * sector,
+            [](const Span& span, uint32_t pos) { return span.start < pos; });
+        for (; it != map.end() && it->start < 85380 * sector; ++it) {
+            switch (it->ref / sector) {
+            case 100650: case 100662: it->ref += 34 * sector; break;
+            case 100661: it->ref += 14 * sector + 336 - 1839; break;
+            }
+        }
+    }
+
     bool mount(const char* dir) {
         // Setup verifies the whole dump. Match length and the first 128 raw
         // sectors here to distinguish the two AC revisions and both MoA discs.
@@ -57,8 +98,10 @@ class GameDisc : public PS1::ISOReader {
              "5d1a0020f46bd72f69620dd4d05f4e4a27c76f8244eed1357d58476a3bcd90c7"},
         };
         const auto prefix = fingerprint();
+        const bool original = prefix == ac10;
+        const std::string patchPrefix = original ? ac11 : prefix;
         for (const auto& disc : known) {
-            if (disc.bytes / sector != ISOReader::GetSectorCount() || prefix != disc.prefix) continue;
+            if (disc.bytes / sector != ISOReader::GetSectorCount() || patchPrefix != disc.prefix) continue;
             std::ifstream in(std::filesystem::u8path(dir) / disc.file, std::ios::binary | std::ios::ate);
             auto length = in.tellg();
             if (length < 12 || length > 128*1024*1024) return false;
@@ -79,8 +122,15 @@ class GameDisc : public PS1::ISOReader {
             // Only use offsets after verifying the complete deterministic index.
             if (!read(map.data(), bytes) || !read(pool.data(), pool.size()) ||
                 digest(ctx) != disc.index) return false;
+            originalAC = original;
+            if (originalAC) remapArchive(map);
             map.push_back({header[1], 0});
-            cache.resize(256);
+            // AC1 voice spans revisit distant source sectors. Keep their
+            // working set for compressed discs to avoid decoding the same
+            // CHD hunks on each small COPY (about 37 MiB while mounted).
+            const bool compressedAC = patchPrefix == ac11 &&
+                PSXRecompV4::path_has_extension_ci(GetBinPath(), ".chd");
+            cache.resize(compressedAC ? 16384 : 256);
             spans.swap(map);
             literals.swap(pool);
             std::fprintf(stderr, "Undub active: %s\n", disc.file);
@@ -89,6 +139,7 @@ class GameDisc : public PS1::ISOReader {
         return false;
     }
 
+    static constexpr auto ac10 = "3a146b4726533ef2b81675d6448a1175073e8de5c65ffb1da8eef725fc9c2ed4";
     static constexpr auto ac11 = "6f8f95d822931afbdc7ed1a241bcdc70ad8f012bfbd7e237afbece056443c8d6";
     static constexpr auto acUndub = "a8ca064ed1bb0334290644219d13aa1912c0af2ee0b1d25cc5a12bdfd7cb8017";
 public:
@@ -101,7 +152,7 @@ public:
         if (count == 526419936 / sector && hash == acUndub) return Revision::Patched;
         if (count == 524759424 / sector) {
             if (hash == ac11) return Revision::Rerelease;
-            if (hash == "3a146b4726533ef2b81675d6448a1175073e8de5c65ffb1da8eef725fc9c2ed4")
+            if (hash == ac10)
                 return Revision::Original;
         }
         return Revision::Unknown;
@@ -132,6 +183,11 @@ private:
     }
 public:
     bool Open(const char* path) {
+        spans.clear();
+        literals.clear();
+        cache.clear();
+        originalAC = false;
+        firstVoice = endVoice = 0;
         if (!ISOReader::Open(path)) return false;
         const char* dir = std::getenv("AC1_UNDUB");
         if (dir && *dir && !mount(dir))
@@ -155,6 +211,22 @@ public:
     bool ReadRawSector(uint32_t lba, uint8_t* out) {
         if (spans.empty()) return ISOReader::ReadRawSector(lba, out);
         if (lba >= GetSectorCount()) return false;
+        if (originalAC) {
+            // Preserve COPY.TXT, SYSTEM.CNF and the original executable.
+            if (lba >= 23 && lba <= 120) return ISOReader::ReadRawSector(lba, out);
+            // MENU_TIM.T and STAFF.STR move by 855 sectors. Mode 2
+            // checksums exclude the MSF address, so only rewrite that.
+            if ((lba >= 101150 && lba < 101891) || (lba >= 193475 && lba < 209993)) {
+                if (!ISOReader::ReadRawSector(lba - 855, out)) return false;
+                auto bcd = [](uint32_t n) { return uint8_t((n / 10) * 16 + n % 10); };
+                const auto msf = lba + 150;
+                out[12] = bcd(msf / 4500);
+                out[13] = bcd(msf / 75 % 60);
+                out[14] = bcd(msf % 75);
+                return true;
+            }
+        }
+        uint8_t* raw = out;
         uint32_t pos = lba * sector;
         const uint32_t end = pos + sector;
         auto it = std::upper_bound(spans.begin(), spans.end(), pos,
@@ -170,6 +242,7 @@ public:
                 if (entry.tag != source) {
                     entry.tag = UINT32_MAX;
                     if (!ISOReader::ReadRawSector(source, entry.bytes)) return false;
+                    if (originalAC && (entry.bytes[18] & 0x20)) writeEDC(entry.bytes, 2348);
                     entry.tag = source;
                 }
                 count = std::min(count, sector - ref % sector);
@@ -178,6 +251,12 @@ public:
             pos += count;
             out += count;
             if (pos == it[1].start) ++it;
+        }
+        // Volume descriptor and root retain the SCUS identity alongside
+        // the patch's relocated extents. Rebuild their Form 1 protection.
+        if (originalAC && (lba == 16 || lba == 22)) {
+            writeEDC(raw, 2072);
+            ecc_generate(raw);
         }
         return true;
     }

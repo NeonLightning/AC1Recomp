@@ -939,6 +939,7 @@ static int s_tex_filter = 0;
 /* [video] texture_lod (0 off, 1 mipmap emulation) and anisotropic_filtering
  * (taps along the footprint's major axis, 1..16). */
 static int s_tex_lod = 0, s_tex_aniso = 1;
+static GLfloat s_max_aniso = 1.f;
 /* [video] accurate_blending. The FBO holds 5-bit channels as 8-bit values:
  * uploads, copies and untextured primitives already store k*8, but fills and
  * texels have stored k*255/31 (full-range white). Blending two operands in
@@ -3682,8 +3683,9 @@ static GLuint hd_gl_texture(const GpuHdTextureImage* image) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    if (s_tex_aniso > 1)
-        glTexParameterf(GL_TEXTURE_2D, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY */, (float)s_tex_aniso);
+    if (s_tex_aniso > 1 && s_max_aniso > 1.f)
+        glTexParameterf(GL_TEXTURE_2D, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY */,
+                        s_tex_aniso > s_max_aniso ? s_max_aniso : (GLfloat)s_tex_aniso);
     glPixelStorei(PSXGL_UNPACK_ROW_LENGTH, 0);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image->width, image->height, 0,
                  GL_RGBA, GL_UNSIGNED_BYTE, image->rgba);
@@ -5361,6 +5363,8 @@ void gl_renderer_set_texture_lod(int mode, int aniso) {
     if (aniso > 16) aniso = 16;
     if (s_ctx) { flush_flat_batch(); flush_tex_batch(); hiw_flush_queue(); }
     s_tex_lod = mode ? 1 : 0;
+    if (s_ctx && s_tex_aniso != aniso && s_hd_gl_cache_bytes)
+        gl_renderer_clear_hd_texture_cache();
     s_tex_aniso = aniso;
     if (s_ctx) lod_apply_uniforms();
 }
@@ -6633,6 +6637,10 @@ int gl_renderer_init_context(SDL_Window *win) {
     glcap_forget();
     if (!s_ctx) { fprintf(stdout, "psxrecomp: GL context creation failed (%s)\n", SDL_GetError()); return 0; }
     if (SDL_GL_MakeCurrent(win, s_ctx) != 0) { fprintf(stdout, "psxrecomp: MakeCurrent failed (%s)\n", SDL_GetError()); SDL_GL_DeleteContext(s_ctx); s_ctx=NULL; return 0; }
+    s_max_aniso = 1.f;
+    if (SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic") ||
+        SDL_GL_ExtensionSupported("GL_ARB_texture_filter_anisotropic"))
+        glGetFloatv(0x84FF /* GL_MAX_TEXTURE_MAX_ANISOTROPY */, &s_max_aniso);
     /* Swap interval: 1=vsync (tear-free, default), 0=immediate (lowest display
      * latency, may tear; our wall-clock pacer still holds 59.94Hz), -1=adaptive.
      * Adaptive falls back to vsync if the driver rejects it. */
@@ -6804,6 +6812,7 @@ void gl_renderer_shutdown(void) {
  * widescreen presents them pillarboxed instead of distorted. */
 /* HD replacement of a movie frame (gpu_fmv_hd): presented at its own aspect ratio
  * (the pack's, e.g. 16:9), bilinear filtering, no chroma smoothing. */
+#include "ac_movies.h"
 static GLuint s_fmvhd_tex = 0;
 int gl_renderer_fmv_hd_debug_json(char *out, size_t capacity) {
     GL_RT_SYNC("fmv_hd_debug_json");
@@ -6812,6 +6821,7 @@ int gl_renderer_fmv_hd_debug_json(char *out, size_t capacity) {
 static int s_fmvhd_w = 0, s_fmvhd_h = 0;
 static uint64_t s_fmvhd_serial = 0;
 static void fmv_hd_release(void) {
+    ac_movie_stop();
     gpu_fmv_hd_shutdown();
     if (s_ctx && s_fmvhd_tex) glDeleteTextures(1, &s_fmvhd_tex);
     s_fmvhd_tex = 0;
@@ -6870,8 +6880,9 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
         const FmvHdTimeline timeline = { guest_cycle, guest_frame, guest_epoch,
                                          stream_generation, stream_lba, delivered_lba,
                                          decode_serial };
+        if (ac_movie_lookup(timeline, &hd)) { present_fmv_hd(&hd); return; }
         if (gpu_fmv_hd_lookup(pixels, src_w, src_h, content_w, timeline, &hd)) { present_fmv_hd(&hd); return; }
-    } else gpu_fmv_hd_reset_tracking();
+    } else { ac_movie_stop(); gpu_fmv_hd_reset_tracking(); }
     int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, ww, wh);
@@ -10815,12 +10826,14 @@ void gl_renderer_present_vram(int disp_x, int disp_y, int w, int h, int linear,
                               int force_4_3) {
     /* The 15-bit display path bypasses gl_renderer_present(). A skipped movie
      * must not leave its HD source frame active while regular VRAM presents. */
+    ac_movie_stop();
     gpu_fmv_hd_reset_tracking();
     present_vram_impl(disp_x, disp_y, w, h, linear, force_4_3);
     dyn_after_present();
 }
 
 int gl_renderer_present_wide_fbo(int disp_x, int disp_y, int disp_h, int linear) {
+    ac_movie_stop();
     gpu_fmv_hd_reset_tracking();
     int r = present_wide_fbo_impl(disp_x, disp_y, disp_h, linear);
     dyn_after_present();

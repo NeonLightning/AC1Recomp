@@ -2309,6 +2309,11 @@ extern void psx_unknown_dispatch(CPUState *cpu, uint32_t addr, uint32_t phys);
 extern void debug_server_log_call_entry_fn(uint32_t func_addr);
 
 static OverlayCallbacks s_callbacks;
+typedef int (*GameSlice)(CPUState*, uint32_t, uint32_t, int);
+static GameSlice game_slice;
+/* Set before loading native overlays. Avoid adding a branch to every block
+ * in the normal path. The optional wrapper must preserve the slice guard. */
+void overlay_set_game_slice(GameSlice cb) { game_slice = cb; }
 
 /* Timing-hypothesis probe: native overlay code calls psx_check_interrupts at
  * EVERY block (up to ~100x/function), whereas the dirty-RAM interpreter checks
@@ -2741,7 +2746,7 @@ static void init_callbacks(void) {
         s_callbacks.mult_latency_u = psx_mult_latency_u;
         s_callbacks.gte_stall      = psx_gte_stall;
         s_callbacks.gte_read       = psx_gte_read;
-        s_callbacks.slice_block    = psx_slice_block_impl;
+        s_callbacks.slice_block    = game_slice ? game_slice : psx_slice_block_impl;
         /* ABI v10: GTE special-register accessors — the emitter emits direct
          * calls for flag/IR/derived GTE regs (mfc2/cfc2/mtc2/ctc2); a GTE-heavy
          * overlay DLL cannot link without these forwarded. */

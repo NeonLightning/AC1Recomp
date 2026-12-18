@@ -105,7 +105,11 @@ The standalone launcher stores a per-title switch in `launcher.ini`. Import runs
 
 On launch, `AC1_UNDUB` points the single-player drive to this directory. Each mount checks the original sector count and SHA-256 of the first 128 sectors, then verifies the entire index against a pinned digest. This supplements full setup verification. Incompatible, prepatched or missing inputs leave the mounted image unchanged. Look for `Undub active` or `Undub skipped` in the log. Restart after toggling. For regression testing, link `scripts/test_undub.cpp` with the runtime ISO reader, cue sheet, SHA-256 and libchdr. Set `AC1_UNDUB` and pass the clean image followed by an independently patched raw BIN to compare every sector.
 
-The standalone launcher checks AC1 against the sector count and SHA-256 of the leading 128 raw sectors via ISOReader. It recognizes original, rerelease and prepatched media including CHD. With Undub enabled it blocks Play on v1.0, an unrecognized image or a missing rerelease index. The per-game setup wizard still verifies the full track.
+The standalone launcher checks AC1 against the sector count and SHA-256 of the leading 128 raw sectors via ISOReader. It recognizes original, rerelease and prepatched media including CHD. Both original US revisions use the same verified ac.acu. With Undub enabled the launcher blocks Play on an unrecognized image or a missing index for a clean disc. The per-game setup wizard still verifies the full track.
+
+On US v1.0 the drive regenerates missing XA checksums before applying COPY instructions and redirects three dictionary ranges used by FDAT.T. It keeps the original disc identity, boot files, menu graphics and credits. AC1 Undub shifts movie sectors by 855. Custom FMVs look for a matching filename first and fall back to the clean disc number. Standalone Xdelta still requires v1.1. No second disc or precomputed game data is distributed.
+
+For a v1.0 regression check, pass the clean original and an independently patched v1.1 BIN to `scripts/test_undub.cpp` with `--ac10` as the last argument. The test compares shared sectors directly and checks the complete virtual disc digest, including revision-specific sectors.
 
 Wine 11.23 can hang in a MountPointManager request when its bundled Python opens python313.zip on ntfs3. On that filesystem Launcher-Wine.sh disables mountmgr.sys for the dedicated prefix at launch. The script leaves custom prefixes and explicit overrides alone. Native Windows needs no wrapper.
 

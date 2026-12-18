@@ -249,9 +249,11 @@ class Player {
     unsigned fadeFrames() const { return unsigned(settings.fade) * 441 / 10; }
 
     void catalog(bool initial) {
-        static const char *ids[] = {"armored-core", "project-phantasma", "master-of-arena"};
-        folder = settings.folder.empty() ? ini.parent_path() / "mods" / "music" / ids[game]
-                                         : fs::u8path(settings.folder);
+        const char* dir = std::getenv("AC1_MUSIC_DIR");
+        static const char *ids[] = {"armored-core-1.0", "project-phantasma", "master-of-arena"};
+        if (!settings.folder.empty()) folder = fs::u8path(settings.folder);
+        else if (dir && *dir) folder = fs::u8path(dir);
+        else folder = ini.parent_path() / "mods" / ids[game] / "replacement/music";
         auto files = scan(folder);
         if (settings.shuffle) {
             // Stable assignments when polling the same directory.

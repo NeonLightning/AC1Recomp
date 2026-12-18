@@ -4,15 +4,17 @@ Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows
 
 <a href="https://recomplauncher.com/game/ac1recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-## Download AC1Recomp 0.2.10
+**New in 0.2.11** — [Live Undub](#japanese-voices-undub) now works with both US versions of Armored Core. You can also control movement and aiming with partial stick input, dump and replace movies, and use improved texture filtering.
+
+## Download AC1Recomp 0.2.11
 
 Bring your own US disc images. The launcher builds each game on your computer during setup. The downloads include no game data or voice patches.
 
 | Platform | Download | How to start |
 | --- | --- | --- |
-| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.10/armored-core-recomp-0.2.10-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
-| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.10/armored-core-recomp-0.2.10-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
-| Linux with [build dependencies](scripts/REFERENCE.md#prerequisites) installed | [tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.10/armored-core-recomp-0.2.10-linux-x64.tar.gz) | Extract the archive and open `ArmoredCoreLauncher`. |
+| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.11/armored-core-recomp-0.2.11-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
+| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.11/armored-core-recomp-0.2.11-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
+| Linux with [build dependencies](scripts/REFERENCE.md#prerequisites) installed | [tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.11/armored-core-recomp-0.2.11-linux-x64.tar.gz) | Extract the archive and open `ArmoredCoreLauncher`. |
 
 The Windows ZIP and Linux AppImage include the build tools for all three games. **Using Wine?** Open a terminal in the extracted ZIP folder and run `bash runtime/Launcher-Wine.sh`. This also helps prevent patch imports from hanging on NTFS drives.
 
@@ -24,7 +26,7 @@ Choose a CHD, CUE, BIN or raw ISO. If you have a CUE and BIN, select the CUE and
 
 | Game | US discs for regular play | For [Japanese voices](#japanese-voices-undub) |
 | --- | --- | --- |
-| Armored Core | v1.0 original (SCUS-94182) or v1.1 rerelease (SLUS-01323) | **v1.1 rerelease only** |
+| Armored Core | v1.0 original (SCUS-94182) or v1.1 rerelease (SLUS-01323) | Either revision with live Undub |
 | Project Phantasma | SLUS-00670 | One patch |
 | Master of Arena | Disc 1 (SLUS-01030) and Disc 2 (SLUS-01081), in that order | One patch for each disc |
 
@@ -61,6 +63,12 @@ Choose your gameplay controller under **Controls → Scheme → Control device**
 
 Find your saves under **System → Memory card folder**. Back up that folder before updating. If you use RecompLauncher, back up `recompdata/saves/`.
 
+### Proportional sticks (experimental)
+
+In **Controls → Scheme**, select a controller and enable **Dual analog buttons**, then **Proportional sticks**. In single-player missions and AC Test, push the left stick partway to walk or strafe more slowly. Use the right stick for finer turns and vertical aim. Full travel keeps the AC’s normal speed limits.
+
+Use the default stick bindings for continuous input. The left stick steers between the game’s eight walking directions while keeping its original animations. Boost, menus and Link VS keep their usual controls. Turn off **Proportional sticks** to return to the digital twin-stick mapping.
+
 ## Configuring mods
 
 In **Mods**, select a name to see its settings. Tick the box beside the name to enable it. Graphics settings are shared across all three games. Custom Soundtrack, Undub and cheats are set separately for each game. Click **Sync settings to games** to save now, or start a game.
@@ -72,9 +80,9 @@ In **Mods**, select a name to see its settings. Tick the box beside the name to 
 3. Choose a **Replacement**, or leave it on **Automatic** and use the folders below. Preview clips last up to 15 seconds.
 4. Press **Play**. Your disc stays unchanged and you can use Undub at the same time.
 
-The launcher shows the full folder path. Open `TRACKS.txt` in `mods/music/<game-id>/` for the slot list. **Choose folder** also works with your own music library. Use MP3, FLAC, Ogg Vorbis or WAV.
+The launcher shows the full folder path. Open `TRACKS.txt` in `mods/<game>/replacement/music/` for the slot list. **Choose folder** also works with your own music library. Use MP3, FLAC, Ogg Vorbis or WAV.
 
-- **Raven's Nest and garage** — use **BGM02_00** in Armored Core and Project Phantasma, or **BGM04_00** in Master of Arena. Put songs in the matching folder under `mods/music/<game-id>/`. You can preview replacements in the launcher. The game plays the original from instrument samples, so you can only hear it in-game.
+- **Raven's Nest and garage** — use **BGM02_00** in Armored Core and Project Phantasma, or **BGM04_00** in Master of Arena. Put songs in the matching folder under `mods/<game>/replacement/music/`. You can preview replacements in the launcher. The game plays the original from instrument samples, so you can only hear it in-game.
 - **One song** — use a matching name such as `BGM00_00.mp3`.
 - **Random songs for one slot** — put songs with any filenames inside `BGM00_00/`. With **Loop replacements** on, another song plays when one ends. With it off, playback ends in silence. Empty the folder to go back to the single file.
 - **Shuffle automatic slots** — randomly assign top-level files to slots without pools when the disc opens. Manual selections and **Original disc** always take priority.
@@ -89,10 +97,12 @@ Keep the `.pst.music` file beside its F7 save state to restore the same song and
 
 **Using an original disc image?** The standalone launcher can apply [swosho’s UNDUB v1.1-beta patches](https://www.reddit.com/r/armoredcore/comments/pm8j6f/undub_patches_for_the_entire_1st_gen/) as you play. You keep one unmodified image and use about 83–122 MiB of extra storage per disc.
 
-1. Finish setup with the original US image. For Armored Core, use the **v1.1 rerelease (SLUS-01323)**.
+1. Finish setup with the original US image. For Armored Core, **v1.0 and v1.1** use the same live patch.
 2. Select the game in Armored Core Launcher. Open **Mods → Undub → Import Xdelta** and choose the extracted `.xdelta` file.
 3. Wait until the disc shows **Imported**. For Master of Arena, import the second patch and check that both discs show **Imported**.
 4. Tick **Undub** and press **Play**. To restore English voices, untick **Undub** and relaunch.
+
+**Applying Xdelta outside the launcher?** The Armored Core patch still requires the US v1.1 rerelease. Use live Undub for v1.0.
 
 **Already patched your image?** Select the patched BIN/CUE, raw ISO or CHD during setup and leave Undub off. To return to English, select the original image and run setup again. Use a memory card save when switching versions.
 
@@ -105,6 +115,54 @@ If a text box closes early, the Japanese line can finish at its original speed. 
 - **Internal Resolution** defaults to **4x**. Pick a scale or choose **Auto**. Turning it off returns to native resolution.
 - **CRT Filter** needs a **Screen model** such as **CRT** or **Trinitron** for a visible change. For scanlines, set **Scanlines** to **On** and adjust **Scanline strength**.
 - **Bezel Artwork** fills the side margins when playing in 4:3 on a widescreen display with OpenGL. Choose **Raven**, **Eclipse** or **Crown**, or use **Selected file...** at the bottom of the dropdown to browse for your own image. The preview below the dropdown shows the 4:3 game area. The same bezel applies to all three games and stays visible during movies with side margins. Full-width video covers the artwork.
+
+Under **Video**, select **OpenGL** and turn on **Mipmap emulation** to reduce shimmering on distant surfaces. **Anisotropic filtering** helps textures stay sharp at an angle. Start with **4×** or **8×**. Use **1×** to switch it off. Original textures need mipmap emulation for this setting. HD packs also depend on your graphics driver and the selected texture filter.
+
+### Custom movies (experimental)
+
+1. Make sure the `ffmpeg` command is available on your system. Choose **OpenGL**, turn off **Skip FMVs** in **System**, then enable **Mods → Custom FMVs → Load replacement FMVs**. This is the same switch as **Video → Custom movies**.
+2. Launch the game and watch the start of the movie you want to replace. Check `movies.log` in the game's `replacement/fmv` folder under `mods/` next to the launcher. It lists possible filenames as movies play.
+3. Add your own MP4 or WebM using the number from the log. Restart the game to test.
+
+These opening movie filenames work with the US discs. Use the same number with `.webm` for WebM files.
+
+| Game | File next to the launcher |
+| --- | --- |
+| Armored Core 1.0 | `mods/armored-core-1.0/replacement/fmv/157932.mp4` |
+| Armored Core 1.1 | `mods/armored-core-1.1/replacement/fmv/157932.mp4` |
+| Project Phantasma | `mods/project-phantasma/replacement/fmv/129039.mp4` |
+| Master of Arena (Disc 1) | `mods/master-of-arena/replacement/fmv/209541.mp4` |
+
+With live Undub enabled, AC1 still accepts the original filenames above. If you have both `158787.mp4` and `157932.mp4`, the Undub intro uses `158787.mp4` first.
+
+Use a local video that matches the original duration. The game keeps its audio, timing and skip controls. A shorter video returns to the original picture. A longer one stops when the scene ends. MP4 takes priority over WebM. If decoding fails, the game shows the original. You can use upscaled movies up to 4096 × 2160. The player supports up to 60 fps. Lower frame rates keep their original timing by repeating frames. For smoother motion, supply a 60 fps video with distinct frames. Try 720p if playback stutters.
+
+#### Dump movies from your own disc
+
+Select a game and choose its BIN or CUE on the **Game** tab. In **Mods**, select the **Custom FMVs** name and click **Dump FMVs**. Click **Open dumps** to see the results. You can leave playback off while dumping. For original disc sectors, check **Original STR instead of MP4** before dumping.
+
+To do the same from the project folder, run one of these commands with Python 3 and FFmpeg installed.
+
+```sh
+python3 scripts/dump_fmvs.py armored-core
+python3 scripts/dump_fmvs.py project-phantasma
+python3 scripts/dump_fmvs.py master-of-arena
+```
+
+The script reads the game's raw BIN file under `games/<game>/disc/`. Use `--bin "/path/to/disc.bin"` to select another copy. Add `--list` to preview the files or `--raw` to keep the original STR sectors instead of converting to video-only MP4.
+
+The launcher chooses the game folder from the selected disc. AC1 1.0 and 1.1 use separate folders because movie `192620.mp4` differs. Both Arena discs share one folder. Existing dumps are skipped.
+
+| Folder under `mods/<game>/` | Contents |
+| --- | --- |
+| `dump/fmv/` | Movies extracted from your disc |
+| `dump/music/` | Reserved for original music exports |
+| `dump/textures/` | Original textures captured while playing |
+| `replacement/fmv/` | Your MP4 or WebM replacements |
+| `replacement/music/` | Your music, slot folders and `TRACKS.txt` |
+| `replacement/textures/` | Your replacement textures |
+
+Use **Mods → HD Texture Packs** for texture capture and playback. Leave the pack folder unset to use these defaults.
 
 ### Single-player cheats
 
@@ -159,7 +217,7 @@ Each player uses their own single-player saves. Avoid pausing, fast-forwarding, 
 
 ### The launcher says Undub is unavailable
 
-Both US versions of Armored Core work with Undub off. If the launcher detects **v1.0**, untick **Mods → Undub** to keep playing in English, or select **v1.1** under **Game** for Japanese voices. The launcher checks the disc contents when you press Play. Renaming the file won’t change its revision.
+Select an unmodified US v1.0 or v1.1 disc under **Game** and check that **Mods → Undub** shows **Imported**. For a prepatched disc, leave the switch off. The launcher checks the disc contents when you press Play. Renaming the file won’t change its revision.
 
 If you want to check an original BIN yourself, its CRC32 is `F0E0806D` for v1.0 or `32D117F3` for v1.1. These values apply to the unmodified BIN. The compressed CHD has a different checksum.
 

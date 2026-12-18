@@ -107,3 +107,8 @@ starvation_dump.jsonl
 
 # Personal soundtracks
 /mods/music/
+/mods/*/dump/
+/mods/*/replacement/
+/mods/videos/
+/mods/texture-packs/*/fmvs/
+/mods/texture-packs/*/dumps/

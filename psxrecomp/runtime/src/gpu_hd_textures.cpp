@@ -1,3 +1,4 @@
+#include "ac_pack_paths.hpp"
 #include "psx_path_utf8.h"
 #include "gpu_hd_textures.h"
 #include "gpu_gl_renderer.h"
@@ -291,9 +292,9 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
         }
         if (!next->beetle) {
             auto directory = std::filesystem::u8path(root);
-            if (psx_path::utf8(directory.filename()) == "replacements") directory = directory.parent_path();
-            std::filesystem::create_directories(directory / "replacements");
-            std::filesystem::create_directories(directory / "dumps");
+            directory = AcPacks::root(directory);
+            std::filesystem::create_directories(AcPacks::replacements(directory));
+            std::filesystem::create_directories(AcPacks::dumps(directory));
         }
         if (!duck_texture_pack_create(root, &next->duck, error, capacity)) return 0;
         if (next->replacements) {

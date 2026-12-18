@@ -1,3 +1,4 @@
+#include "ac_pack_paths.hpp"
 #include "psx_path_utf8.h"
 #include "mod_runtime.h"
 #include "mod_command_registry.h"
@@ -1716,7 +1717,7 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
                             const std::string& game_id,
                             uint32_t game_entry_pc,
                             const std::filesystem::path& exe_path,
-                            std::string* error) {
+                            std::string* error, bool ac_rerelease) {
     psx_mod_set_disc_request_provider(nullptr);
     mod_runtime_set_mounted_disc_resolver(nullptr, nullptr);
     psx_mod_netplay_set_active(0);
@@ -1819,6 +1820,7 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
     /* psx.hd-textures has a shared directory-resource contract, independent of
      * the title package id. Keep owner files outside the build-owned bundled
      * tree, and give the launcher a useful Open folder action on first use. */
+    const auto* ac_folder = AcPacks::name(game_id, ac_rerelease);
     std::string texture_game_id = game_id;
     for (char& c : texture_game_id)
         if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_')
@@ -1843,14 +1845,14 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
             std::error_code ec;
             std::string directory_error;
             if (!s.manager.set_generated_feature_resource_default(package->id,
-                    plugin.feature_id, "pack", std::filesystem::path("texture-packs") / texture_game_id,
+                    plugin.feature_id, "pack", ac_folder ? std::filesystem::path(ac_folder) : std::filesystem::path("texture-packs") / texture_game_id,
                     &directory_error)) {
                 std::fprintf(stderr, "psxrecomp: texture pack folder: %s\n", directory_error.c_str());
                 continue;
             }
             const auto pack = s.manager.feature_resource_path(package->id, plugin.feature_id, "pack");
-            if (!ec) std::filesystem::create_directories(pack / "replacements", ec);
-            if (!ec) std::filesystem::create_directories(pack / "dumps", ec);
+            if (!ec) std::filesystem::create_directories(AcPacks::replacements(pack), ec);
+            if (!ec) std::filesystem::create_directories(AcPacks::dumps(pack), ec);
             if (ec) {
                 std::fprintf(stderr, "psxrecomp: texture pack folder: %s\n",
                     ec.message().c_str());

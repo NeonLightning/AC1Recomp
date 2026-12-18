@@ -1,3 +1,4 @@
+#include "ac_pack_paths.hpp"
 #include "psx_path_utf8.h"
 #include "duckstation_texture_pack.h"
 #include "texture_image_decode.h"
@@ -766,8 +767,8 @@ int duck_texture_pack_create(const char* root, DuckTexturePack** out, char* erro
             error_text(error, capacity, "texture pack root is not a directory"); return 0;
         }
         if (lower(psx_path::utf8(input.filename())) == "replacements") { p->replacements = input; input = input.parent_path(); }
-        else p->replacements = input / "replacements";
-        p->root = psx_path::utf8(input); p->dumps = input / "dumps";
+        else { input = AcPacks::root(input); p->replacements = AcPacks::replacements(input); }
+        p->root = psx_path::utf8(input); p->dumps = AcPacks::dumps(input);
         std::vector<fs::path> paths;
         if (fs::is_directory(p->replacements, ec)) {
             size_t scanned = 0;

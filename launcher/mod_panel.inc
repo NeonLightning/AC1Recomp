@@ -210,10 +210,8 @@ static GameDisc::Revision selected_ac_revision(bool refresh) {
 
 static const char* undub_problem(GameDisc::Revision rev) {
     using Rev = GameDisc::Revision;
-    if (rev == Rev::Original)
-        return "Armored Core US v1.0 (SCUS-94182) detected. Undub requires US v1.1 (SLUS-01323). Select the rerelease or turn off Undub.";
     if (rev == Rev::Unknown)
-        return "Cannot verify the selected disc. Choose Armored Core US v1.1 (SLUS-01323) or turn off Undub.";
+        return "Cannot verify the selected disc. Select a US Armored Core disc (v1.0 or v1.1) or turn off Undub.";
     std::error_code ec;
     if (rev != Rev::Patched && !fs::is_regular_file(undub_dir() / "ac.acu", ec))
         return "Import the Armored Core Xdelta in Mods > Undub or turn off Undub.";
@@ -225,6 +223,7 @@ static void undub_disc_status() {
     using Rev = GameDisc::Revision;
     const auto rev = selected_ac_revision(false);
     if (rev == Rev::Patched) ImGui::TextColored(kGood, "US v1.1 (SLUS-01323) - already patched");
+    else if (rev == Rev::Original) ImGui::TextColored(kGood, "US v1.0 (SCUS-94182) - live Undub compatible");
     else if (rev == Rev::Rerelease) ImGui::TextColored(kGood, "US v1.1 (SLUS-01323) - compatible");
     else {
         ImGui::PushStyleColor(ImGuiCol_Text, kAmber);
@@ -309,6 +308,92 @@ static void cheat_controls(int game) {
     if (ImGui::Button("Clear cheats")) flags = 0;
 }
 
+static fs::path game_mod_folder(int game) {
+    const auto rev = game == 0 ? selected_ac_revision(false) : GameDisc::Revision::Unknown;
+    const bool newer = rev == GameDisc::Revision::Rerelease || rev == GameDisc::Revision::Patched;
+    return g_exe_dir / "mods" / AcPacks::name(AcCheats::profiles[game].serial, newer);
+}
+
+static SDL_Process* fmv_dump = nullptr;
+static fs::path dump_log;
+static int dumping_game = -1;
+static std::string dump_message[kGameCount];
+
+static void fmv_controls(int game) {
+    const auto pack = game_mod_folder(game);
+    const auto replacements = pack / "replacement/fmv";
+    const auto dumps = pack / "dump/fmv";
+    auto& message = dump_message[game];
+    ImGui::TextColored(kCyan, "FMV replacements");
+    bool load = g_common.movies != 0;
+    if (ImGui::Checkbox("Load replacement FMVs", &load)) g_common.movies = load;
+    ImGui::TextWrapped("Shared with Video > Custom movies. MP4 and WebM use FFmpeg and keep the original game audio.");
+    if (g_common.renderer != 1 || g_common.skipfmv) {
+        ImGui::TextColored(kAmber, "Playback unavailable");
+        if (ImGui::Button("Use OpenGL and disable Skip FMVs")) {
+            g_common.renderer = 1;
+            g_common.skipfmv = 0;
+        }
+    }
+    auto folder = [&](const char* label, const fs::path& path) {
+        if (ImGui::Button(label)) {
+            std::error_code ec;
+            fs::create_directories(path, ec);
+            auto uri = path.generic_u8string();
+            if (uri.empty() || uri.front() != '/') uri.insert(0, "/");
+            if (ec || !SDL_OpenURL(("file://" + uri).c_str()))
+                ImGui::SetClipboardText(path.u8string().c_str());
+        }
+        ImGui::TextWrapped("%s", path.lexically_relative(g_exe_dir).generic_u8string().c_str());
+    };
+    folder("Open FMV folder", replacements);
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::TextColored(kCyan, "Dump FMVs from disc");
+    const auto& state = g_state[game];
+    const int index = state.edit.empty() ? 0 : std::clamp(state.boot, 1, (int)state.edit.size())-1;
+    const std::string image = state.edit.empty() ? "" : state.edit[index].data();
+    ImGui::TextWrapped("%s", image.empty() ? "Choose a BIN or CUE in the game setup first." :
+                       fs::u8path(image).filename().u8string().c_str());
+    static bool raw = false;
+    ImGui::Checkbox("Original STR instead of MP4", &raw);
+    ImGui::TextWrapped("MP4 is video only. Existing files are skipped.");
+    int result = 0;
+    if (fmv_dump && SDL_WaitProcess(fmv_dump, false, &result)) {
+        SDL_DestroyProcess(fmv_dump);
+        fmv_dump = nullptr;
+        auto& status = dump_message[dumping_game];
+        std::ifstream log(dump_log);
+        if (!std::getline(log, status) || status.empty() || (result != 0 && result != 3))
+            status = "Dump failed. Check the selected BIN or CUE and FFmpeg installation.";
+    }
+    ImGui::BeginDisabled(fmv_dump || image.empty());
+    if (ImGui::Button("Dump FMVs")) {
+#ifdef _WIN32
+        const auto python = g_exe_dir / "overlay_toolchain/python/python.exe";
+#else
+        const auto python = g_exe_dir / "overlay_toolchain/python/bin/python3";
+#endif
+        const auto interpreter = python.u8string();
+        const auto script = (g_root / "scripts/dump_fmvs.py").u8string();
+        const auto dest = dumps.u8string();
+        const auto source = (g_root / fs::u8path(image)).u8string();
+        const char* args[] = {interpreter.c_str(), "-I", "-B", script.c_str(), kGames[game].id,
+                              "--bin", source.c_str(), "--launcher-output", dest.c_str(),
+                              raw ? "--raw" : nullptr, nullptr};
+        fmv_dump = SDL_CreateProcess(args, false);
+        dump_log = dumps / "export.log";
+        dumping_game = game;
+        message = fmv_dump ? "" : "Could not start the bundled Python interpreter.";
+    }
+    ImGui::EndDisabled();
+    if (ImGui::GetContentRegionAvail().x > 270 * g_ui) ImGui::SameLine();
+    folder("Open dumps", dumps);
+    if (fmv_dump) {
+        ImGui::TextWrapped("Dumping FMVs for %s...", kGames[dumping_game].title);
+    } else if (!message.empty()) ImGui::TextWrapped("%s", message.c_str());
+}
+
 static void panel_mods(int game) {
     heading("MOD", "MODS");
     if (g_mod_features.empty()) {
@@ -336,6 +421,15 @@ static void panel_mods(int game) {
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
     if (ImGui::Selectable("Custom Soundtrack", selected == music)) selected = music;
+    const size_t movies = music + 1;
+    bool load_movies = g_common.movies != 0;
+    if (ImGui::Checkbox("##enable_movies", &load_movies)) {
+        g_common.movies = load_movies;
+        selected = movies;
+    }
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    if (ImGui::Selectable("Custom FMVs", selected == movies)) selected = movies;
     if (ImGui::CheckboxFlags("##enable_cheats", &g_cheats[game], AcCheats::Enabled)) selected = cheats;
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
@@ -358,6 +452,11 @@ static void panel_mods(int game) {
     ImGui::EndChild();
     if (!stack) ImGui::SameLine();
     ImGui::BeginChild("mod_options", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+    if (selected == movies) {
+        fmv_controls(game);
+        ImGui::EndChild();
+        return;
+    }
     if (selected == music) {
         music_controls(game);
         ImGui::EndChild();
@@ -380,6 +479,11 @@ static void panel_mods(int game) {
     if (f.options.empty() && f.resources.empty()) ImGui::TextDisabled("This mod has no additional settings.");
     else if (!f.enabled) ImGui::TextColored(kAmber, "Enable this mod to edit its settings.");
     ImGui::Separator();
+    if (f.feature_id == "hd-textures") {
+        const auto folder = game_mod_folder(game).lexically_relative(g_exe_dir).generic_u8string();
+        ImGui::TextWrapped("Default folder: %s", folder.c_str());
+        ImGui::TextWrapped("Use replacement/textures for artwork and dump/textures for captures.");
+    }
     mod_controls(f, false);
     ImGui::EndChild();
 }
