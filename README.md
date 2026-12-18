@@ -4,15 +4,15 @@ Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows
 
 <a href="https://recomplauncher.com/game/ac1recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-## Download AC1Recomp 0.2.9
+## Download AC1Recomp 0.2.10
 
 Bring your own US disc images. The launcher builds each game on your computer during setup. The downloads include no game data or voice patches.
 
 | Platform | Download | How to start |
 | --- | --- | --- |
-| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.9/armored-core-recomp-0.2.9-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
-| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.9/armored-core-recomp-0.2.9-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
-| Linux with [build dependencies](scripts/REFERENCE.md#prerequisites) installed | [tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.9/armored-core-recomp-0.2.9-linux-x64.tar.gz) | Extract the archive and open `ArmoredCoreLauncher`. |
+| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.10/armored-core-recomp-0.2.10-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
+| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.10/armored-core-recomp-0.2.10-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
+| Linux with [build dependencies](scripts/REFERENCE.md#prerequisites) installed | [tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.10/armored-core-recomp-0.2.10-linux-x64.tar.gz) | Extract the archive and open `ArmoredCoreLauncher`. |
 
 The Windows ZIP and Linux AppImage include the build tools for all three games. **Using Wine?** Open a terminal in the extracted ZIP folder and run `bash runtime/Launcher-Wine.sh`. This also helps prevent patch imports from hanging on NTFS drives.
 
@@ -63,7 +63,27 @@ Find your saves under **System → Memory card folder**. Back up that folder bef
 
 ## Configuring mods
 
-In **Mods**, select a name to see its settings. Tick the box beside the name to enable it. Graphics settings are shared across all three games. Undub and cheats are set separately for each game. Click **Sync settings to games** to save now, or start a game.
+In **Mods**, select a name to see its settings. Tick the box beside the name to enable it. Graphics settings are shared across all three games. Custom Soundtrack, Undub and cheats are set separately for each game. Click **Sync settings to games** to save now, or start a game.
+
+### Custom Soundtrack
+
+1. Select a game in **Armored Core Launcher**. Open **Mods** and tick **Custom Soundtrack**.
+2. Pick an **Original track** and use **Preview original** to identify it from your disc. You can give it a name in **Original title**. Replacement files show artist and title when available.
+3. Choose a **Replacement**, or leave it on **Automatic** and use the folders below. Preview clips last up to 15 seconds.
+4. Press **Play**. Your disc stays unchanged and you can use Undub at the same time.
+
+The launcher shows the full folder path. Open `TRACKS.txt` in `mods/music/<game-id>/` for the slot list. **Choose folder** also works with your own music library. Use MP3, FLAC, Ogg Vorbis or WAV.
+
+- **Raven's Nest and garage** — use **BGM02_00** in Armored Core and Project Phantasma, or **BGM04_00** in Master of Arena. Put songs in the matching folder under `mods/music/<game-id>/`. You can preview replacements in the launcher. The game plays the original from instrument samples, so you can only hear it in-game.
+- **One song** — use a matching name such as `BGM00_00.mp3`.
+- **Random songs for one slot** — put songs with any filenames inside `BGM00_00/`. With **Loop replacements** on, another song plays when one ends. With it off, playback ends in silence. Empty the folder to go back to the single file.
+- **Shuffle automatic slots** — randomly assign top-level files to slots without pools when the disc opens. Manual selections and **Original disc** always take priority.
+- **Include original tracks in rotation** — lets each Automatic slot randomly play its own original alongside your songs. The game music resumes where it is in-game. With looping on, it plays for one disc cycle or two minutes at Raven's Nest before the next pick. Manual choices stay fixed.
+- **Live reload** — add or replace files while playing. The game checks during music playback. Replacing the active song restarts it. Use **Refresh** in the launcher to reread updated tags.
+
+**Seamless loops** softens the join between repeats. **Crossfade** blends song changes for up to five seconds. **Finish song before switching** delays a change to another replacement until the current song ends or reaches its crossfade. The game still controls stops, fades and disc audio. **Normalize volume** estimates a consistent level from each song's opening. **Music volume** adjusts both original and replacement music.
+
+Keep the `.pst.music` file beside its F7 save state to restore the same song and playback position. Use the same music files and settings on the other PC. Older states still load without it.
 
 ### Japanese voices (Undub)
 

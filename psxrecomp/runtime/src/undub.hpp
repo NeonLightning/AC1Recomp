@@ -10,7 +10,7 @@
 
 // Only the emulated drive sees the overlay. Setup and identification continue
 // to use the original ISOReader. Each disc swap opens a fresh drive.
-class GameDisc final : public PS1::ISOReader {
+class GameDisc : public PS1::ISOReader {
     static constexpr uint32_t sector = 2352;
     struct Span { uint32_t start, ref; };
     struct Cache { uint32_t tag = UINT32_MAX; uint8_t bytes[sector]; };

@@ -315,7 +315,7 @@ static void panel_mods(int game) {
         ImGui::TextWrapped("No mod catalog found. Rebuild once to stage the built-in mods.");
         return;
     }
-    ImGui::TextWrapped("Select a mod to edit it. Cheats and Undub apply to the selected game. Other mods are shared.");
+    ImGui::TextWrapped("Select a mod to edit it. Cheats, Undub and Custom Soundtrack apply to the selected game. Other mods are shared.");
     ImGui::Spacing();
     static size_t selected = []() -> size_t {
         auto* resolution = find_feature("internal-resolution");
@@ -331,6 +331,11 @@ static void panel_mods(int game) {
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
     if (ImGui::Selectable("Undub", selected == undub)) selected = undub;
+    const size_t music = undub + 1;
+    if (ImGui::Checkbox("##enable_music", &g_music[game].enabled)) selected = music;
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    if (ImGui::Selectable("Custom Soundtrack", selected == music)) selected = music;
     if (ImGui::CheckboxFlags("##enable_cheats", &g_cheats[game], AcCheats::Enabled)) selected = cheats;
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
@@ -353,6 +358,11 @@ static void panel_mods(int game) {
     ImGui::EndChild();
     if (!stack) ImGui::SameLine();
     ImGui::BeginChild("mod_options", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+    if (selected == music) {
+        music_controls(game);
+        ImGui::EndChild();
+        return;
+    }
     if (selected == undub) {
         undub_controls(game);
         ImGui::EndChild();

@@ -17,6 +17,7 @@
 #include "spu.h"
 #include "audio_shadow.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,7 +37,7 @@ void spu_shadow_set_enabled(int on) {
     s_enabled = -1;  /* force re-resolution against env + new config */
 }
 
-bool spu_shadow_enabled(void) {
+static bool shadow_requested(void) {
     if (s_enabled < 0) {
         /* Env (debug override) wins when present; else the config value. */
         const char* e = getenv("PSX_AUDIO_SHADOW");
@@ -51,12 +52,66 @@ bool spu_shadow_enabled(void) {
     return s_enabled != 0;
 }
 
+#ifdef AC_CUSTOM_MUSIC
+extern int iso_music_menu_enabled(void);
+extern int iso_music_menu(int16_t *pcm, unsigned frames);
+
+// Raven's Nest sequences instruments in SPU RAM. Fingerprint the first
+// sounding ADPCM block of the first and last instruments before interpreting
+// voice addresses. Other scenes reuse those addresses for unrelated sounds.
+static uint32_t menu_voices;
+static bool menu_bank;
+static unsigned menu_gap;
+
+static bool menu_tap(void) {
+    menu_voices = 0;
+    if (!iso_music_menu_enabled()) {
+        menu_bank = false;
+        menu_gap = 0;
+        return false;
+    }
+    const uint8_t *ram = spu_get_ram();
+    uint32_t hash = 2166136261u;
+    const unsigned offsets[] = {0x2e7a * 8 + 16, 0x5864 * 8 + 16};
+    for (unsigned i = 0; i < 2; ++i)
+        for (unsigned j = 0; j < 16; ++j)
+            hash = (hash ^ ram[offsets[i] + j]) * 16777619u;
+    if (hash != 0xe413d1cbu) {
+        if (menu_bank) iso_music_menu(NULL, 0);
+        menu_bank = false;
+        menu_gap = 0;
+        return false;
+    }
+    menu_bank = true;
+    for (int v = 0; v < 24; ++v) {
+        SpuVoiceState state;
+        spu_get_voice_state(v, &state);
+        if (state.active && !state.sample_bank && state.start_lo >= 0x2e7a &&
+            state.start_lo < 0x5a3c)
+            menu_voices |= 1u << v;
+    }
+    if (menu_voices) menu_gap = 11025; // bridge short rests between notes
+    return menu_gap != 0;
+}
+#endif
+
+bool spu_shadow_enabled(void) {
+#ifdef AC_CUSTOM_MUSIC
+    if (menu_tap()) return true;
+#endif
+    return shadow_requested();
+}
+
 void spu_shadow_reset(void) {
+#ifdef AC_CUSTOM_MUSIC
+    menu_bank = false;
+    menu_voices = menu_gap = 0;
+#endif
     s_cd_bypass = 0;
     s_cd_consumed = 0;
     shadow_verifier_init(&s_verifier);
     memset(&s_info, 0, sizeof(s_info));
-    s_info.enabled = spu_shadow_enabled() ? 1 : 0;
+    s_info.enabled = shadow_requested() ? 1 : 0;
     s_info.gain = 1.0f;
 }
 
@@ -71,7 +126,39 @@ static float catmull_rom(const int16_t s[4], float t) {
 }
 
 void spu_shadow_process(int16_t* canon, int frames) {
-    if (!spu_shadow_enabled() || !canon || frames <= 0) return;
+    if (!canon || frames <= 0) return;
+#ifdef AC_CUSTOM_MUSIC
+    // Only replace the host mix. Leave hardware voices, capture RAM and the
+    // guest clock untouched. Keep UI effects via the existing per-voice tap.
+    if (menu_bank && menu_gap && spu_shadow_tap_count() == frames && frames <= 2048) {
+        SpuDebugInfo bus;
+        spu_debug_info(&bus);
+        int16_t song[4096];
+        if (!menu_voices) {
+            menu_gap = menu_gap > (unsigned)frames ? menu_gap - frames : 0;
+            if (!menu_gap) iso_music_menu(NULL, 0);
+        }
+        if (menu_gap && !bus.cd_frames && iso_music_menu(song, (unsigned)frames)) {
+            const SpuShadowFrameTapPub *tap = spu_shadow_tap_buffer();
+            for (int f = 0; f < frames; ++f) {
+                float l = song[2*f], r = song[2*f+1];
+                for (int v = 0; v < SPU_SHADOW_MAX_VOICES; ++v) {
+                    const SpuShadowVoiceTapPub *t = &tap[f].voice[v];
+                    if (!t->active || (v < 24 && (menu_voices & (1u << v)))) continue;
+                    float s = catmull_rom(t->s, t->frac) * t->env / (32768.f * 16384.f);
+                    l += s * t->vol_l;
+                    r += s * t->vol_r;
+                }
+                l *= tap[f].main_l / 16384.f;
+                r *= tap[f].main_r / 16384.f;
+                canon[2*f] = tap[f].enabled ? (int16_t)fmaxf(-32768, fminf(32767, l)) : 0;
+                canon[2*f+1] = tap[f].enabled ? (int16_t)fmaxf(-32768, fminf(32767, r)) : 0;
+            }
+            return;
+        }
+    }
+#endif
+    if (!shadow_requested()) return;
 
     /* This shadow models voices only, not the CD/XA bus. A previously proven
      * voice mix must not hide the first seconds of newly starting movie audio

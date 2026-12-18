@@ -11,6 +11,9 @@
 #include "mod_snapshot.h"
 #include "boot_state.h"
 #include "cdrom.h"
+#ifdef AC_CUSTOM_MUSIC
+extern void iso_music_state(const char* path, int save);
+#endif
 #include "gpu.h"
 #include "gpu_hd_textures.h"
 #include "interrupts.h"
@@ -1152,6 +1155,9 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                     s_save_failed = 0;
                     (void)savestate_capture_thumb(slot);
                     savestate_write_hd_residency(slot);
+#ifdef AC_CUSTOM_MUSIC
+                    iso_music_state(path, 1);
+#endif
                 } else {
                     s_last_save_pc = 0;
                     s_save_failed = 1;
@@ -1312,6 +1318,9 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
              * immediately (avoids disabled-display blank latch + stale smooth). */
             psx_frontend_on_savestate_loaded();
             if (path[0]) savestate_read_hd_residency(slot);
+#ifdef AC_CUSTOM_MUSIC
+            if (path[0]) iso_music_state(path, 0);
+#endif
             t_after_frontend = savestate_mono_ms();
             fprintf(stderr,
                     "savestate: LOADED slot %d -> resuming pc=0x%08X "

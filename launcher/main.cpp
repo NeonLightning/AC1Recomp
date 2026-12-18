@@ -10,6 +10,7 @@
 #include "imgui_internal.h"
 #include "cheats.hpp"
 #include "../psxrecomp/runtime/src/undub.hpp"
+#include "../psxrecomp/runtime/src/music.hpp"
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_opengl3_loader.h"
 #include "imgui_impl_sdl3.h"
@@ -55,6 +56,8 @@ static const GameDef kGames[] = {
     {"master-of-arena", "Master of Arena", "ArmoredCoreMasterOfArena", "games/master-of-arena"},
 };
 static const int kGameCount = (int)(sizeof(kGames) / sizeof(kGames[0]));
+static Music::Settings g_music[kGameCount];
+static std::string music_prefix(int g) { return "music." + std::to_string(g) + "."; }
 static bool g_undub[kGameCount]{};
 static unsigned g_cheats[kGameCount]{};
 static const int kPathCap = 1024;
@@ -523,6 +526,8 @@ static void load_hub() {
         } else
             for (int g = 0; g < kGameCount; ++g) {
                 const std::string id = kGames[g].id;
+                if (k.rfind(music_prefix(g),0) == 0)
+                    g_music[g].read(k.substr(music_prefix(g).size()),v);
                 if (k == "undub." + id) g_undub[g] = n == 1;
                 if (k == "cheats." + id && n >= 0)
                     g_cheats[g] = unsigned(n) & (AcCheats::Enabled | AcCheats::profiles[g].allowed);
@@ -550,6 +555,7 @@ static void save_hub() {
     for (int i = 0; i < kHotCount; ++i) f << "hot." << kHot[i].key << "=" << g_hot[i] << "\n";
     for (int i = 0; i < kHotCount; ++i) f << "hotpad." << kHot[i].key << "=" << g_hotpad[i] << "\n";
     for (int g = 0; g < kGameCount; ++g) {
+        g_music[g].save(f,music_prefix(g));
         f << "undub." << kGames[g].id << "=" << g_undub[g] << "\n";
         f << "cheats." << kGames[g].id << "=" << g_cheats[g] << "\n";
         f << "boot." << kGames[g].id << "=" << g_state[g].boot << "\n";
@@ -781,6 +787,7 @@ static void tooltip(const char* text) {
 }
 
 static GLuint load_texture(const fs::path&, int*, int*);
+#include "music.inc"
 #include "mod_panel.inc"
 
 static bool g_tip_label_hot = false;
@@ -1338,12 +1345,15 @@ static bool launch_game(int g, bool own_launcher) {
     // Only the selected single-player child inherits this setting.
     const auto& profile = AcCheats::profiles[g];
     const unsigned mask = (g_cheats[g] & AcCheats::Enabled) ? g_cheats[g] & profile.allowed : 0;
+    const auto music = g_music[g].enabled ? std::to_string(g) + "|" + hub_ini().u8string() : std::string();
     const auto undub = g_undub[g] ? undub_dir().u8string() : std::string();
     const auto choice = std::string(profile.serial) + ":" + std::to_string(mask);
 #ifdef _WIN32
+    if (_putenv_s("AC1_MUSIC", music.c_str()) != 0) return false;
     if (_putenv_s("AC1_UNDUB", undub.c_str()) != 0) return false;
     if (_putenv_s("AC1_CHEATS", choice.c_str()) != 0) return false;
 #else
+    if (setenv("AC1_MUSIC", music.c_str(), 1) != 0) return false;
     if (setenv("AC1_UNDUB", undub.c_str(), 1) != 0) return false;
     if (setenv("AC1_CHEATS", choice.c_str(), 1) != 0) return false;
 #endif
@@ -1515,6 +1525,7 @@ int main(int argc, char** argv) {
     const auto runtime = g_exe_dir / "runtime";
     if (fs::is_regular_file(runtime / "setup-files.json", ec))
         g_exe_dir = runtime;
+    ensure_music_guides();
     const char* managed = std::getenv("RECOMPLAUNCHER_DATA");
     if (managed && *managed) return managed_main(argc, argv);
     g_root = find_root();
@@ -1949,6 +1960,7 @@ int main(int argc, char** argv) {
             for (float y = 0; y < io.DisplaySize.y; y += step)
                 fg->AddLine(ImVec2(0, y), ImVec2(io.DisplaySize.x, y), sl, std::max(1.0f, g_ui));
         }
+        if (music_stream && SDL_GetAudioStreamQueued(music_stream) <= 0) music_stop();
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         SDL_GL_SwapWindow(win);
@@ -1974,6 +1986,7 @@ int main(int argc, char** argv) {
     ImGui::DestroyContext();
     SDL_GL_DestroyContext(gl);
     SDL_DestroyWindow(win);
+    music_stop();
     if (undub_import) SDL_DestroyProcess(undub_import);
     SDL_Quit();
 

@@ -29,13 +29,11 @@ bool is_raw_image(const fs::path& p) {
 }
 
 bool same_file_path(const fs::path& a, const fs::path& b) {
+    // A sibling cue usually names the exact selected BIN. Avoid querying
+    // volume identity for this common case (can block on Wine drive mappings).
+    if (a.lexically_normal() == b.lexically_normal()) return true;
     std::error_code ec;
-    if (fs::exists(a, ec) && fs::exists(b, ec)) {
-        ec.clear();
-        if (fs::equivalent(a, b, ec) && !ec) return true;
-        ec.clear();
-    }
-    return a.lexically_normal() == b.lexically_normal();
+    return fs::equivalent(a, b, ec) && !ec;
 }
 
 fs::path absolute_or_self(const fs::path& p) {

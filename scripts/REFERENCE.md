@@ -89,6 +89,16 @@ Project Phantasma uses the USA `SLUS-00670` profile. Keep your legally dumped
 disc in the configured local disc path or select it in that title's launcher;
 disc images are not included in the repository.
 
+### Custom Soundtrack
+
+The standalone launcher writes per-game music settings in `launcher.ini` and passes the selected game index and absolute INI path through `AC1_MUSIC` to its single-player child. The runtime matches stereo XA sectors by bank extent and channel. It streams replacement samples into the same 44.1 kHz stereo buffer before CD volume processing. It leaves original XA decoding active for fallback. Each slot can have a matching folder, such as `BGM01_03/`, with a nonrecursive pool. Manual assignments take priority, then the pool, then a top-level file or shuffle, then disc audio. Both Master of Arena discs share the same configuration. Live reload checks the folder, modification time and settings at roughly one-second intervals during playback. Normalization applies one constant gain based on the loudest quarter-second RMS in the first 12 seconds. Seamless mode trims short silent padding and overlaps up to 220 frames. The 0–5000 ms crossfade is bounded by available audio.
+
+Raven's Nest and the garage use sequenced SPU instruments. The menu slot follows the XA banks at `BGM02_00` in AC1 and Project Phantasma and `BGM04_00` in Master of Arena. The mixer uses the voice tap to keep interface sounds audible. With **Include original tracks in rotation** enabled, automatic slots can return to the live game mix for a disc cycle or two minutes of menu music before the next selection.
+
+F7 writes an optional `.pst.music` sidecar with a save fingerprint, relative filenames, decoded frame offsets, pending transition, fade and shuffle state. Missing or mismatched sidecars fall back to the XA sector offset. This leaves guest serialization and fast-forward behavior unchanged. Keep the tracks and playback settings identical for sample-accurate restoration. This applies to file saves, not rewind snapshots.
+
+The static `ac-music` target uses [miniaudio 0.11.23](https://github.com/mackron/miniaudio/tree/0.11.23) and [stb_vorbis](https://github.com/nothings/stb/blob/f58f558c120e9b32c217290b80bad1a0729fbb2c/stb_vorbis.c) from `psxrecomp/third_party/music`. License notices are embedded in both sources. No external player or codec installation is required. For a decoder regression check link `scripts/test_soundtrack.cpp` with `libac-music.a` and pass the scratch folder described in the test header. Link `scripts/test_music_pools.cpp` the same way and pass an empty temporary folder to test pools, transitions, live reload and state restoration.
+
 ### Live Undub
 
 The standalone launcher stores a per-title switch in `launcher.ini`. Import runs `scripts/undub.py PATCH DESTINATION` using bundled Python. It accepts only four pinned v1.1-beta Xdelta files and indexes VCDIFF instructions without reading the original image. Each local `mods/undub/*.acu` contains a little-endian ACU1 header, target length, span count, pairs of target starts and source offsets, then literal bytes. Bit 31 selects literal offsets. Keep these files private.

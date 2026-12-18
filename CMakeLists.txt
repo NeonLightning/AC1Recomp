@@ -122,6 +122,9 @@ psxrecomp_add_game_runtime(psx-master-of-arena
 # Keep standalone PSXRecomp drive tests independent of the game-specific mixer.
 set_property(SOURCE psxrecomp/runtime/src/cdrom.c psxrecomp/runtime/src/spu.c
              APPEND PROPERTY COMPILE_DEFINITIONS AC_UNDUB_XA=1)
+set_property(SOURCE psxrecomp/runtime/src/cdrom.c psxrecomp/runtime/src/iso_reader_c.cpp
+                    psxrecomp/runtime/src/savestate.c psxrecomp/runtime/src/spu_shadow.c
+             APPEND PROPERTY COMPILE_DEFINITIONS AC_CUSTOM_MUSIC=1)
 
 # Hub launcher: game picker, per-game disc and shared settings.
 set(AC_IMGUI "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/src/third_party/imgui")
@@ -143,6 +146,10 @@ set_target_properties(psx-launcher PROPERTIES
 target_include_directories(psx-launcher PRIVATE psxrecomp/runtime/include psxrecomp/recompiler/include ${AC_IMGUI} ${AC_IMGUI}/backends
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/src/third_party)
 target_link_libraries(psx-launcher PRIVATE chdr-static ${PSX_SDL_LIBRARIES} ${CMAKE_DL_LIBS})
+add_library(ac-music STATIC psxrecomp/runtime/src/music_decoder.c)
+foreach(host psx-launcher psx-armored-core psx-project-phantasma psx-master-of-arena)
+    target_link_libraries(${host} PRIVATE ac-music)
+endforeach()
 if(MINGW)
     # The standalone launcher lives above the setup hosts and their DLLs.
     target_link_options(psx-launcher PRIVATE -static)

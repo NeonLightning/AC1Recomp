@@ -23,6 +23,7 @@ STATE = {'settings.toml','launcher.ini','launcher-window.ini','config.ini','keyb
 def forbidden(path):
     parts = set(path.parts)
     return (path.is_absolute() or '..' in parts or bool(parts & PRIVATE)
+            or path.parts[:2] == ('mods','music') or path.name.endswith('.pst.music')
             or ('generated' in parts and 'games' in parts)
             or path.suffix.lower() in DATA or path.name in STATE
             or SERIAL.match(path.name) or (path.suffix.lower()=='.bin' and
@@ -136,6 +137,10 @@ def check_archive(path):
             sys.exit('Missing Wine launcher')
         for item in ['README.txt','recomplauncher.json','scripts/recomplauncher.py','setup-files.json',
                      'scripts/undub.py','psxrecomp/runtime/src/undub.hpp',
+                     'launcher/music.inc','launcher/music_titles.hpp','psxrecomp/runtime/src/music.hpp',
+                     'psxrecomp/runtime/src/music_xa.h','psxrecomp/runtime/src/music_decoder.c',
+                     'psxrecomp/runtime/src/music_decoder.h','psxrecomp/third_party/music/miniaudio.h',
+                     'psxrecomp/third_party/music/stb_vorbis.c',
                      'launcher/link_vs.inc', 'psxrecomp/runtime/include/link_pad.hpp',
                      'launcher/mod_panel.inc', 'launcher/mod_settings.cpp', 'launcher/mod_settings.hpp',
                      'launcher/ra/client.cpp', 'launcher/ra/CMakeLists.txt', 'launcher/ra/rcheevos/LICENSE',
