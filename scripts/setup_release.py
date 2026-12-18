@@ -168,11 +168,16 @@ def check_archive(path):
         def contents(name):
             entry = files[name]
             return package.read(entry) if win else package.extractfile(entry).read()
+        index = json.loads(contents('setup-files.json'))
+        for part in ('vulkan/vulkan.h', 'vulkan/vulkan_core.h', 'vk_shaders_spv.h', 'LICENSE.txt'):
+            key = 'psxrecomp/third_party/ac-vulkan/' + part
+            if key not in files or index.get(key) != hashlib.sha256(contents(key)).hexdigest():
+                sys.exit('Missing or invalid offline Vulkan dependency ' + key)
         deps = (ROOT/'psxrecomp/third_party/deps.manifest').read_text()
         _, name, digest, _ = next(line.split() for line in deps.splitlines()
                                   if line.startswith('psx_libwebp '))
         decoder = 'psxrecomp/third_party/' + name
-        if (decoder not in files or json.loads(contents('setup-files.json')).get(decoder) != digest
+        if (decoder not in files or index.get(decoder) != digest
                 or hashlib.sha256(contents(decoder)).hexdigest() != digest):
             sys.exit('Missing or invalid offline WebP source in setup package')
         manifest = files['recomplauncher.json']

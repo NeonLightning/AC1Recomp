@@ -73,7 +73,7 @@ struct CommonSettings {
     int dynres_min = 0;  // same index scale as res
     int fullscreen = 0;  // 0 off, 1 borderless, 2 exclusive
     int aspect = 1;      // 0 4:3, 1 16:9, 2 21:9
-    int mipmap = 0, anisotropy = 1, movies = 0, native_analog = 0;
+    int mipmap = 0, anisotropy = 1, movies = 0, native_analog = 0, camera_step = 0;
     int texfilter = 1;   // 0 nearest, 1 bilinear, 2 xbr
     int aa = 0;
     int fmv = 0;  // 0 nearest, 1 bilinear, 2 sharp, 3 bicubic
@@ -242,6 +242,7 @@ static void init_fields() {
         {"dynres", &c.dynres, 0, 1}, {"dynres_min", &c.dynres_min, 0, 15}, {"fullscreen", &c.fullscreen, 0, 2}, {"aspect", &c.aspect, 0, 2},
         {"mipmap", &c.mipmap, 0, 1}, {"anisotropy", &c.anisotropy, 1, 16},
         {"movies", &c.movies, 0, 1}, {"native_analog", &c.native_analog, 0, 1},
+        {"camera_step", &c.camera_step, 0, 4},
         {"texfilter", &c.texfilter, 0, 2}, {"aa", &c.aa, 0, 1}, {"fmv", &c.fmv, 0, 3},
         {"geometry", &c.geometry, 0, 1}, {"persp", &c.persp, 0, 1}, {"screen", &c.screen, 0, 3},
         {"scanlines", &c.scanlines, 0, 1}, {"scan_strength", &c.scan_strength, 0, 100},
@@ -914,7 +915,8 @@ static bool panel_begin(const char* id, float w) {
     return open;
 }
 
-static void two_panels(void (*left)(), void (*right)()) {
+template<class Left>
+static void two_panels(Left left, void (*right)()) {
     const float w = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
     panel_begin("left", w);
     left();
@@ -925,7 +927,7 @@ static void two_panels(void (*left)(), void (*right)()) {
     ImGui::EndChild();
 }
 
-static void panel_display() {
+static void panel_display(int selected) {
     CommonSettings& c = g_common;
     heading("DISP", "DISPLAY");
     char win[5][32];
@@ -958,6 +960,11 @@ static void panel_display() {
     static const char* const kAsp[] = {"4:3 (Standard)", "16:9 (Widescreen)", "21:9 (Ultrawide)"};
     combo_row("Aspect ratio", &c.aspect, kAsp, 3,
               "Shape of the picture. 16:9 and 21:9 widen the view in games that support widescreen.");
+    if (selected == 0) {
+        static const char* const distances[] = {"100% (Original)", "125%", "150%", "175%", "200%"};
+        combo_row("Camera distance", &c.camera_step, distances, 5,
+                  "Experimental single-player chase camera. Try a different distance in Esc > Display during a mission.");
+    }
     static const char* const kTex[] = {"Nearest", "Bilinear", "xBR"};
     combo_row("Texture filtering", &c.texfilter, kTex, 3,
               "How textures are smoothed. Nearest keeps the original blocky look, Bilinear smooths, xBR sharpens edges.");
@@ -1366,6 +1373,7 @@ static bool launch_game(int g, bool own_launcher) {
     const unsigned mask = (g_cheats[g] & AcCheats::Enabled) ? g_cheats[g] & profile.allowed : 0;
     const auto music = g_music[g].enabled ? std::to_string(g) + "|" + hub_ini().u8string() : std::string();
     const auto undub = g_undub[g] ? undub_dir().u8string() : std::string();
+    const auto camera = std::to_string(g == 0 ? g_common.camera_step : 0);
     const bool analog = g_common.dual && g_common.native_analog;
     const auto pack = game_mod_folder(g);
     const auto videos = pack / "replacement/fmv";
@@ -1382,14 +1390,16 @@ static bool launch_game(int g, bool own_launcher) {
     }
     const auto choice = std::string(profile.serial) + ":" + std::to_string(mask);
 #ifdef _WIN32
-    if (_putenv_s("AC1_NATIVE_ANALOG",analog?"1":"0") ||
+    if (_putenv_s("AC1_CAMERA_STEP",camera.c_str()) ||
+        _putenv_s("AC1_NATIVE_ANALOG",analog?"1":"0") ||
         _putenv_s("AC1_VIDEO_DIR",movies?videos.u8string().c_str():"")) return false;
     if (_putenv_s("AC1_MUSIC_DIR", soundtrack.c_str()) != 0) return false;
     if (_putenv_s("AC1_MUSIC", music.c_str()) != 0) return false;
     if (_putenv_s("AC1_UNDUB", undub.c_str()) != 0) return false;
     if (_putenv_s("AC1_CHEATS", choice.c_str()) != 0) return false;
 #else
-    if (setenv("AC1_NATIVE_ANALOG",analog?"1":"0",1) ||
+    if (setenv("AC1_CAMERA_STEP",camera.c_str(),1) ||
+        setenv("AC1_NATIVE_ANALOG",analog?"1":"0",1) ||
         setenv("AC1_VIDEO_DIR",movies?videos.u8string().c_str():"",1)) return false;
     if (setenv("AC1_MUSIC_DIR", soundtrack.c_str(), 1) != 0) return false;
     if (setenv("AC1_MUSIC", music.c_str(), 1) != 0) return false;
@@ -1867,7 +1877,7 @@ int main(int argc, char** argv) {
                 ImGui::EndTabItem();
             }
             if (tab("Video", 1)) {
-                two_panels(panel_display, panel_graphics);
+                two_panels([&] { panel_display(selected); }, panel_graphics);
                 ImGui::EndTabItem();
             }
             if (tab("Audio", 2)) {

@@ -4,17 +4,17 @@ Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows
 
 <a href="https://recomplauncher.com/game/ac1recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-**New in 0.2.11** — [Live Undub](#japanese-voices-undub) now works with both US versions of Armored Core. You can also control movement and aiming with partial stick input, dump and replace movies, and use improved texture filtering.
+**New in 0.2.12** — Armored Core now has a [Vulkan in-game menu](#vulkan-experimental), faster Vulkan rendering, and an adjustable [camera distance](#camera-distance-experimental). The Load Game and New Game choices are visible again in Vulkan widescreen mode.
 
-## Download AC1Recomp 0.2.11
+## Download AC1Recomp 0.2.12
 
 Bring your own US disc images. The launcher builds each game on your computer during setup. The downloads include no game data or voice patches.
 
 | Platform | Download | How to start |
 | --- | --- | --- |
-| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.11/armored-core-recomp-0.2.11-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
-| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.11/armored-core-recomp-0.2.11-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
-| Linux with [build dependencies](scripts/REFERENCE.md#prerequisites) installed | [tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.11/armored-core-recomp-0.2.11-linux-x64.tar.gz) | Extract the archive and open `ArmoredCoreLauncher`. |
+| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.12/armored-core-recomp-0.2.12-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
+| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.12/armored-core-recomp-0.2.12-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
+| Linux with [build dependencies](scripts/REFERENCE.md#prerequisites) installed | [tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.12/armored-core-recomp-0.2.12-linux-x64.tar.gz) | Extract the archive and open `ArmoredCoreLauncher`. |
 
 The Windows ZIP and Linux AppImage include the build tools for all three games. **Using Wine?** Open a terminal in the extracted ZIP folder and run `bash runtime/Launcher-Wine.sh`. This also helps prevent patch imports from hanging on NTFS drives.
 
@@ -62,6 +62,16 @@ Press Right from the game list to focus the active tab, then Down to enter its s
 Choose your gameplay controller under **Controls → Scheme → Control device**.
 
 Find your saves under **System → Memory card folder**. Back up that folder before updating. If you use RecompLauncher, back up `recompdata/saves/`.
+
+### Vulkan (experimental)
+
+For **Armored Core**, select **Video → Renderer → Vulkan** and launch the game. Press **Esc** or the controller’s **Guide** button to open the same in-game settings menu. Disable bezel artwork first because that mod switches the renderer to OpenGL. Some graphics options are OpenGL-only. OpenGL remains the default.
+
+### Camera distance (experimental)
+
+For **Armored Core US 1.0 and 1.1**, choose **Video → Display → Camera distance** in the launcher. Scroll below **Aspect ratio** to find it. The original chase camera is **100%**. Try **150%** for a wider view of your surroundings.
+
+In a single-player mission or AC Test, open **Esc → Display → Camera distance** and resume to see the change. In-game changes last for the session. The launcher sets the default for your next launch.
 
 ### Proportional sticks (experimental)
 
@@ -190,7 +200,7 @@ Press **Esc** or the controller’s **Guide** button to open the menu while play
 
 | Menu | What you can change |
 | --- | --- |
-| **Display** | Switch between widescreen and the original 4:3 view, toggle fullscreen, resize the window, or adjust scanlines and image smoothing. |
+| **Display** | Switch between widescreen and the original 4:3 view, toggle fullscreen, resize the window, change AC1 camera distance, or adjust scanlines and image smoothing. |
 | **Graphics** | Change resolution, smooth jagged edges, reduce geometry wobble, adjust VSync, choose a CRT filter, or skip video cutscenes. |
 | **Audio** | Mute the game, adjust volume, or choose whether sound plays during fast-forward. |
 | **Input** | Choose the controller port, enable twin-stick controls, or copy face buttons to the shoulder buttons. |

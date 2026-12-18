@@ -174,6 +174,8 @@ This uses `git clean -fdx`. Git keeps the repository metadata, tracked files
 and their edits, staged files and nested Git repositories. Other worktrees
 are unaffected.
 
+Release builders need Vulkan C headers and `glslc` on PATH. Set `VULKAN_SDK` if the headers are outside the system or MinGW prefix. Setup packages include the headers and compiled shaders so players can build the Vulkan renderer offline. Playing with Vulkan requires a compatible graphics driver.
+
 For the Linux first-run setup image run `scripts/build_appimage.sh`.
 
 The AppImage is written to `dist/armored-core-recomp-<version>-linux-x64-setup.AppImage`.

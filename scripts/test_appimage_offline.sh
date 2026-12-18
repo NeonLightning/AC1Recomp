@@ -41,6 +41,8 @@ test "$(grep -c '"toolchain_ready": true' checks)" = 3
     "$app/AppRun" --prepare --ac1="$disc"
 test -x data/AC1
 test -s data/AC1.execution.json
+grep -q 'PSX_HAVE_VULKAN=1' data/cache/build/build.ninja
+grep -aq 'vulkan: device =' data/AC1
 cache=data/cache/build/CMakeCache.txt
 sdk=( "$work"/home/.cache/ACRecomp/toolchain-* )
 test "${#sdk[@]}" = 1

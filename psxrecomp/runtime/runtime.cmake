@@ -2563,7 +2563,15 @@ function(psxrecomp_add_runtime_target target)
     # runtime renderer: OpenGL remains the default in config_loader.h. Builders
     # can still use -DPSX_ENABLE_VULKAN=OFF to produce the inert stub explicitly.
     option(PSX_ENABLE_VULKAN "Build the Vulkan renderer backend when SDK tools are available" ON)
-    if(PSX_ENABLE_VULKAN)
+    # Setup releases carry headers and the renderer's compiled shaders so
+    # first-run builds need neither a system SDK nor a host shader compiler.
+    set(_vk_bundle "${PSXRECOMP_ROOT}/third_party/ac-vulkan")
+    if(PSX_ENABLE_VULKAN AND EXISTS "${_vk_bundle}/vk_shaders_spv.h")
+        message(STATUS "Vulkan backend: bundled headers and SPIR-V")
+        target_include_directories(${target} PRIVATE "${_vk_bundle}")
+        target_compile_definitions(${target} PRIVATE PSX_HAVE_VULKAN=1)
+        target_sources(${target} PRIVATE ${PSXRECOMP_ROOT}/runtime/src/gpu_vk_pipeline_file.cpp)
+    elseif(PSX_ENABLE_VULKAN)
     # $VULKAN_SDK first; else find_path. Unset before find_path — an empty
     # normal _vk_inc makes find_path a no-op on modern CMake (Homebrew miss).
     set(_vk_inc "")
@@ -2578,6 +2586,11 @@ function(psxrecomp_add_runtime_target target)
         unset(_vk_inc CACHE)
         unset(_vk_inc)
         find_path(_vk_inc vulkan/vulkan.h)
+        # MinGW can use host Vulkan headers. The compile check below stages only
+        # Vulkan subdirectories when the cross sysroot excludes /usr/include.
+        if(NOT _vk_inc AND MINGW AND CMAKE_CROSSCOMPILING)
+            find_path(_vk_inc vulkan/vulkan.h NO_CMAKE_FIND_ROOT_PATH)
+        endif()
     endif()
     find_program(GLSLC_EXE NAMES glslc
         HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")

@@ -43,6 +43,7 @@ int  vk_renderer_present_vram(int a,int b,int c,int d,int e,int f){(void)a;(void
 int  vk_renderer_present_wide(int a,int b,int c,int d){(void)a;(void)b;(void)c;(void)d;return 0;}
 void vk_renderer_present_cpu(const uint32_t*p,int w,int h,int l,int f){(void)p;(void)w;(void)h;(void)l;(void)f;}
 void vk_renderer_present_blank(void){}
+void vk_renderer_present_held(void){}
 void vk_renderer_sync_cpu(void){}
 void vk_renderer_restage_vram_after_savestate(void){}
 void vk_renderer_set_present_mode(int m){(void)m;}
@@ -208,7 +209,7 @@ static VkBuffer       s_pending_buf[PENDING_STAGING_MAX];
 static VkDeviceMemory s_pending_mem[PENDING_STAGING_MAX];
 static int            s_pending_n;
 
-#define STAGING_CACHE_MAX 16
+#define STAGING_CACHE_MAX 48
 typedef struct {
     VkBuffer buf;
     VkDeviceMemory mem;
@@ -336,6 +337,7 @@ static int            s_wide_w = 0;        /* wide width (native px); 0 = disabl
 static int            s_wide_offset = 0;   /* centering OFFSET (native px) */
 static int            s_wide_cur = -1;     /* active mirror surface index, -1 = none */
 static int            s_wide_cur_base = 0;
+static int view_enabled, view_shift, view_pad_left, view_pad_right;
 static void wide_free_all(void);           /* defined with the wide helpers below */
 
 static VkSampler       s_samp;
@@ -442,11 +444,12 @@ static float s_pq[3];
  * which the vertex shader turns into w == 1.0 — the faithful default. */
 #define TEXV 19
 typedef struct { float v[TEXV]; } TexVert;
-#define VK_TBUF_VERTS 24576               /* multiple of 3 */
+#define VK_TBUF_VERTS 98304               /* multiple of 3 */
 static VkBuffer       s_tbuf;
 static VkDeviceMemory s_tbuf_mem;
 static TexVert       *s_tmap;
 static uint32_t       s_tcount;
+static float s_tex_min_x, s_tex_max_x;  /* unclipped, corrected batch bounds */
 static uint32_t       s_tbase;            /* first vertex of the open batch */
 static int            s_tb_semi = -2, s_tb_mask = 0, s_tb_check = 0, s_tb_filter = 0;
 static int            s_tb_twin[4] = {0,0,0,0};
@@ -691,6 +694,7 @@ static void vk_gpu_sync_internal(void);   /* drain queue + reclaim work pool/sta
  * preserves recording order while removing a queue submission per small GPU
  * operation. */
 static VkCommandBuffer s_work_cb;
+static unsigned s_work_submissions;
 
 static VkCommandBuffer begin_oneshot(void) {
     s_perf_cur.oneshots++;
@@ -723,6 +727,7 @@ static int submit_work(VkFence fence) {
     const VkResult submitted = ended == VK_SUCCESS
         ? p_vkQueueSubmit(s_queue, 1, &si, fence) : ended;
     s_perf_cur.submits++;
+    ++s_work_submissions;
     s_work_cb = VK_NULL_HANDLE;
     return submitted == VK_SUCCESS;
 }
@@ -751,6 +756,7 @@ static void vk_gpu_sync_internal(void) {
          * begin_oneshot always allocates fresh -> unbounded growth). */
         p_vkResetCommandPool(s_dev, s_work_pool, VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
         s_work_pending = 0;
+        s_work_submissions = 0;
     }
     for (int i = 0; i < s_pending_n; i++) {
         staging_release(s_pending_buf[i], s_pending_mem[i]);
@@ -772,6 +778,16 @@ static void vk_gpu_sync_internal(void) {
     }
 }
 #define gpu_sync() vk_gpu_sync_internal()
+
+/* Work and presentation share one queue. Image barriers order the scanout
+ * against earlier draws, so the host need only wait when recycling storage.
+ * Keep appending to the vertex and descriptor rings until their usual capacity
+ * checks drain them. Bound CB retention even in scenes with very few draws. */
+static void submit_for_scanout(void) {
+    flush_work();
+    if (s_work_submissions >= 8 || s_pending_n >= STAGING_CACHE_MAX)
+        gpu_sync();
+}
 
 /* Image layout transition (full subresource, color aspect). */
 static void img_barrier(VkCommandBuffer cb, VkImage img,
@@ -1015,7 +1031,10 @@ static int create_swapchain(void) {
 static void pp_release_swapchain(void);
 static void pp_destroy_all(void);
 
+#include "vk_menu.inc"
+static struct { int mode,x,y,w,h,linear,force; } held;
 static void destroy_swapchain(void) {
+    menu_release();
     pp_release_swapchain();   /* present-pass views/framebuffers/pipeline */
     if (s_swapchain) { p_vkDestroySwapchainKHR(s_dev, s_swapchain, NULL); s_swapchain = VK_NULL_HANDLE; }
 }
@@ -1041,7 +1060,7 @@ static int create_sync(void) {
 
 /* The VRAM image: RGBA8, transfer src+dst (fills via clear, copies, present
  * blit) + color attachment (geometry, Phase 2). Created in UNDEFINED, cleared
- * to black, left in TRANSFER_SRC_OPTIMAL between frames. */
+ * to black. Each consumer requests its required layout. */
 static int create_vram_image(void) {
     VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
     ci.imageType = VK_IMAGE_TYPE_2D;
@@ -1557,6 +1576,7 @@ static int vk_geometry_source(int x, int y, int w, int h, int force_4_3,
 void vk_renderer_shutdown(void) {
     if (!s_dev) return;
     p_vkDeviceWaitIdle(s_dev);
+    held.mode = 0;
     vk_geometry_shutdown();
     destroy_driver_pipeline_cache(s_ctx_ok);
     pp_destroy_all();
@@ -1727,14 +1747,16 @@ static void vk_osd_blit(VkCommandBuffer cb, VkImage sc) {
     if (bytes > s_osd_cap) {
         p_vkQueueWaitIdle(s_queue);
         osd_staging_free();
-        if (!make_staging(bytes, &s_osd_buf, &s_osd_mem, &s_osd_map)) {
+        if (!make_staging(bytes * VK_FRAMES, &s_osd_buf, &s_osd_mem, &s_osd_map)) {
             host_osd_present_done();
             return;
         }
         s_osd_cap = bytes;
     }
     const int margin = 8;
-    VkDeviceSize off = 0;
+    /* acquire_present waited for this frame slot's fence. Other slots
+     * may still be reading the same staging allocation. */
+    VkDeviceSize off = s_osd_cap * (s_frame_idx % VK_FRAMES);
     if (have_text) {
         vk_osd_copy_rect(cb, sc, text_px, tw, th, margin, margin, off);
         off += text_bytes;
@@ -1775,6 +1797,7 @@ static void submit_present(VkCommandBuffer cb, uint32_t img_idx, uint32_t fr);
 static void finish_present(VkCommandBuffer cb, VkImage sc,
                            uint32_t img_idx, uint32_t fr) {
     vk_osd_blit(cb, sc);
+    menu_draw(cb, img_idx);
     img_barrier(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                 VK_ACCESS_TRANSFER_WRITE_BIT, 0,
@@ -2040,6 +2063,8 @@ static int pp_draw(VkCommandBuffer cb, uint32_t idx, uint32_t fr, VkImageView sr
 int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
                              int linear, int force_4_3) {
     if (!s_ctx_ok) return 0;
+    held.mode=1; held.x=disp_x; held.y=disp_y; held.w=w; held.h=h;
+    held.linear=linear; held.force=force_4_3;
     int crop[4] = {disp_x, disp_y, w, h};
     VkImage image = s_vram_img;
     VkImageView view = s_vram_view;
@@ -2047,7 +2072,7 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
     const int generated = vk_geometry_source(disp_x, disp_y, w, h, force_4_3,
                                               crop, &image, &view, &layout);
     flush_cpu_upload();   /* displayed VRAM may include pending CPU writes */
-    flush_tex_batch(); flush_geometry(); gpu_sync();   /* drain all draws; VRAM in TRANSFER_SRC */
+    flush_tex_batch(); flush_geometry(); submit_for_scanout();
     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
     if (!acquire_present(&sc, &cb, &idx, &fr)) return 1; /* frame skipped/recreated */
 
@@ -2099,6 +2124,7 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
 }
 
 void vk_renderer_present_blank(void) {
+    held.mode = 0;
     if (!s_ctx_ok) return;
     vk_geometry_invalidate();
     flush_tex_batch(); flush_geometry(); gpu_sync();
@@ -2110,6 +2136,12 @@ void vk_renderer_present_blank(void) {
     sc_clear_black(cb, sc);
     finish_present(cb, sc, idx, fr);
     perf_snapshot_present();
+}
+
+void vk_renderer_present_held(void) {
+    if (held.mode == 1 && vk_renderer_present_vram(held.x,held.y,held.w,held.h,held.linear,held.force)) return;
+    if (held.mode == 2 && vk_renderer_present_wide(held.x,held.y,held.h,held.linear)) return;
+    vk_renderer_present_blank();
 }
 
 /* Present an ARGB8888 image (24-bit FMV / display-disabled clear) letterboxed.
@@ -2146,6 +2178,7 @@ void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
                              int linear, int force_4_3) {
     (void)force_4_3;
     vk_geometry_invalidate();
+    held.mode = 0;
     if (!s_ctx_ok || !pixels || src_w <= 0 || src_h <= 0) { vk_renderer_present_blank(); return; }
     flush_tex_batch(); flush_geometry(); gpu_sync();
 
@@ -2209,6 +2242,44 @@ void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
     perf_snapshot_present();
 }
 
+/* Only skip mirror draws if the same center is restored at scanout.
+ * Shifted views, split screens and stretched backgrounds need all draws. */
+static int wide_center_is_canonical(int x) {
+    const int w = s_wide_w - 2 * s_wide_offset;
+    return x >= 0 && s_wide_offset >= 0 && w > 0 && x + w <= VRAM_W &&
+           !view_enabled && gpu_ws_netplay_local_viewport_width() <= 0 &&
+           !gpu_ws_background_requires_full_composite();
+}
+
+static int wide_center_only(float lo, float hi) {
+    const int x = s_wide_cur_base;
+    const int w = s_wide_w - 2 * s_wide_offset;
+    return lo >= x && hi <= x + w - 1 && wide_center_is_canonical(x);
+}
+
+/* Restore the center including direct uploads and framebuffer copies
+ * (e.g. AC1's Load Game / New Game menu). Preserve both reveal margins. */
+static void wide_copy_center(VkCommandBuffer cb, int i, int y, int h) {
+    const int x = s_wide_base[i], w = s_wide_w - 2 * s_wide_offset;
+    if (!wide_center_is_canonical(x) || y < 0 || y >= VRAM_H || h <= 0) return;
+    if (h > VRAM_H - y) h = VRAM_H - y;
+
+    VkImageCopy copy = {0};
+    copy.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    copy.srcSubresource.layerCount = 1;
+    copy.dstSubresource = copy.srcSubresource;
+    copy.srcOffset.x = x * s_scale;
+    copy.dstOffset.x = s_wide_offset * s_scale;
+    copy.srcOffset.y = copy.dstOffset.y = y * s_scale;
+    copy.extent.width = w * s_scale;
+    copy.extent.height = h * s_scale;
+    copy.extent.depth = 1;
+    vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    img_to(cb, s_wide_img[i], &s_wide_layout[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    p_vkCmdCopyImage(cb, s_vram_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     s_wide_img[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+}
+
 /* GPU-direct native-wide present: blit the displayed buffer's wide surface
  * band straight to the swapchain (no readback), mirroring
  * gl_renderer_present_wide_fbo. Letterbox aspect generalises past 16:9:
@@ -2220,8 +2291,9 @@ int vk_renderer_present_wide(int disp_x, int disp_y, int disp_h, int linear) {
     for (int k = 0; k < VK_WIDE_MAX_SURF; k++)
         if (s_wide_img[k] && s_wide_base[k] == disp_x) { i = k; break; }
     if (i < 0) return 0;
+    held.mode=2; held.x=disp_x; held.y=disp_y; held.h=disp_h; held.linear=linear;
     flush_cpu_upload();
-    flush_tex_batch(); flush_geometry(); gpu_sync();
+    flush_tex_batch(); flush_geometry(); submit_for_scanout();
     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
     if (!acquire_present(&sc, &cb, &idx, &fr)) return 1;  /* frame skipped/recreated */
 
@@ -2233,6 +2305,7 @@ int vk_renderer_present_wide(int disp_x, int disp_y, int disp_h, int linear) {
               4 * s_wide_w, 3 * native_w, dst);
 
     /* Opaque shader present first (see pp_draw); blit only as the fallback. */
+    wide_copy_center(cb, i, disp_y, disp_h);
     img_to(cb, s_wide_img[i], &s_wide_layout[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     int drawn = pp_draw(cb, idx, fr, s_wide_view[i], linear, dst,
                         0.0f, disp_y / (float)VRAM_H,
@@ -2469,7 +2542,6 @@ static void pack_flush(void) {
     p_vkCmdPushConstants(cb, s_pl_pack, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pp, &pp);
     p_vkCmdDispatch(cb, (uint32_t)((w + 7) / 8), (uint32_t)((h + 7) / 8), 1);
     img_to(cb, s_raw_img, &s_raw_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     end_oneshot(cb);
 }
 
@@ -2528,7 +2600,6 @@ static void blit_region(int x, int y, int w, int h, VkImageView src_view,
     p_vkCmdPushConstants(cb, s_pl_blit, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof bp, &bp);
     p_vkCmdDraw(cb, 6, 1, 0, 0);
     p_vkCmdEndRenderPass(cb);
-    vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     end_oneshot(cb);
     if (mark_pack) rect_add(&s_pack_dirty, x, y, x + w - 1, y + h - 1);
     s_gpu_dirty = 1;
@@ -2697,7 +2768,6 @@ static void flush_cpu_upload(void) {
         p_vkCmdDraw(cb, 6, 1, 0, 0);
     }
     p_vkCmdEndRenderPass(cb);
-    vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     end_oneshot(cb);
     s_gpu_dirty = 1;
 }
@@ -2922,13 +2992,12 @@ static void set_vp_scissor(VkCommandBuffer cb) {
 /* ---- native-wide compositor helpers ------------------------------------- */
 /* X-translation (native px) from canonical VRAM space into the active wide
  * surface: local_x = vram_x - base_x + OFFSET. Same as GL/SW wide_dx(). */
-static int view_enabled, view_shift, view_pad_left, view_pad_right;
 static int wide_dx(void) { return s_wide_offset + view_shift - s_wide_cur_base; }
 
 static void wide_free_all(void) {
     int any = 0;
     for (int i = 0; i < VK_WIDE_MAX_SURF; i++) any |= (s_wide_img[i] != VK_NULL_HANDLE);
-    if (any) p_vkQueueWaitIdle(s_queue);   /* surfaces may be referenced in flight */
+    if (any) { gpu_sync(); p_vkQueueWaitIdle(s_queue); }   /* surfaces may be referenced in flight */
     for (int i = 0; i < VK_WIDE_MAX_SURF; i++) {
         if (s_wide_fb[i])      { p_vkDestroyFramebuffer(s_dev, s_wide_fb[i], NULL); s_wide_fb[i] = VK_NULL_HANDLE; }
         if (s_wide_view[i])    { p_vkDestroyImageView(s_dev, s_wide_view[i], NULL); s_wide_view[i] = VK_NULL_HANDLE; }
@@ -3047,7 +3116,8 @@ static void wide_pass_begin(VkCommandBuffer cb) {
 static DirtyRect s_geo_bbox;
 
 /* Flush accumulated untextured geometry: one render pass draws the whole batch
- * (blend/mask per the batch keys), then the image returns to TRANSFER_SRC. */
+ * (blend/mask per the batch keys). Keep the attachment layout until a
+ * reader requests a transition. begin_geo_pass orders successive writes. */
 static void flush_geometry(void) {
     if (s_vcount == 0 || !s_ready) return;
     s_perf_cur.geo_flushes++;
@@ -3065,7 +3135,8 @@ static void flush_geometry(void) {
     p_vkCmdBindVertexBuffers(cb, 0, 1, &s_vbuf, &off);
     p_vkCmdDraw(cb, n, 1, base, 0);
     p_vkCmdEndRenderPass(cb);
-    if (s_wide_cur >= 0 && !s_geo_mirror_suppress) {   /* native-wide mirror pass (same CB) */
+    if (s_wide_cur >= 0 && !s_geo_mirror_suppress &&
+        !(s_geo_bbox.set && wide_center_only(s_geo_bbox.x0, s_geo_bbox.x1))) {   /* native-wide mirror pass (same CB) */
         wide_pass_begin(cb);
         bind_masked(cb, 0, 0, blend, s_geo_check, s_geo_mask);
         GeoPush wgp = { px_shift(), (float)wide_dx(), (float)s_wide_w / 2.0f };
@@ -3074,7 +3145,6 @@ static void flush_geometry(void) {
         p_vkCmdEndRenderPass(cb);
     }
     s_geo_mirror_suppress = 0;
-    vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     end_oneshot(cb);
     if (s_geo_bbox.set) {
         int x0 = s_geo_bbox.x0 < s_da_x1 ? s_da_x1 : s_geo_bbox.x0;
@@ -3318,7 +3388,7 @@ static void flush_tex_batch(void) {
         p_vkCmdDraw(cb, n, 1, base, 0);
     }
     p_vkCmdEndRenderPass(cb);
-    if (s_wide_cur >= 0) {                 /* native-wide mirror pass (same CB) */
+    if (s_wide_cur >= 0 && !wide_center_only(s_tex_min_x, s_tex_max_x)) {
         wide_pass_begin(cb);
         tp.xoff = (float)wide_dx(); tp.xhalf = (float)s_wide_w / 2.0f;
         if (semi < 0) {
@@ -3342,7 +3412,6 @@ static void flush_tex_batch(void) {
         }
         p_vkCmdEndRenderPass(cb);
     }
-    vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     end_oneshot(cb);
     s_gpu_dirty = 1;
 }
@@ -3403,6 +3472,9 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
     for (int i = 0; i < 3; i++) {
         float *vp = s_tmap[s_tbase + s_tcount + i].v;
         vp[0] = s_pc_valid ? s_pc_x[i] : (float)xs[i];
+        if (!s_tcount && !i) s_tex_min_x = s_tex_max_x = vp[0];
+        if (vp[0] < s_tex_min_x) s_tex_min_x = vp[0];
+        if (vp[0] > s_tex_max_x) s_tex_max_x = vp[0];
         vp[1] = s_pc_valid ? s_pc_y[i] : (float)ys[i];
         vp[2] = (float)us[i];   vp[3] = (float)vs[i];
         vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2]; vp[7] = 1.0f;
@@ -3653,6 +3725,7 @@ static int vkb_render_wide_display(uint32_t *out, int pitch, int base_x,
     VkBuffer buf; VkDeviceMemory mem; void *map;
     if (!make_staging((VkDeviceSize)W * out_h * 4, &buf, &mem, &map)) return 0;
     VkCommandBuffer cb = begin_oneshot();
+    wide_copy_center(cb, i, disp_y, disp_h);
     img_to(cb, s_wide_img[i], &s_wide_layout[i], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy rc = {0};
     rc.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;

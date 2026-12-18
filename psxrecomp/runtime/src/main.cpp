@@ -1100,6 +1100,32 @@ static AcCheats::Session ac_cheats;
 #include "../../../launcher/native_analog.hpp"
 static const AcAnalog::Layout* ac_native_analog;
 static AcAnalog::Sticks ac_axes;
+
+// -1 hides this control on unsupported discs and in multiplayer.
+static std::atomic<int> ac_camera_step{-1};
+static void ac_camera_tick(uint8_t* ram, int step) {
+    // AC1 US 1.0 and 1.1 share this mission overlay. Verify both instructions
+    // accessing the chase distance before touching the active camera.
+    if (!ram || step < 0 || step > 4) return;
+    uint32_t setter, reader;
+    uint16_t base, current;
+    std::memcpy(&setter, ram + 0x82cc0, 4);
+    std::memcpy(&reader, ram + 0x82f64, 4);
+    if (setter != 0xa42487da || reader != 0x946387da) return;
+    std::memcpy(&base, ram + 0x41228, 2);
+    if (base != 650) return;
+    constexpr uint16_t distances[] = {650, 813, 975, 1138, 1300};
+    auto* active = ram + 0x1987da;
+    std::memcpy(&current, active, 2);
+    if (current == distances[step]) return;
+    // Leave scripted values alone. Recognize our own values after state loads.
+    for (auto distance : distances) {
+        if (current == distance) {
+            std::memcpy(active, &distances[step], 2);
+            return;
+        }
+    }
+}
 extern "C" void overlay_set_game_slice(int (*)(CPUState*,uint32_t,uint32_t,int));
 extern "C" void (*psx_input_step)(CPUState*,uint32_t);
 static void ac_input_step(CPUState* cpu, uint32_t pc) {
@@ -2364,6 +2390,7 @@ extern "C" int psx_debug_window_size(int w, int h) {
 }
 
 static bool          g_gl_active = false;    /* GL context live -> GL present path */
+static void recomp_overlay_detach(void);
 static bool          g_vk_active = false;    /* Vulkan context live -> VK present path */
 
 /* present_shot — capture the COMPOSED present surface, i.e. the frame after the
@@ -2721,6 +2748,7 @@ extern "C" void psx_frontend_netplay_force_sw_gpu(void) {
     if (g_vk_active) {
         /* Vulkan CPU-auth present not wired yet — tear down to SW SDL. */
         vk_renderer_sync_cpu();
+        recomp_overlay_detach();
         vk_renderer_shutdown();
         g_vk_active = false;
         s_netplay_gl_present = 0;
@@ -4472,6 +4500,7 @@ static void shutdown_runtime(void) {
     close_controller();
     debug_server_shutdown();
     if (g_vk_active) {
+        recomp_overlay_detach();
         vk_renderer_shutdown();
         g_vk_active = false;
     }
@@ -4494,6 +4523,7 @@ static void teardown_game_session_keep_lobby(void) {
     if (s_drc_ready) { rab_free(&s_drc); s_drc_ready = false; }
     close_controller();
     if (g_vk_active) {
+        recomp_overlay_detach();
         vk_renderer_shutdown();
         g_vk_active = false;
     }
@@ -9026,7 +9056,7 @@ static void rewind_pause_present(void) {
          * handled during draw (including Resume) can never release pause. */
         if (!gl_renderer_present_hold_last()) gl_renderer_present_blank();
     } else if (g_vk_active) {
-        vk_renderer_present_blank();
+        vk_renderer_present_held();
     } else if (sdl_renderer) {
         SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
         SDL_RenderClear(sdl_renderer);
@@ -12036,6 +12066,10 @@ extern "C" int psx_dynres_status_json(char *out, int cap) {
 
 
 static void sdl_vblank_present(void) {
+    const int camera = ac_camera_step.load(std::memory_order_relaxed);
+    if (camera >= 0 && fntrace_is_game_started() && !sio1_link_active &&
+        !psx_netplay_active() && !psx_netplay_is_resimulating())
+        ac_camera_tick(g_psx_ram, camera);
     if (ac_cheats.flags && fntrace_is_game_started() && !sio1_link_active &&
         !psx_netplay_active() && !psx_netplay_is_resimulating())
         ac_cheats.tick(g_psx_ram);
@@ -18478,6 +18512,8 @@ int ovl_window_scale_now(void) {
     return std::max(1, std::min(4, (w + 160) / 320));
 }
 int mh_session_enabled(int setting) {
+    if (setting == PSX_MENU_SESSION_CAMERA_DISTANCE)
+        return ac_camera_step.load() >= 0 && !psx_netplay_active();
     if (!ovl_look_catalog_available(setting)) return 0;
     switch (setting) {
     case PSX_MENU_SESSION_WINDOW_SCALE: return sdl_window && s_window_fullscreen.mode == 0;
@@ -18503,6 +18539,10 @@ int mh_session_enabled(int setting) {
 }
 int mh_session_get(int setting, int* out) {
     if (!out) return 0;
+    if (setting == PSX_MENU_SESSION_CAMERA_DISTANCE) {
+        *out = ac_camera_step.load();
+        return *out >= 0;
+    }
     switch (setting) {
     case PSX_MENU_SESSION_WINDOW_SCALE: {
         const int posted = g_ovl_sess_scale.load();
@@ -18543,6 +18583,11 @@ int mh_session_get(int setting, int* out) {
 }
 int mh_session_set(int setting, int value) {
     if (!mh_session_enabled(setting)) return 0;
+    if (setting == PSX_MENU_SESSION_CAMERA_DISTANCE) {
+        if (value < 0 || value > 4) return 0;
+        ac_camera_step.store(value);
+        return 1;
+    }
     switch (setting) {
     case PSX_MENU_SESSION_WINDOW_SCALE:
         if (value < 1 || value > 4) return 0;
@@ -18736,7 +18781,7 @@ static void recomp_overlay_setup(const char* argv0, const std::string& title,
         g_menu_host.default_selection = 1;
     }
 #endif
-    if (!p || g_ovl_on || !g_gl_active || g_headless || (e && *e == '0')) return;
+    if (!p || g_ovl_on || (!g_gl_active && !g_vk_active) || g_headless || (e && *e == '0')) return;
     const std::filesystem::path dir = exe_dir_from_argv(argv0);
     g_ovl_name = title;
     g_ovl_disc_path = disc;
@@ -18749,7 +18794,7 @@ static void recomp_overlay_setup(const char* argv0, const std::string& title,
     g_ovl_assets = (dir / "assets").string();
     g_menu_host.assets_dir = g_ovl_assets.c_str();
     mh_refresh_snapshot();
-    if (!p->attach || !p->attach(p->ctx, sdl_window, SDL_GL_GetCurrentContext(), &g_menu_host)) return;
+    if (!p->attach || !p->attach(p->ctx, sdl_window, g_gl_active ? SDL_GL_GetCurrentContext() : nullptr, &g_menu_host)) return;
     g_ovl = p;
     psx_host_set_input_sink(ovl_sink, nullptr);
     psx_host_overlay_set_draw_cb(ovl_draw, nullptr);
@@ -22207,14 +22252,6 @@ session_reboot:
         g_video_renderer = 1;
     }
 #endif
-    /* The maintained in-game settings provider currently renders through the
-     * host OpenGL context. AC Recomp requires that menu, so keep this title on
-     * OpenGL until the Vulkan overlay backend exists. */
-    if (g_video_renderer == 2) {
-        std::fprintf(stdout, "psxrecomp: AC in-game settings require OpenGL; "
-                             "using OpenGL instead of Vulkan.\n");
-        g_video_renderer = 1;
-    }
     /* Netplay: CPU VRAM is digest/snap authority. Prefer dual-raster OpenGL
      * (SW@1× + GL@settings SSAA FBO present, never glReadPixels). Vulkan
      * present not yet cpu-auth — fall back to a software window. */
@@ -22669,6 +22706,7 @@ session_reboot:
      * on: VBlank, Timer 1 HBlank and host pacing all follow
      * psx_video_timing. Re-derived on every session reboot (disc swap). */
     ac_cheats = {};
+    ac_camera_step = -1;
     psx_input_step=nullptr;
     ac_native_analog=nullptr;
     int power_on_pal = 0;
@@ -22691,6 +22729,12 @@ session_reboot:
             has_crc, /*compute_crc*/false);
         note_mounted_disc_warning(disc_path_str, ident.detected_serial);
         ac_native_analog = nullptr;
+        if (game_id == "SCUS-94182" && !net_cfg.enabled && !sio1_link_active &&
+            (ident.detected_serial == game_id || AcDisc::is_ac1_rerelease(game_id, ident.detected_serial))) {
+            const char* value = std::getenv("AC1_CAMERA_STEP");
+            ac_camera_step = value && value[0] >= '0' && value[0] <= '4' && !value[1]
+                ? value[0] - '0' : 0;
+        }
         const char *analog = std::getenv("AC1_NATIVE_ANALOG");
         if (analog && !std::strcmp(analog,"1") && !net_cfg.enabled && !sio1_link_active &&
             (ident.detected_serial==game_id || AcDisc::is_ac1_rerelease(game_id,ident.detected_serial))) {
@@ -23153,6 +23197,11 @@ session_reboot:
         vk_renderer_set_present_mode(present_effective_swap_interval());
         g_vk_active = (vk_renderer_init_context(sdl_window) != 0);
         if (!g_vk_active) gr_set_backend(GR_BACKEND_SOFTWARE);
+        else {
+            psx_video_current(&g_video_boot);
+            recomp_overlay_setup(argv[0], s_picker_game_name, disc_path_str,
+                                 ctrl_lock_mode, ctrl_lock_device, ctrl_locked_mode);
+        }
         if (!netplay_cpu_auth_gpu())
             g_video_scale = gr_scale();
     }

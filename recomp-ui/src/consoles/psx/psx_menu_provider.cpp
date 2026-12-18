@@ -76,6 +76,7 @@ const char *const kSmoothChoices[] = {"Game default", "Smooth", "Sharp"};
 const char *const kTextureChoices[] = {"Game default", "Nearest", "Bilinear", "xBR"};
 const char *const kDitherChoices[] = {"Off (true colour)", "Console", "Fine"};
 enum { REINSERT, CONTROLLER_PORT, LOOK_FIRST };
+const char *const kCameraChoices[] = {"100% (Original)", "125%", "150%", "175%", "200%"};
 const RecompRuntimeUiItem g_session_rows[] = {
     {"media.reinsert", "Disc", "Reinsert current disc", "Open and close the lid with the same disc.",
      RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, nullptr, 0, nullptr},
@@ -98,6 +99,9 @@ const RecompRuntimeUiItem g_session_rows[] = {
     {"graphics.crt_filter", "Graphics", "CRT filter",
      "A period TV look (colour and scanlines). Applies with a quick restart.",
      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
+    {"display.camera_distance", "Display", "Camera distance",
+     "Experimental chase camera. Takes effect on resume for this session.",
+     RECOMP_RUNTIME_UI_CHOICE, 0, 4, 1, kCameraChoices, 5, nullptr},
     {"display.scanlines", "Display", "Scanlines",
      "Dark gaps between display lines, like a CRT. Uses the CRT filter.",
      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
@@ -141,6 +145,7 @@ int session_of(const RecompRuntimeUiItem *item) {
         {"graphics.pgxp", PSX_MENU_SESSION_PGXP},
         {"graphics.antialiasing", PSX_MENU_SESSION_ANTIALIASING},
         {"graphics.crt_filter", PSX_MENU_SESSION_CRT_FILTER},
+        {"display.camera_distance", PSX_MENU_SESSION_CAMERA_DISTANCE},
         {"display.scanlines", PSX_MENU_SESSION_SCANLINES},
         {"display.smoothing", PSX_MENU_SESSION_SMOOTHING},
         {"display.texture_filtering", PSX_MENU_SESSION_TEXTURE_FILTERING},
@@ -436,8 +441,11 @@ int p_attach(void *, void *, void *, const PsxMenuHost *host) {
 #if defined(PSX_MENU_HOST_HAS_LOOK_ROWS)
         /* Restart is provided by the standard System action, preserving the
          * original AC menu's single confirmation-styled row. */
-        for (size_t i = LOOK_FIRST + 1; i < kSessionRowCount; ++i)
+        for (size_t i = LOOK_FIRST + 1; i < kSessionRowCount; ++i) {
+            if (is(&g_session_rows[i], "display.camera_distance") &&
+                !g_host->session_enabled(PSX_MENU_SESSION_CAMERA_DISTANCE)) continue;
             g_items[n++] = g_session_rows[i];
+        }
 #endif
     }
     cfg.extra_items = g_items;

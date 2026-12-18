@@ -199,6 +199,9 @@ jobs:
             exit 1
           fi
           echo "Found ${HDR}"
+          if [[ "$HDR" == /mingw64/* ]]; then
+            echo "VULKAN_SDK=$(cygpath -m /mingw64)" >> "$GITHUB_ENV"
+          fi
 
       # SDL3 is fetched and built statically; prefetch it over HTTP/1.1 because
       # CMake's HTTP/2 download from github.com intermittently dies with

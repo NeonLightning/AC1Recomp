@@ -1,9 +1,11 @@
-"""Stage only the pinned interpreter, CHD reader and SDK index for managed setup."""
+"""Stage offline dependencies and index the writable setup project."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
+import subprocess
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / 'psxrecomp/tools'))
@@ -37,6 +39,30 @@ archive = root / '.cache/appimage-tools' / name
 archive.parent.mkdir(parents=True, exist_ok=True)
 stage.get_pinned_archive(url, digest, str(archive))
 shutil.copy2(archive, dest / 'psxrecomp/third_party' / name)
+# Compile platform-independent renderer shaders on the packaging machine.
+# The offline SDK has no glslc. Include the Vulkan C headers and their license
+# in the indexed project for both managed and standalone setup.
+vk = dest / 'psxrecomp/third_party/ac-vulkan'
+vk.mkdir(parents=True, exist_ok=True)
+sdk = Path(os.environ.get('VULKAN_SDK') or os.environ.get('MINGW_PREFIX') or '/usr')
+include = sdk / 'include'
+if not (include / 'vulkan/vulkan.h').is_file():
+    include = sdk / 'Include'
+for folder in ('vulkan', 'vk_video'):
+    target = vk / folder
+    target.mkdir(exist_ok=True)
+    for header in (include / folder).glob('*.h'):
+        shutil.copy2(header, target)
+if not (vk / 'vulkan/vulkan.h').is_file() or not any((vk / 'vk_video').glob('*.h')):
+    sys.exit('Set VULKAN_SDK to the Vulkan SDK before packaging')
+shutil.copy2(root / 'scripts/licenses/Vulkan-Headers-MIT.txt', vk / 'LICENSE.txt')
+shaders = root / 'psxrecomp/runtime/shaders'
+compiler = shutil.which('glslc') or sdk / 'Bin/glslc.exe'
+subprocess.run([sys.executable, root / 'psxrecomp/tools/embed_spirv.py',
+                '--glslc', compiler, '--out', vk / 'vk_shaders_spv.h',
+                *sorted(p for p in shaders.iterdir() if p.suffix in {'.vert', '.frag', '.comp'})],
+               check=True)
+
 # Never recursively copy an install (it can contain recompdata itself).
 index = {}
 for path in sorted(dest.rglob('*')):

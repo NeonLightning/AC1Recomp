@@ -128,6 +128,16 @@ set_property(SOURCE psxrecomp/runtime/src/cdrom.c psxrecomp/runtime/src/iso_read
 
 # Hub launcher: game picker, per-game disc and shared settings.
 set(AC_IMGUI "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/src/third_party/imgui")
+# Match the runtime's dynamic Vulkan loader. Builds without SDK headers
+# still use the existing OpenGL provider and Vulkan stub.
+foreach(game_target psx-armored-core psx-project-phantasma psx-master-of-arena)
+    get_target_property(game_defs ${game_target} COMPILE_DEFINITIONS)
+    if("PSX_HAVE_VULKAN=1" IN_LIST game_defs)
+        target_sources(${game_target} PRIVATE ${AC_IMGUI}/backends/imgui_impl_vulkan.cpp)
+    endif()
+endforeach()
+set_property(SOURCE ${AC_IMGUI}/backends/imgui_impl_vulkan.cpp
+             APPEND PROPERTY COMPILE_DEFINITIONS IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
 add_executable(psx-launcher
     launcher/main.cpp
     launcher/mod_settings.cpp

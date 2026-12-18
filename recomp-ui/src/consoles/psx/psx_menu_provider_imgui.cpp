@@ -12,6 +12,10 @@
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
+#ifdef PSX_HAVE_VULKAN
+#include "psx_vk_menu.h"
+#include "imgui_impl_vulkan.h"
+#endif
 
 #if defined(LNG_SDL3)
 #include <SDL3/SDL.h>
@@ -30,6 +34,43 @@ namespace {
 
 ImGuiContext *g_ctx = nullptr;   // GL thread
 bool g_gl_ready = false;
+#ifdef PSX_HAVE_VULKAN
+bool vk_ready = false;
+VkFormat menu_format;
+uint32_t menu_images;
+void release_vk() {
+    if (!vk_ready) return;
+    psx_vk_menu_wait();
+    ImGui_ImplVulkan_Shutdown();
+    vk_ready = false;
+}
+bool init_vk(const PsxVkMenuFrame& f) {
+    if (vk_ready && menu_format == f.format && menu_images == f.images) return true;
+    release_vk();
+    auto load = [](const char* name, void* data) {
+        auto& frame = *static_cast<PsxVkMenuFrame*>(data);
+        return frame.load(frame.instance, name);
+    };
+    auto copy = f;
+    if (!ImGui_ImplVulkan_LoadFunctions(VK_API_VERSION_1_1, load, &copy)) return false;
+    ImGui_ImplVulkan_InitInfo info{};
+    info.ApiVersion = VK_API_VERSION_1_1;
+    info.Instance = f.instance;
+    info.PhysicalDevice = f.physical;
+    info.Device = f.device;
+    info.QueueFamily = f.family;
+    info.Queue = f.queue;
+    info.RenderPass = f.pass;
+    info.DescriptorPoolSize = 16;
+    info.MinImageCount = 2;
+    info.ImageCount = f.images;
+    info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    menu_format = f.format;
+    menu_images = f.images;
+    vk_ready = ImGui_ImplVulkan_Init(&info);
+    return vk_ready;
+}
+#endif
 uint64_t g_last_ns = 0;
 unsigned g_pad_held = 0;         // main thread
 
@@ -194,8 +235,24 @@ void draw(int w, int h) {
 #endif
     }
     ImGui::SetCurrentContext(g_ctx);
-    if (!g_gl_ready) g_gl_ready = ImGui_ImplOpenGL3_Init(nullptr);
-    if (!g_gl_ready) { ImGui::SetCurrentContext(prev); return; }
+#ifdef PSX_HAVE_VULKAN
+    const PsxVkMenuFrame* vk = nullptr;
+    if (psx_vk_menu_drawing()) {
+        vk = psx_vk_menu_begin();
+        if (!vk || !init_vk(*vk)) {
+            if (vk) psx_vk_menu_end();
+            recomp_runtime_ui_close(ui);
+            ImGui::SetCurrentContext(prev);
+            return;
+        }
+        ImGui_ImplVulkan_NewFrame();
+    } else
+#endif
+    {
+        if (!g_gl_ready) g_gl_ready = ImGui_ImplOpenGL3_Init(nullptr);
+        if (!g_gl_ready) { ImGui::SetCurrentContext(prev); return; }
+        ImGui_ImplOpenGL3_NewFrame();
+    }
     ImGuiIO &io = ImGui::GetIO();
     // Keep layout in logical pixels. Scale the entire menu, including its
     // clipping rectangles, when the host framebuffer changes size.
@@ -210,11 +267,16 @@ void draw(int w, int h) {
     io.DeltaTime = g_last_ns && now > g_last_ns && frequency
         ? (float)((double)(now - g_last_ns) / (double)frequency) : 1.0f / 60.0f;
     g_last_ns = now;
-    ImGui_ImplOpenGL3_NewFrame();
     ImGui::NewFrame();
     recomp_runtime_ui_render_imgui(ui);
     ImGui::Render();
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+#ifdef PSX_HAVE_VULKAN
+    if (vk) {
+        ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vk->cmd);
+        psx_vk_menu_end();
+    } else
+#endif
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     ImGui::SetCurrentContext(prev);
 }
 
@@ -223,6 +285,9 @@ void release_gl() {
     if (!g_ctx) return;
     ImGuiContext *prev = ImGui::GetCurrentContext();
     ImGui::SetCurrentContext(g_ctx);
+#ifdef PSX_HAVE_VULKAN
+    release_vk();
+#endif
     if (g_gl_ready) ImGui_ImplOpenGL3_Shutdown();
     ImGui::DestroyContext(g_ctx);
     ImGui::SetCurrentContext(prev == g_ctx ? nullptr : prev);
