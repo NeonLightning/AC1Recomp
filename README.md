@@ -4,30 +4,38 @@ Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows
 
 <a href="https://recomplauncher.com/game/ac1recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
+## Download AC1Recomp 0.2.9
+
+Bring your own US disc images. The launcher builds each game on your computer during setup. The downloads include no game data or voice patches.
+
+| Platform | Download | How to start |
+| --- | --- | --- |
+| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.9/armored-core-recomp-0.2.9-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
+| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.9/armored-core-recomp-0.2.9-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
+| Linux with [build dependencies](scripts/REFERENCE.md#prerequisites) installed | [tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.9/armored-core-recomp-0.2.9-linux-x64.tar.gz) | Extract the archive and open `ArmoredCoreLauncher`. |
+
+The Windows ZIP and Linux AppImage include the build tools for all three games. **Using Wine?** Open a terminal in the extracted ZIP folder and run `bash runtime/Launcher-Wine.sh`. This also helps prevent patch imports from hanging on NTFS drives.
+
+**Updating?** [Back up your saves](#controls-and-saves) first. Extract the new archive into a fresh, writable folder. Keep `runtime` beside the launcher and leave `runtime/toolchain` in place on Windows.
+
 ## Getting started
 
-You'll need your own US disc image for each game. Choose a CHD, CUE, BIN or raw ISO. Keep the BIN files beside their CUE. **Master of Arena** needs both discs in order.
+Choose a CHD, CUE, BIN or raw ISO. If you have a CUE and BIN, select the CUE and keep the files together. A raw ISO retains all 2,352 bytes per sector. A 2,048-byte ISO loses audio data.
 
-**Both US Armored Core discs are supported.** The original v1.0 (SCUS-94182) has BIN CRC32 `F0E0806D` and the v1.1 rerelease (SLUS-01323) has `32D117F3`.
+| Game | US discs for regular play | For [Japanese voices](#japanese-voices-undub) |
+| --- | --- | --- |
+| Armored Core | v1.0 original (SCUS-94182) or v1.1 rerelease (SLUS-01323) | **v1.1 rerelease only** |
+| Project Phantasma | SLUS-00670 | One patch |
+| Master of Arena | Disc 1 (SLUS-01030) and Disc 2 (SLUS-01081), in that order | One patch for each disc |
 
-**Japanese voices** — You can select images already patched with [swosho’s UNDUB v1.1-beta](https://www.reddit.com/r/armoredcore/comments/pm8j6f/undub_patches_for_the_entire_1st_gen/). Use the US rerelease for Armored Core, the US disc for Project Phantasma and both US discs in order for Master of Arena. For a prepatched copy, select the image during setup. To keep your original image, use **Mods → Undub** instead. Keep the full 2,352-byte sectors or compress the patched BIN/CUE to CHD. A 2,048-byte ISO loses audio data. The player lets interrupted Japanese voice lines finish at their original speed. A new spoken line takes priority.
+### First-time setup
 
-| Download | How to start |
-| --- | --- |
-| [Windows ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.9/armored-core-recomp-0.2.9-windows-x64.zip) | Extract everything and open `ArmoredCoreLauncher.exe`. |
-| [Linux tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.9/armored-core-recomp-0.2.9-linux-x64.tar.gz) | Extract everything and open `ArmoredCoreLauncher`. |
-| [Linux AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.9/armored-core-recomp-0.2.9-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
+1. Open Armored Core Launcher, choose a game and select your disc image under **Game**. For Master of Arena, fill in both disc slots.
+2. Click **⚙ SET UP**. A second window opens. For Armored Core, the window is called **AC1**.
+3. Verify the disc and choose **Generate & rebuild**. Let the build finish even if the window closes.
+4. Reopen the launcher and click **▶ PLAY**. Keep the disc image available for future launches.
 
-### Setup in 0.2.9
-
-The **Windows ZIP** and **Linux AppImage** include the tools to build all three games. On Bazzite or SteamOS, use the AppImage. The **Linux tar.gz** still needs the [Linux build dependencies](scripts/REFERENCE.md#prerequisites).
-
-Back up your saves before updating. Extract archives into a fresh writable folder and keep `runtime` beside the launcher. On Windows, leave `runtime/toolchain` in place. Under Wine, you can start the extracted ZIP with `bash runtime/Launcher-Wine.sh`. The AppImage unpacks its build tools automatically on first launch.
-
-1. Choose a game and select your disc image in the **Game** tab.
-2. Click **⚙ SET UP**. A second window opens. For Armored Core, it's called **AC1**.
-3. Verify your disc and choose **Generate & rebuild**. Let it finish, even if the window closes.
-4. Reopen the launcher and click **▶ PLAY**. Keep your disc image available for future launches.
+Repeat these steps for each game you want to play. If you use RecompLauncher, follow **Easy Setup** below instead.
 
 ## RecompLauncher
 
@@ -55,17 +63,22 @@ Find your saves under **System → Memory card folder**. Back up that folder bef
 
 ## Configuring mods
 
-In **Mods**, select a name to see its settings. Tick the box beside the name to enable it. Graphics mods apply to all three games. Cheats are separate for each game. Click **Sync settings to games** to save now, or start a game.
+In **Mods**, select a name to see its settings. Tick the box beside the name to enable it. Graphics settings are shared across all three games. Undub and cheats are set separately for each game. Click **Sync settings to games** to save now, or start a game.
 
-**Japanese voices without patching the disc**
+### Japanese voices (Undub)
 
-1. Set up the original US game. Armored Core needs the v1.1 rerelease (SLUS-01323). The launcher checks the image when you press Play. If it detects US v1.0 (SCUS-94182), choose the rerelease under **Game** or turn off Undub.
-2. Open **Mods → Undub → Import Xdelta** in Armored Core Launcher. Choose the extracted [swosho v1.1-beta patch](https://www.reddit.com/r/armoredcore/comments/pm8j6f/undub_patches_for_the_entire_1st_gen/). For Master of Arena, import each disc’s patch separately.
-3. Wait for **Imported**, tick **Undub** for the game and press **Play**. Untick it and relaunch to restore English voices.
+**Using an original disc image?** The standalone launcher can apply [swosho’s UNDUB v1.1-beta patches](https://www.reddit.com/r/armoredcore/comments/pm8j6f/undub_patches_for_the_entire_1st_gen/) as you play. You keep one unmodified image and use about 83–122 MiB of extra storage per disc.
 
-Under Wine, start the launcher with `bash scripts/Launcher-Wine.sh` from the source folder or `bash runtime/Launcher-Wine.sh` from the extracted ZIP. Wait for import to finish before closing the launcher.
+1. Finish setup with the original US image. For Armored Core, use the **v1.1 rerelease (SLUS-01323)**.
+2. Select the game in Armored Core Launcher. Open **Mods → Undub → Import Xdelta** and choose the extracted `.xdelta` file.
+3. Wait until the disc shows **Imported**. For Master of Arena, import the second patch and check that both discs show **Imported**.
+4. Tick **Undub** and press **Play**. To restore English voices, untick **Undub** and relaunch.
 
-The mod reads replacement data as you play. It leaves your disc untouched and uses about 83–122 MiB of local storage per disc. Use a memory card save when switching versions. An already patched image will keep its Japanese voices even with the mod off.
+**Already patched your image?** Select the patched BIN/CUE, raw ISO or CHD during setup and leave Undub off. To return to English, select the original image and run setup again. Use a memory card save when switching versions.
+
+If a text box closes early, the Japanese line can finish at its original speed. The next spoken line takes priority, so you may hear a voice briefly after skipping a scene.
+
+### Graphics
 
 **Video** and **Mods** share the same graphics settings.
 
@@ -122,7 +135,19 @@ Each player uses their own single-player saves. Avoid pausing, fast-forwarding, 
 
 **Playing on one PC?** Open the launcher twice and connect to `127.0.0.1`. With two controllers, **Automatic** assigns one to each player. If both windows use the same memory cards, the second plays on a copy. Its changes stay separate.
 
-## If the screen stays black
+## Troubleshooting
+
+### The launcher says Undub is unavailable
+
+Both US versions of Armored Core work with Undub off. If the launcher detects **v1.0**, untick **Mods → Undub** to keep playing in English, or select **v1.1** under **Game** for Japanese voices. The launcher checks the disc contents when you press Play. Renaming the file won’t change its revision.
+
+If you want to check an original BIN yourself, its CRC32 is `F0E0806D` for v1.0 or `32D117F3` for v1.1. These values apply to the unmodified BIN. The compressed CHD has a different checksum.
+
+### The patch still shows Missing patch
+
+Check that you imported the extracted v1.1-beta Xdelta for the selected game and disc. If Wine stalls, cancel the import, close the launcher and restart it from the extracted ZIP folder with `bash runtime/Launcher-Wine.sh`. For a source build, use `bash scripts/Launcher-Wine.sh` from the project folder.
+
+### If the screen stays black
 
 Try **OpenGL** with **Internal Resolution** disabled. Turn off external textures and other graphics mods for the test. If it still happens, share the game version, GPU and driver, refresh rate, and whether you see the BIOS intro or the game logo. Include the latest log and mention whether you use Windows or Wine.
 
