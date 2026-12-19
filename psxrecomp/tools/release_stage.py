@@ -620,8 +620,13 @@ def _extract_tar_top_level(archive, parent, expect_top):
         for member in t.getmembers():
             target = posixpath.normpath(posixpath.join(
                 posixpath.dirname(member.name), member.linkname))
+            # Jammy's tarfile resolves ../ links against the extraction
+            # root. Materialize internal terminfo aliases as regular files.
+            terminfo = expect_top + '/share/terminfo/'
             if (member.issym() and target != member.name and
-                    target.casefold() == member.name.casefold()):
+                    (target.casefold() == member.name.casefold() or
+                     (member.name.startswith(terminfo) and
+                      target.startswith(terminfo) and member.linkname.startswith('../')))):
                 aliases.append(member)
             else:
                 members.append(member)

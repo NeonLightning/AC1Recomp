@@ -12,7 +12,11 @@ case "$tag" in
         if [[ -n "${TOOLCHAIN_FILE:-}" || "$(uname -s)" == Linux ]]; then
             compiler+=("-DCMAKE_TOOLCHAIN_FILE=${TOOLCHAIN_FILE:-$PWD/psxrecomp/cmake/toolchain-mingw-w64.cmake}")
         fi ;;
-    linux-x64) work="${2:-build/appimage-setup}"; emit=build-recompiler ;;
+    linux-x64)
+        if [[ ${AC1_JAMMY_BUILD:-0} != 1 ]]; then
+            exec scripts/build_linux_packages.sh tar "${2:-}"
+        fi
+        work="${2:-build/appimage-setup}"; emit=build-recompiler ;;
     *) exit 2 ;;
 esac
 args=(-S . -B "$work" -G Ninja -DCMAKE_BUILD_TYPE=Release -DPSXRECOMP_FORCE_SETUP_HOST=ON

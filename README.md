@@ -24,7 +24,9 @@ The Windows ZIP and Linux AppImage include the build tools for all three games. 
 
 [Verify your download with SHA256SUMS](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.17/SHA256SUMS)
 
-**Updating?** [Back up your saves](#controls-and-saves) first. Extract the new archive into a fresh, writable folder. Keep `runtime` beside the launcher and leave `runtime/toolchain` in place on Windows.
+**AppImage updates** — Download the refreshed 0.2.17 AppImage once. Run it with `--check-for-update` to check for a newer build or `--update` to download a separate copy. The updater reads the matching `.zsync` file automatically. Normal startup works offline.
+
+**Updating a ZIP or tarball?** [Back up your saves](#controls-and-saves) first. Extract the new archive into a fresh, writable folder. Keep `runtime` beside the launcher and leave `runtime/toolchain` in place on Windows.
 
 ## Getting started
 

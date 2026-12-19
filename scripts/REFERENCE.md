@@ -138,8 +138,15 @@ Use `scripts/build_release.sh` for the Linux runtime tarball or
 `scripts/build_windows.sh` for the Windows ZIP. Windows users can also run
 `scripts/build_windows.bat` from a MinGW environment with Bash.
 Both scripts force first-run setup hosts, even if you already generated game C.
-Windows uses `build/windows-setup` and Linux uses `build/appimage-setup`.
-The first argument optionally overrides the compiler work directory.
+Windows uses `build/windows-setup`. Linux release builds require Docker, Git,
+Python 3, Vulkan headers and `glslc` on the build machine. Use
+`scripts/build_linux_packages.sh` to produce both Linux packages in one build.
+To retest a version without overwriting earlier packages, set
+`AC1RECOMP_DIST_DIR` to a fresh directory, such as `dist/jammy-test`.
+The Linux scripts export setup sources into a fresh directory under your
+cache and compile all hosts, SDL3 and the emitters in Ubuntu 22.04. The
+optional work directory argument selects the parent of this temporary
+directory. Local development builds stay in `build/linux`.
 Extract the whole archive into a writable directory, select your own disc
 and choose **Generate & rebuild**.
 
@@ -183,12 +190,44 @@ It is a first-run setup build: the complete source/SDK is embedded, but generate
 game C and disc content are not. On first launch, select a legal disc and use
 **Generate & rebuild**; the rebuilt executables are retained for later launches.
 
+### AppImage update files
+
+The AppImage contains AppStream metadata and a pinned AppImageUpdate command-line
+tool. Normal startup does not check for updates. To check manually, run the
+AppImage with `--check-for-update` (0 means current, 1 means an update is
+available). Use `--update` to download a separate copy, leaving the old image
+in place. Use `--appimage-updateinformation` to inspect the embedded release
+pattern offline. External AppImageUpdate clients can use the same metadata.
+
+For a release, upload both `AC1Recomp-<version>-x86_64.AppImage` and its matching
+`.AppImage.zsync` under their generated names. Include both in SHA256SUMS.
+The updater searches the latest stable NeonLightning/AC1Recomp release.
+A missing index causes update lookup to fail. Existing images without update
+metadata need a one-time manual download. The package is unsigned.
+
+The catalog date defaults to the UTC build date. Set `AC1_RELEASE_DATE` to
+`YYYY-MM-DD` for a rebuild of a dated release. Validate the extracted
+`usr/share/metainfo/io.github.neonlightning.ac1recomp.appdata.xml` with
+`appstreamcli validate --no-net` and check the desktop file with
+`desktop-file-validate`.
+
+### Offline setup tools
+
 The AppImage build verifies the SHA-256 of RetComM cmake-clang-v1 1.0.14
 and includes Clang, LLD, CMake, Ninja, Python, SDL3, zlib and a Linux sysroot
 with OpenGL and curl development files. Both launchers unpack these tools to
 `${XDG_CACHE_HOME:-~/.cache}/ACRecomp/toolchain-<hash>` on first use.
 No system compiler or development packages are required for this AppImage.
 All three packages include the pinned libwebp source archive in the setup index. The Linux tarball still requires the host build dependencies.
+
+Both Linux package builds run `scripts/test_appimage_jammy.sh` automatically.
+Ubuntu 22.04 x86-64 is the Linux compatibility baseline. In line with the
+[AppImage best practices](https://docs.appimage.org/reference/best-practices.html),
+the test checks shared library paths and glibc and libstdc++ requirements
+in a separate runtime container. It starts the launcher without networking
+and verifies that the AppImage tools run after relocation. To repeat it, run
+`scripts/test_appimage_jammy.sh dist/AC1Recomp-$(cat VERSION)-x86_64.AppImage`
+with the `ac1-jammy-runtime` Docker image available. For the tarball, pass the .tar.gz path instead.
 
 Install `squashfs-tools` to verify the archive permissions. Before publishing, test the finished AppImage with a private US Armored Core
 disc. The test uses Bubblewrap on the build machine to disable networking

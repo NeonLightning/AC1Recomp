@@ -6,6 +6,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ ${AC1_JAMMY_BUILD:-0} != 1 ]]; then
+  exec "$ROOT/scripts/build_linux_packages.sh" appimage "$@"
+fi
 BUILD_DIR="${1:-build/appimage-setup}"
 VERSION="$(tr -d '[:space:]' <"${ROOT}/VERSION")"
 if [[ -n "${RELEASE_VERSION:-}" ]]; then VERSION="${RELEASE_VERSION}"; fi
@@ -162,6 +165,8 @@ mkdir -p "$(dirname "${OUTPUT}")"
 "${ROOT}/psxrecomp/tools/package_appimage.sh" \
   --framework "${ROOT}/psxrecomp" \
   --payload "${PAYLOAD}" \
+  --stage-extra "${ROOT}/scripts/appimage/stage.sh" \
+  --update-info "$(cat "${ROOT}/scripts/appimage/update-info")" \
   --exe-name AC1 \
   --payload-name "${NAME}" \
   --app-run "${TEMP}/AppRun" \
@@ -170,6 +175,8 @@ mkdir -p "$(dirname "${OUTPUT}")"
   --output "${OUTPUT}" \
   --jobs "${JOBS}"
 
+test -s "$OUTPUT.zsync"
+(cd "$(dirname "$OUTPUT")" && sha256sum "$(basename "$OUTPUT").zsync" > "$(basename "$OUTPUT").zsync.sha256")
 # Keep the checksum usable after downloading the image and its sidecar.
 (cd "$(dirname "$OUTPUT")" && sha256sum "$(basename "$OUTPUT")" > "$(basename "$OUTPUT").sha256")
 rm -rf "${PAYLOAD}"

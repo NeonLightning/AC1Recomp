@@ -2,6 +2,7 @@
 import filecmp
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 root = Path(__file__).resolve().parents[1]
@@ -27,6 +28,11 @@ for path in (sdk / 'python/lib/python3.12/site-packages').glob('pip*'):
     shutil.rmtree(path)
 for path in (sdk / 'python/bin').glob('pip*'):
     path.unlink()
+
+# The pinned Python distribution leaves its build machine's /tools/deps/lib
+# in Tcl/Tk. Resolve sibling libraries relative to the extracted installation.
+for path in (sdk / 'python/lib').glob('libtcl*.so'):
+    subprocess.run(['patchelf', '--set-rpath', '$ORIGIN', path], check=True)
 
 # The upstream ZIP stores a full Clang copy under every driver name.
 for folder in (sdk / 'bin', sdk / 'python/bin', sdk / 'lib'):

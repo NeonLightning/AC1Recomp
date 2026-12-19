@@ -6,6 +6,7 @@
 # Usage: package_appimage.sh --payload DIR --exe-name NAME --payload-name NAME
 #   --app-run FILE --desktop-file FILE.desktop --icon FILE.png --output FILE.AppImage
 #   [--framework DIR] [--tool-cache DIR] [--jobs N] [--prune-unreferenced-libs]
+#   [--stage-extra SCRIPT] [--update-info STRING]
 # --prune-unreferenced-libs drops usr/lib entries the executable does not load
 # (keeps a host file picker's LD_LIBRARY_PATH clean). Every run fails if the
 # deployed executable has an unresolved library.
@@ -16,8 +17,12 @@ PAYLOAD=""; EXE_NAME=""; PAYLOAD_NAME=""; APP_RUN=""; DESKTOP=""; ICON=""; OUTPU
 TOOLS="${XDG_CACHE_HOME:-${HOME:?}/.cache}/recomp-appimage-tools"
 JOBS=2
 PRUNE_LIBS=0
+STAGE_EXTRA=""
+UPDATE_ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --stage-extra) STAGE_EXTRA="${2:?}"; shift 2;;
+    --update-info) UPDATE_ARGS=(-u "${2:?}"); shift 2;;
     --payload) PAYLOAD="${2:?}"; shift 2;;
     --exe-name) EXE_NAME="${2:?}"; shift 2;;
     --payload-name) PAYLOAD_NAME="${2:?}"; shift 2;;
@@ -134,12 +139,18 @@ fi
 "$PY" "$HELPER" stage-execution --binary "$APPDIR/usr/bin/$EXE_NAME" \
   --manifest "$PAYLOAD/$EXE_NAME.execution.json" \
   --output "$APPDIR/usr/bin/$EXE_NAME.execution.json"
+if [[ -n $STAGE_EXTRA ]]; then bash "$STAGE_EXTRA" "$APPDIR"; fi
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 [[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]] || { echo "invalid SOURCE_DATE_EPOCH" >&2; exit 2; }
 export SOURCE_DATE_EPOCH
 find "$APPDIR" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
-ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run \
-  --mksquashfs-opt -processors --mksquashfs-opt "$JOBS" "$APPDIR" "$OUTPUT"
+# appimagetool writes the .zsync file in its working directory.
+APPIMAGETOOL=$(realpath "$APPIMAGETOOL")
+(
+  cd "$(dirname "$OUTPUT")"
+  ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run \
+    "${UPDATE_ARGS[@]}" --mksquashfs-opt -processors --mksquashfs-opt "$JOBS" "$APPDIR" "$(basename "$OUTPUT")"
+)
 chmod 0755 "$OUTPUT"
 sha256sum "$OUTPUT" > "$OUTPUT.sha256"
 echo "AppImage: $OUTPUT"
