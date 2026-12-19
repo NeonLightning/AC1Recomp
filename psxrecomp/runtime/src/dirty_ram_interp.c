@@ -1525,6 +1525,9 @@ static int interp_enter_compiled(CPUState *cpu, uint32_t target) {
 /* Optional game-owned input adjustment while a mission overlay is still
  * interpreted. Compiled blocks use the equivalent overlay slice callback. */
 void (*psx_input_step)(CPUState*,uint32_t);
+/* Filter by instruction offset within a page before calling into the input
+ * handler. Collisions are safe because the handler checks the complete PC. */
+uint8_t psx_input_sites[1024];
 static int exec_one_fetched(CPUState *cpu, uint32_t pc, uint32_t insn,
                             uint32_t *next_pc_out);
 static int exec_one(CPUState *cpu, uint32_t pc, uint32_t *next_pc_out) {
@@ -1649,7 +1652,7 @@ static int exec_one_fetched(CPUState *cpu, uint32_t pc, uint32_t insn,
     }
 #endif
 
-    if (psx_input_step) psx_input_step(cpu,pc);
+    if (psx_input_sites[(pc >> 2) & 1023u] && psx_input_step) psx_input_step(cpu,pc);
     const int rv = exec_one_fetched_inner(cpu, pc, insn, next_pc_out, original_instruction);
 
     if (is_ld) {

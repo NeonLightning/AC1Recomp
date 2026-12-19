@@ -13,13 +13,24 @@ struct Sticks {
     // X and Z are returned separately within the same animation call.
     int oldX = 0, deltaX = 0;
     bool haveX = false;
+    // Blend linear and quadratic response without introducing a frame of lag.
+    static int response(int n) {
+        return n ? std::max(1, (n * (127 + n) + 127) / 254) : 0;
+    }
+    bool active(const char* name) const {
+        if (!std::strcmp(name,"ls_left") || !std::strcmp(name,"ls_right")) return x != 0;
+        if (!std::strcmp(name,"ls_up") || !std::strcmp(name,"ls_down")) return forward != 0;
+        if (!std::strcmp(name,"rs_left") || !std::strcmp(name,"rs_right")) return yaw != 0;
+        if (!std::strcmp(name,"rs_up") || !std::strcmp(name,"rs_down")) return pitch != 0;
+        return true;
+    }
     void sample(const uint8_t* axes) {
         auto axis = [](uint8_t a) { return std::min(127, std::abs(int(a)-128)); };
         x = std::clamp(int(axes[0])-128,-127,127);
         forward = std::clamp(128-int(axes[1]),-127,127);
-        walk = std::min(127, int(std::hypot(x,forward) + .5));
-        yaw = axis(axes[2]);
-        pitch = axis(axes[3]);
+        walk = response(std::min(127, int(std::hypot(x,forward) + .5)));
+        yaw = response(axis(axes[2]));
+        pitch = response(axis(axes[3]));
     }
 };
 inline int scaled(int value, int magnitude) {

@@ -23,6 +23,7 @@ layout(push_constant) uniform PC {
     int   u_semipass;   /* 0=all texels, 1=STP=0 only, 2=STP=1 only */
     int   u_maskset;    /* GP0(E6h) set-mask: OR bit15 into output */
     int   u_filter;     /* 1 = bilinear */
+    int   u_lod_taps;   /* 0 disables minification filtering */
     ivec4 u_twin;       /* texture window: mask_x, mask_y, off_x, off_y */
 } pc;
 
@@ -61,12 +62,46 @@ int neighbour_texel(ivec2 base, ivec2 p) {
 vec3 col5(int raw) {
     return vec3(float(raw & 31), float((raw >> 5) & 31), float((raw >> 10) & 31)) / 31.0;
 }
+/* Filter decoded colors, since VRAM can contain palette indices. Keep
+ * the center's cutout and semi-transparency decisions for both passes. */
+vec3 lod_sample(vec2 uv, vec2 dx, vec2 dy, int stp, vec3 base) {
+    float lx = length(dx), ly = length(dy);
+    float major = max(lx, ly);
+    if (major <= 1.001) return base;
+    // Split long footprints into smaller boxes along the dominant gradient.
+    // Keep the same 64-sample ceiling as isotropic 8x8 minification.
+    float minor = max(min(lx, ly), 1.0);
+    int taps = int(ceil(min(major / minor, float(pc.u_lod_taps))));
+    vec2 axis = lx >= ly ? dx : dy;
+    float width = min(max(minor, major / float(taps)), 8.0);
+    int k = int(ceil(width));
+    while (k > 1 && taps * k * k > 64) --k;
+    vec2 bx = width * (lx > 1e-6 ? dx / lx : vec2(1, 0));
+    vec2 by = width * (ly > 1e-6 ? dy / ly : vec2(0, 1));
+    vec4 sum = vec4(0);
+    ivec2 origin = ivec2(floor(uv));
+    for (int t = 0; t < taps; ++t) {
+        vec2 center = uv + axis * ((float(t) + 0.5) / float(taps) - 0.5);
+        for (int j = 0; j < k; ++j) {
+            for (int i = 0; i < k; ++i) {
+                vec2 offset = (vec2(i, j) + 0.5) / float(k) - 0.5;
+                vec2 p = center + bx * offset.x + by * offset.y;
+                int raw = neighbour_texel(origin, ivec2(floor(p)));
+                if (raw != 0 && ((raw >> 15) & 1) == stp)
+                    sum += vec4(col5(raw), 1.0);
+            }
+        }
+    }
+    return sum.a > 0.0 ? sum.rgb / sum.a : base;
+}
 void main() {
     int stp; vec3 rgb;
     /* v_persp is 0 for every prim unless [video] perspective_texturing is on
      * AND this prim's packet carried full GTE projection provenance, so the
      * default is the PS1's affine (noperspective) mapping. */
     vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;
+    if (pc.u_filter != 0) uv += vec2(pc.u_shift);
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
     if (pc.u_filter == 0) {
         int raw = fetch_texel(int(floor(uv.x)), int(floor(uv.y)));
         if (raw == 0) discard;
@@ -79,7 +114,6 @@ void main() {
          * the colour is renormalised, but a transparent base stays cut out.
          * v_uv is aligned for PS1 top-left point sampling; recenter the
          * bilinear footprint so 1x rect tiles sample their own texels. */
-        uv += vec2(pc.u_shift);
         int iu = int(floor(uv.x)), iv = int(floor(uv.y));
         float fx = uv.x - float(iu) - 0.5, fy = uv.y - float(iv) - 0.5;
         int sx = fx < 0.0 ? -1 : 1, sy = fy < 0.0 ? -1 : 1;
@@ -102,6 +136,7 @@ void main() {
     }
     if (pc.u_semipass == 1 && stp == 1) discard;
     if (pc.u_semipass == 2 && stp == 0) discard;
+    if (pc.u_lod_taps > 0) rgb = lod_sample(uv, dx, dy, stp, rgb);
     if (v_raw == 0) rgb = clamp(rgb * v_col.rgb * 2.0, 0.0, 1.0);
     frag = vec4(rgb, (stp == 1 || pc.u_maskset == 1) ? 1.0 : 0.0);
 }

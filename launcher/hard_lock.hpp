@@ -36,7 +36,12 @@ struct Layout {
     uint32_t raycast_pc;       // native 3D level collision raycast(seg_ptr, hit_out, mask)
     uint32_t raycast_insn;
     uint32_t raycast_cursor;   // 20-byte bitset traversal scratch written by raycast_pc
-    uint32_t raycast_hit_buf;  // 8-byte static hit record written by raycast_pc on collision
+    uint32_t raycast_hit_buf;
+    // Offsets within the player and actor records vary across mission overlays.
+    uint32_t actor_extra = 0, input = 8, pitch = 544, ap = 632;
+    uint32_t weapon_count = 734, weapons = 736, fcs = 128;
+    uint32_t right_insn = 0; // zero shares the left pivot opcode
+
 };
 
 // Armored Core: Project Phantasma (SLUS-00670) — Mission & AC Test overlay.
@@ -70,6 +75,34 @@ struct Profile {
     const Layout* layouts[2];
     int count;
 };
+
+// US AC1 (both revisions) and Master of Arena mission overlays.
+// Use room visibility only where no native collision routine is mapped.
+constexpr Layout ac1_mission = {
+    0x40fa0, 0, 0x19f524, 0, 0,
+    0x1a26b8, 16, 0x170, 0x8080c, 0x1a5dd8, 0x1987d0,
+    0x79610, 0x0c01e4dc, 0x794c0, 0x3c048004, 0x7985c, 0x94e20010,
+    0x79d58, 0x79e64, 0x96020012, 0x82ed4, 0x96230000, 0x830f4, 0x3c058004,
+    0, 0, 0, 0, 0, 8, 544, 626, 728, 730, 128, 0x26060008
+};
+constexpr Layout moa_mission = {
+    0x45198, 0, 0xa0dbc, 0, 0,
+    0x1e7248, 16, 0x178, 0x86840, 0x1ea9e8, 0x1eaa28,
+    0x7f5c8, 0x0c01fcd2, 0x7f468, 0x24445198, 0x7f7f8, 0x94e20010,
+    0x7fd18, 0x7fe1c, 0x96020012, 0x88e78, 0x3c02801f, 0x89134, 0x96450218,
+    0, 0, 0, 0, 8, 4, 536, 624, 727, 728, 120
+};
+// Master of Arena uses a separate two-player overlay for Arena and EX Arena.
+// The input tick precedes the P1 update. Camera and pitch must ignore the AI turn.
+constexpr Layout moa_arena = {
+    0x45198, 0x3eaa0, 0x9efd4, 0x3ea92, 0x1e2728,
+    0x1d8c08, 2, 0x178, 0x86e30, 0, 0x1e29c8,
+    0x7f7fc, 0x3c028004, 0x7f314, 0x8c44eaa0, 0x7fa0c, 0x94e20010,
+    0x7ff28, 0x8002c, 0x96020012, 0x8e1dc, 0x3c02801e, 0x8e648, 0x8e24eaa0,
+    0, 0, 0, 0, 8, 4, 536, 624, 727, 728, 120
+};
+constexpr Profile ac1_profile = {"SCUS-94182", {&ac1_mission}, 1};
+constexpr Profile moa_profile = {"SLUS-01030", {&moa_mission, &moa_arena}, 2};
 
 constexpr Profile pp_profile = {
     "SLUS-00670", {&pp_mission, &pp_arena}, 2
@@ -197,7 +230,7 @@ struct Session {
         if (u32(m, l.tick_pc) != l.tick_insn) return false;
         if (u32(m, l.cam3p_pc) != l.cam3p_insn) return false;
         if (u32(m, l.actor_base) == 0) return false;
-        if (u32(m, l.actor_base + 0x54) != (0x80000000u | l.controller_pc)) return false;
+        if (u32(m, l.actor_base + 0x54 + l.actor_extra) != (0x80000000u | l.controller_pc)) return false;
         return true;
     }
 
@@ -210,8 +243,8 @@ struct Session {
         if (u32(m, l.lock_flags) & 0x2400u) return false;
         if (l.replay_flag && m[l.replay_flag] != 0) return false;
         if (l.cam_mode_addr && u32(m, l.cam_mode_addr) != 0) return false;
-        if (u16(m, l.state + 632) == 0) return false;
-        if (u16(m, l.actor_base + 0x160) == 0) return false; // player dead
+        if (u16(m, l.state + l.ap) == 0) return false;
+        if (u16(m, l.actor_base + 0x160 + l.actor_extra) == 0) return false; // player dead
         return true;
     }
 
@@ -232,7 +265,7 @@ struct Session {
         const uint16_t p_team = u16(m, pa + 0x36) & 7u;
         const uint16_t t_team = u16(m, ta + 0x36) & 7u;
         if (t_team == p_team) return false;
-        const uint16_t excl = uint16_t(u16(m, l.state + 0x28c) | 0x10u);
+        const uint16_t excl = uint16_t(u16(m, l.state + l.ap + 20) | 0x10u);
         if (u16(m, ta + 0x38) & excl) return false;
         if (l.vis_mask) {
             const uint16_t bit = u16(m, ta + 0x16);
@@ -241,12 +274,12 @@ struct Session {
             if ((mask & (1u << (bit & 31u))) == 0) return false;
         }
         const double px = double(s16(m, pa + 8));
-        const double ph = double(u16(m, pa + 0x6c));
+        const double ph = double(u16(m, pa + 0x6c + l.actor_extra));
         const double py = double(s16(m, pa + 10)) - ph + std::floor(ph / 8.0);
         const double pz = double(s16(m, pa + 12));
 
         const double tx = double(s16(m, ta + 8));
-        const double th = double(u16(m, ta + 0x6c));
+        const double th = double(u16(m, ta + 0x6c + l.actor_extra));
         const double ty = double(s16(m, ta + 10)) - std::floor(th / 2.0);
         const double tz = double(s16(m, ta + 12));
 
@@ -270,12 +303,12 @@ struct Session {
     //   - Equipped Head/Back Radar range (state + 630)
     static double acquire_range(const Layout& l, const uint8_t* m) {
         int best_fcs = 0;
-        const int wcnt = std::min<int>(m[l.state + 734], 8);
+        const int wcnt = std::min<int>(m[l.state + l.weapon_count], 8);
         for (int i = 0; i < wcnt; ++i) {
-            const int d = s16(m, l.state + 736 + uint32_t(i) * 62u + 20u);
+            const int d = s16(m, l.state + l.weapons + uint32_t(i) * 62u + 20u);
             if (d > best_fcs) best_fcs = d;
         }
-        const int radar = int(u16(m, l.state + 630));
+        const int radar = int(u16(m, l.state + l.ap - 2));
         const int best = std::max(best_fcs, radar);
         if (best <= 0) return kFallbackAcquireDist;
         return std::clamp(double(best), kMinAcquireDist, kMaxAcquireDist);
@@ -533,12 +566,12 @@ struct Session {
         const uint32_t pa = l.actor_base;
         const uint32_t ta = l.actor_base + uint32_t(slot) * l.actor_stride;
         const int32_t px = s16(m, pa + 8);
-        const int32_t ph = int32_t(u16(m, pa + 0x6c));
+        const int32_t ph = int32_t(u16(m, pa + 0x6c + l.actor_extra));
         const int32_t py = int32_t(s16(m, pa + 10)) - ph + (ph / 8);
         const int32_t pz = s16(m, pa + 12);
 
         const int32_t tx = s16(m, ta + 8);
-        const int32_t th = int32_t(u16(m, ta + 0x6c));
+        const int32_t th = int32_t(u16(m, ta + 0x6c + l.actor_extra));
         const int32_t ty_base = s16(m, ta + 10);
         const int32_t tz = s16(m, ta + 12);
 
@@ -561,7 +594,7 @@ struct Session {
                          bool prefer_fcs) const {
         const double max_dist = acquire_range(l, m);
         if (prefer_fcs) {
-            const uint32_t fcs_ptr = u32(m, l.state + 128);
+            const uint32_t fcs_ptr = u32(m, l.state + l.fcs);
             if (fcs_ptr >= 0x80000000u && (fcs_ptr & 0x1FFFFFu) + 4 <= 0x200000u) {
                 const uint32_t target_actor = u32(m, fcs_ptr & 0x1FFFFFu);
                 const uint32_t base_va = 0x80000000u | l.actor_base;
@@ -632,7 +665,7 @@ struct Session {
     void release_lock(const Layout& l, const uint8_t* m) {
         if (locked_slot >= 0) {
             const int ac_yaw = s16(m, l.actor_base + 18);
-            const int ac_pitch = s16(m, l.state + 544);
+            const int ac_pitch = s16(m, l.state + l.pitch);
             release_yaw_off = wrap_s12(cam_yaw - ac_yaw);
             release_pitch_off = wrap_s12(cam_pitch - ac_pitch);
             release_smoothing = (release_yaw_off != 0 || release_pitch_off != 0);
@@ -671,7 +704,7 @@ struct Session {
         }
 
         const int ac_yaw = s16(m, l.actor_base + 18);
-        const int ac_pitch = s16(m, l.state + 544);
+        const int ac_pitch = s16(m, l.state + l.pitch);
         const int cur_cam_yaw = wrap_u12(ac_yaw + wrap_s12(s16(m, l.cam_struct + 46)));
         const int cur_cam_pitch = std::clamp(ac_pitch + wrap_s12(s16(m, l.cam_struct + 44)),
                                              -kCamPitchLimit, kCamPitchLimit);
@@ -804,11 +837,11 @@ struct Session {
         }
 
         // Inject automatic AC yaw turning, automatic AC vertical aim, and camera-relative movement.
-        const uint32_t bind_base = l.state + 0x296;
+        const uint32_t bind_base = l.state + l.ap + 30;
         uint16_t b[12];
         for (int i = 0; i < 12; ++i) b[i] = u16(m, bind_base + uint32_t(i) * 2);
 
-        const uint32_t raw = u32(m, l.state + 8);
+        const uint32_t raw = u32(m, l.state + l.input);
         uint32_t mod = raw & ~uint32_t(b[2] | b[3] | b[9] | b[11]);
 
         const int yaw_err = wrap_s12(desired_yaw - ac_yaw);
@@ -816,7 +849,7 @@ struct Session {
         else if (yaw_err < -2) mod |= b[3]; // Turn Right (-yaw)
 
         const int pitch_err = desired_ac_pitch - ac_pitch;
-        if (pitch_err != 0) put_s16(m, l.state + 548, 0); // clear recenter cooldown
+        if (pitch_err != 0) put_s16(m, l.state + l.pitch + 4, 0); // clear recenter cooldown
         if (pitch_err > 1) mod |= b[11];      // Look Down (+pitch)
         else if (pitch_err < -1) mod |= b[9]; // Look Up (-pitch)
 
@@ -846,7 +879,7 @@ struct Session {
             }
         }
 
-        put_u32(m, l.state + 8, mod);
+        put_u32(m, l.state + l.input, mod);
     }
 
     static void clamp_vel(uint8_t* m, uint32_t vel_addr, int err, int max_rev_snap) {
@@ -863,7 +896,7 @@ struct Session {
     void on_camera(const Layout& l, uint8_t* m) {
         if (!is_p1_active(l, m)) return;
         const int ac_yaw = s16(m, l.actor_base + 18);
-        const int ac_pitch = s16(m, l.state + 544);
+        const int ac_pitch = s16(m, l.state + l.pitch);
         if (armed && locked_slot >= 0) {
             int render_yaw = cam_yaw;
             int render_pitch = cam_pitch;
@@ -887,7 +920,7 @@ struct Session {
         if (!profile || !m) return;
         pc &= 0x1FFFFFFFu;
         // Fast reject outside overlay hook span.
-        if (pc < 0x77000u || pc > 0x85000u) return;
+        if (pc < 0x77000u || pc > moa_arena.cam1p_pc) return;
 
         for (int i = 0; i < profile->count; ++i) {
             const Layout& l = *profile->layouts[i];
@@ -905,8 +938,8 @@ struct Session {
             }
             if (!is_locked()) continue;
             if (pc == l.pitch_add_pc && u32(m, pc) == l.pitch_add_insn && is_p1_active(l, m)) {
-                const int err = desired_ac_pitch - s16(m, l.state + 544);
-                clamp_vel(m, l.state + 546, err, 48);
+                const int err = desired_ac_pitch - s16(m, l.state + l.pitch);
+                clamp_vel(m, l.state + l.pitch + 2, err, 48);
                 return;
             }
             if (pc == l.turn_add_pc && u32(m, pc) == l.turn_add_insn &&
@@ -916,10 +949,10 @@ struct Session {
                 return;
             }
             if ((pc == l.pivot_l_pc || pc == l.pivot_r_pc) &&
-                u32(m, pc) == l.pivot_insn &&
+                u32(m, pc) == (pc == l.pivot_r_pc && l.right_insn ? l.right_insn : l.pivot_insn) &&
                 r[16] == (0x80000000u | l.actor_base)) {
                 const int err = wrap_s12(desired_yaw - s16(m, l.actor_base + 18));
-                clamp_vel(m, l.actor_base + 204, err, 64);
+                clamp_vel(m, l.actor_base + 204 + l.actor_extra, err, 64);
                 return;
             }
         }

@@ -303,6 +303,7 @@ int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
             push.xhalf = 512.f;
             push.maskset = mask;
             push.filter = m->filter;
+            push.lod_taps = s_lod_taps;
             for (int j = 0; j < 4; ++j) push.twin[j] = (m->texture_window >> (5 * j)) & 31;
             push.semipass = split ? 1 : 0;
             bind_masked(cb, 1, 0, 0, check, mask);

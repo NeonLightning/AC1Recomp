@@ -1,4 +1,4 @@
-/* Optional local video replacement for OpenGL 24-bit scanouts. FFmpeg only
+/* Optional local video replacement for OpenGL and Vulkan 24-bit scanouts. FFmpeg only
  * supplies pictures. The PSX still drives the clock, audio and transitions. */
 #pragma once
 #if defined(PSX_SDL3)
@@ -8,7 +8,7 @@ typedef struct AcMovieFrame {
     SDL_AtomicInt ready;
 } AcMovieFrame;
 typedef struct AcMovie {
-    int active, lba, shown;
+    int active, lba, shown, fps;
     uint64_t generation, epoch, origin;
     SDL_Thread *worker;
     SDL_AtomicInt stop, ended;
@@ -21,9 +21,7 @@ static uint64_t ac_video_serial = 1ull << 63;
 
 /* Keep FFmpeg and the guest clock on the same timeline. Lower-rate sources
  * repeat frames, so changing the output cadence never changes the duration. */
-#define AC_MOVIE_FPS 60
-#define AC_MOVIE_STRING_IMPL(n) #n
-#define AC_MOVIE_STRING(n) AC_MOVIE_STRING_IMPL(n)
+extern int ac_movie_output_fps(void);
 
 static int ac_movie_read(SDL_IOStream *io, void *dst, size_t left) {
     uint8_t *p = dst;
@@ -56,9 +54,11 @@ static int ac_movie_read(SDL_IOStream *io, void *dst, size_t left) {
  * Limit the queue to three frames and never block the game for a decode. */
 static int SDLCALL ac_movie_worker(void *unused) {
     (void)unused;
+    char filter[32];
+    snprintf(filter, sizeof filter, "fps=%d", ac_movie.fps);
     const char *args[] = {"ffmpeg", "-nostdin", "-v", "error", "-threads", "3",
         "-protocol_whitelist", "file", "-f", ac_movie.format, "-i", ac_movie.path,
-        "-an", "-sn", "-dn", "-vf", "fps=" AC_MOVIE_STRING(AC_MOVIE_FPS), "-pix_fmt", "rgba",
+        "-an", "-sn", "-dn", "-vf", filter, "-pix_fmt", "rgba",
         "-c:v", "pam", "-threads", "1", "-f", "image2pipe", "pipe:1", NULL};
 #ifdef _WIN32
     /* Without CREATE_NO_WINDOW, Wine opens a console for FFmpeg and moves
@@ -123,6 +123,9 @@ static void ac_movie_start(const char *dir,FmvHdTimeline t) {
     ac_movie.generation=t.stream_generation;
     ac_movie.epoch=t.epoch;
     ac_movie.origin=t.cycle;
+    // Latch both rates for this stream. A live display change must never
+    // reinterpret already queued frames or jump the movie clock.
+    ac_movie.fps=ac_movie_output_fps();
     ac_movie.shown=-1;
     const char *ext[]={"mp4","webm"};
     // AC1 Undub moves the STR directory forward by 855 sectors. Prefer
@@ -168,7 +171,7 @@ static int ac_movie_lookup(FmvHdTimeline t,FmvHdImage *out) {
         t.epoch!=ac_movie.epoch || t.cycle<ac_movie.origin)) ac_movie_stop();
     if (!ac_movie.active) ac_movie_start(dir,t);
     if (!ac_movie.worker) return 0;
-    const int wanted = (int)((t.cycle-ac_movie.origin)/(33868800/AC_MOVIE_FPS));
+    const int wanted = (int)((t.cycle-ac_movie.origin)/(33868800/ac_movie.fps));
     for (int i=0;i<2;++i) {
         const int next=ac_movie.shown+1;
         if (next>wanted || !SDL_GetAtomicInt(&ac_movie.ring[next%3].ready)) break;

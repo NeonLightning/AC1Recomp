@@ -4,6 +4,11 @@
 
 int main() {
     using namespace AcAnalog;
+    Sticks center;
+    assert(!center.active("rs_left") && !center.active("ls_up") && center.active("dpad_left"));
+    for (int i=1; i<=127; ++i)
+        assert(Sticks::response(i) >= Sticks::response(i-1) && Sticks::response(i) <= i);
+    assert(Sticks::response(127)==127);
     for (const auto& l : {ac1, pp, moa}) {
         std::vector<uint8_t> m(2097152);
         uint32_t r[32]{};
@@ -27,28 +32,28 @@ int main() {
         assert(r[6]==38); // different overlay
         set(l.actor+84+l.extra,0x80000000u+l.controller);
         step(l.turn,64);
-        assert(r[6]==19 && r[5]==6);
+        assert(r[6]==14 && r[5]==6);
         r[16]=player;
         set(l.actor+204+l.extra, uint16_t(-38));
         step(l.right,64);
-        assert(value(l.actor+204+l.extra)==-19);
+        assert(value(l.actor+204+l.extra)==-14);
         step(l.pitch,64);
-        assert(value(l.elevationSpeed)==24);
+        assert(value(l.elevationSpeed)==18);
         set(l.actor+76+l.extra,0x80000000u+l.walkAction);
         set(l.stepX,0x86250002);set(l.stepZ,0xa6220004);
         r[16]=player+100+l.extra;r[17]=player+8;
         set(l.actor+8,100);
         r[2]=68;
         step(l.stepX,64);
-        assert(r[2]==84);
+        assert(r[2]==88);
         r[17]+=368;
         step(l.stepX,64);
-        assert(r[2]==84); // other actor
+        assert(r[2]==88); // other actor
         r[17]=player+8;
         step(l.stepX,127);
-        assert(r[2]==84);
+        assert(r[2]==88);
         step(l.stepX,0);
-        assert(r[2]==84);
+        assert(r[2]==88);
 
         // A shallow right deflection must steer between walking animations.
         m[l.bindings+2]=0;
@@ -62,6 +67,6 @@ int main() {
         set(l.actor+8,r[2]);
         r[2]=120;
         adjust(l,0x80000000u+l.stepZ,r,m.data(),pair);
-        assert(value(l.actor+8)==107 && r[2]==121);
+        assert(value(l.actor+8)==106 && r[2]==119);
     }
 }

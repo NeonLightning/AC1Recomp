@@ -5536,12 +5536,25 @@ static int ws_local_viewport_divider(int x0, int y0, int x1, int y1,
         x1 > x0 && y0 <= 0 && y1 >= (int)di.height;
 }
 
+/* AC combat uses a 320-wide screen-space HUD over GTE world geometry.
+ * Compress the HUD around a shared centre before widescreen presentation.
+ * Scaling shared endpoints (not widths) keeps adjacent glyphs aligned. */
+static int ws_ac_hud;
+void gpu_ws_set_ac_hud(int on) { ws_ac_hud = on; }
+static void ws_ac_hud_quad(int32_t vx[4]) {
+    for (int i = 0; i < 4; ++i) vx[i] = ws_scale_about(vx[i], 160);
+}
+
 static void gp0_exec_mono_quad(void) {
     int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
     uint16_t color = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
     int32_t vx[4], vy[4];
     for (int i = 0; i < 4; i++)
         parse_vertex(gp0_cmd_buf[1 + i], &vx[i], &vy[i]);
+    /* Energy bar and compass backing. Leave world and full-screen quads alone. */
+    if (ws_ac_hud && (gp0_cmd_buf[0] == 0x283250a0u || gp0_cmd_buf[0] == 0x283c9646u ||
+                      gp0_cmd_buf[0] == 0x2a101010u) && ws_active())
+        ws_ac_hud_quad(vx);
     if (vx[0] == vx[2] && vx[1] == vx[3] && vy[0] == vy[1] && vy[2] == vy[3] &&
         ws_local_viewport_divider(vx[0], vy[0], vx[1], vy[2], color, semi_trans)) {
         gr_wide_disable_target();
@@ -5890,6 +5903,10 @@ static void gp0_exec_textured_quad(void) {
     int rej_a = gpu_triangle_rejected(vx, vy, 0, 1, 2);
     int rej_b = gpu_triangle_rejected(vx, vy, 2, 1, 3);
     if (rej_a && rej_b) return;
+
+    /* The radar, compass, text and gauge share a texture page and palette. */
+    if (ws_ac_hud && clut == 0x7d10u && tpage == 0x3eu && ws_active())
+        ws_ac_hud_quad(vx);
 
     /* Widescreen: tagged billboard quads carry CPU-computed pixel offsets the
      * GTE squash never saw — re-squash every X around the prim's anchor. */
@@ -8164,6 +8181,8 @@ static void gpu_write_gp0_body(uint32_t val) {
         }
         int32_t x, y;
         parse_vertex(val, &x, &y);
+        /* Lock box and radar lines use the same HUD coordinates. */
+        if (ws_ac_hud && ws_active()) x = ws_scale_about(x, 160);
         x += draw_offset_x; y += draw_offset_y;
         if (polyline_has_prev &&
             !psx_gpu_line_oversize(polyline_prev_x, polyline_prev_y, x, y)) {

@@ -1,5 +1,14 @@
 #include "audio_sync.h"
 #include "audio_catchup.h"
+
+#ifdef _WIN32
+// Request the discrete GPU on hybrid Windows systems. The OS and user
+// graphics preferences still decide which adapter hosts the GL context.
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
 /* main.cpp — Phase 3 runtime entry point.
  *
  * Loads BIOS ROM, initializes CPU state + SDL display, calls into
@@ -89,6 +98,7 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #define STBI_NO_STDIO
 #include "../third_party/stb_image.h"
 #include "gpu_vk_renderer.h"
+#include "gpu_fmv_hd.h"
 #include "frame_pacing.h"
 #include "present_sync.h"
 #include "latency_ring.h"
@@ -1110,6 +1120,8 @@ static const AcCheats::Profile* ac_cheat_profile;
 static int ac_floor_override = PSX_IR_UNSET;
 static int ac_fmv_override = -1;
 static std::atomic<int> ac_movies_on{0};
+static std::atomic<int> ac_lock_30fps{0};
+extern "C" int ac_movie_output_fps(void) { return ac_lock_30fps.load() ? 30 : 60; }
 extern "C" int ac_menu_movies_enabled(void) { return ac_movies_on.load(); }
 #include "../../../launcher/hard_lock.hpp"
 // -1 hides this control on unsupported discs and in multiplayer.
@@ -1160,7 +1172,21 @@ static void ac_input_step(CPUState* cpu, uint32_t pc) {
         }
     }
 }
+extern "C" uint8_t psx_input_sites[1024];
 static void ac_refresh_input_step(void) {
+    std::memset(psx_input_sites, 0, sizeof psx_input_sites);
+    auto include = [](uint32_t pc) { psx_input_sites[(pc >> 2) & 1023u] = 1; };
+    if (ac_native_analog) {
+        const auto& a = *ac_native_analog;
+        for (auto pc : {a.turn, a.pitch, a.left, a.right, a.stepX, a.stepZ}) include(pc);
+    }
+    if (ac_hard_lock_setting.load() == 1 && ac_hard_lock.profile) {
+        for (int i = 0; i < ac_hard_lock.profile->count; ++i) {
+            const auto& l = *ac_hard_lock.profile->layouts[i];
+            for (auto pc : {l.tick_pc, l.pitch_add_pc, l.turn_add_pc, l.pivot_l_pc,
+                            l.pivot_r_pc, l.cam3p_pc, l.cam1p_pc}) include(pc);
+        }
+    }
     psx_input_step = (ac_native_analog ||
                       ac_hard_lock_setting.load(std::memory_order_relaxed) == 1)
                          ? ac_input_step
@@ -1168,7 +1194,7 @@ static void ac_refresh_input_step(void) {
 }
 static int ac_input_slice(CPUState* cpu, uint32_t pc, uint32_t cycles, int effects) {
     if (psx_slice_block_impl(cpu, pc, cycles, effects)) return 1;
-    ac_input_step(cpu,pc);
+    if (psx_input_sites[(pc >> 2) & 1023u]) ac_input_step(cpu,pc);
     return 0;
 }
 #ifdef AC1_RETROACHIEVEMENTS
@@ -6480,7 +6506,8 @@ static uint16_t controller_pad_buttons(const ControllerMap& map,
                                        SDL_GameController* h,
                                        bool suppress_stick_axes,
                                        int deadzone_raw,
-                                       uint32_t claimed_buttons = 0) {
+                                       uint32_t claimed_buttons = 0,
+                                       const AcAnalog::Sticks* sticks = nullptr) {
     uint16_t buttons = 0xFFFF;  /* all released */
     if (!h) return buttons;
     for (const auto& entry : map) {
@@ -6502,7 +6529,10 @@ static uint16_t controller_pad_buttons(const ControllerMap& map,
             }
         }
         for (const auto& source : entry.sources) {
-            if (suppress_stick_axes && source_is_stick_axis(source)) continue;
+            // A raw axis can cross the deadzone before its rescaled byte
+            // leaves center. A digital fold at zero magnitude gives full speed.
+            if ((suppress_stick_axes || (sticks && !sticks->active(entry.ini_name))) &&
+                source_is_stick_axis(source)) continue;
             /* A host button claimed by a direct shortcut never reaches the
              * guest (psx_hotkey_pad.h). */
             if (claimed_buttons &&
@@ -6543,12 +6573,13 @@ static void axes_to_pad_pair(int16_t vx, int16_t vy, uint8_t* obx, uint8_t* oby,
 
 /* Buttons for a player's selected device (0xFFFF = none pressed). `player` is
  * 1..5 — selects which keybinds.ini section drives a keyboard port. */
-static uint16_t pad_buttons_for(const PlayerInput& p, int player, bool suppress_stick_axes) {
+static uint16_t pad_buttons_for(const PlayerInput& p, int player, bool suppress_stick_axes,
+                                const AcAnalog::Sticks* sticks = nullptr) {
     if (p.kind == 1) return pad_from_keyboard(player, suppress_stick_axes);
     if (p.kind == 2)
         return controller_pad_buttons(controller_map_for(p), p.handle,
                                       suppress_stick_axes, p.deadzone,
-                                      player == 1 ? g_p1_claimed_buttons : 0u);
+                                      player == 1 ? g_p1_claimed_buttons : 0u, sticks);
     return 0xFFFF;
 }
 
@@ -7305,11 +7336,13 @@ static int capture_pad_slot_view(int s, PsxNetPad* out, bool guarded,
         return 1;
     }
 
+    const AcAnalog::Sticks* sticks = nullptr;
     if (!s && !host_view && ac_native_analog && dual_analog_buttons && src.device &&
         p.kind==2 && !p.steering_wheel && !eff_analog && !sio1_link_active) {
         uint8_t axes[4];
         pad_sticks_for(p,player,axes);
         ac_axes.sample(axes);
+        sticks = &ac_axes;
     }
     /* Buttons: merge the assigned device with the keyboard (PSX pad word is
      * active-low, so AND combines "pressed on either source"). In dev mode P1
@@ -7322,7 +7355,7 @@ static int capture_pad_slot_view(int s, PsxNetPad* out, bool guarded,
      * movement or centre drift. Digital mode keeps the stick->D-pad fold. */
     const bool suppress_stick = (eff_analog != 0) || p.steering_wheel ||
                                 host_view;
-    uint16_t btn = src.device ? pad_buttons_for(p, player, suppress_stick)
+    uint16_t btn = src.device ? pad_buttons_for(p, player, suppress_stick, sticks)
                               : (uint16_t)0xFFFF;
     /* kind==1 already consumed the binds inside pad_buttons_for — ANDing the
      * same word twice is idempotent, so this stays a plain source check. */
@@ -10143,6 +10176,11 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             const double fps = (double)(s_frame_count - s_fps_last_frame) / seconds;
             const double speed = fps / guest_video_standard_hz();
             double display_fps = 0.0;
+            if (ac_lock_30fps.load()) {
+                PsxPresentCadence cadence{};
+                psx_video_telemetry_cadence(1000, 0, &cadence);
+                display_fps = cadence.fps;
+            }
             if (g_frame_interpolation && g_gl_active) {
                 display_fps = g_frame_interpolation_fps > 0
                     ? (double)g_frame_interpolation_fps
@@ -10804,6 +10842,13 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             s_netplay_present_sim_watermark = sim;
     }
 
+    // Both game logic and the pacer still run every NTSC vblank. Only omit
+    // alternate scanouts. Turbo and rollback have their own presentation rules.
+    if (ac_lock_30fps.load() && (s_frame_count & 1u) && !s_force_present_after_load &&
+        !manual_turbo_active && !turbo_loads_active && !fmv_skip_active &&
+        !psx_netplay_is_resimulating() && !psx_selfcheck_resim_active())
+        return ep;
+
     /* ---- Display from our VRAM ---- */
     /* Canonical presentation/present span. It starts here and ends at function
      * exit, so skipped presents still contribute; pacer is measured above. */
@@ -10825,6 +10870,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         GpuDisplayInfo di;
         gpu_get_display_info(&di);
         depth24_frame = di.depth24 != 0;
+        if (g_vk_active && !depth24_frame) vk_renderer_present_movie(nullptr);
         depth24_cutover_tick(depth24_frame ? 1 : 0);
         if (di.disabled || di.width == 0 || di.height == 0) {
             present_ring_commit(PRES_PATH_BLANK, (uint16_t)di.width,
@@ -11009,6 +11055,13 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          * window has no SDL_Renderer, so we must never fall through below. */
         if (g_vk_active && !local_viewport_crop) {
             if (di.depth24) {
+                const FmvHdTimeline movie = {psx_cycle_count, s_frame_count, s_fmv_timeline_epoch,
+                    cdrom_get_stream_generation(), cdrom_get_stream_start_lba(),
+                    cdrom_get_delivered_lba(), mdec_get_decode_count()};
+                if (vk_renderer_present_movie(&movie)) {
+                    netplay_note_present();
+                    return ep;
+                }
                 /* 24-bit (FMV): packed RGB lives in the CPU mirror — do NOT
                  * sync_cpu (FBO readback clobbers RGB888). Batch per-scanline
                  * (see gpu_depth24_present_row) instead of a per-pixel call
@@ -11726,7 +11779,6 @@ static int debug_toggle_key(int key, char *out, int cap) {
         break;
     case SDLK_3: {
         const bool wide = g_video_aspect_num * 3 != g_video_aspect_den * 4;
-        if (!wide) psx_ws_set_native_wide(1);
         const int ok = wide ? psx_debug_display_aspect(4, 3, 0) : psx_debug_display_aspect(16, 9, 0);
         std::snprintf(msg, sizeof msg, "Widescreen: %s%s", wide ? "off (4:3)" : "16:9 native-wide (engine only)",
                       ok ? "" : " [refused]");
@@ -12145,6 +12197,14 @@ extern "C" int psx_dynres_status_json(char *out, int cap) {
 
 
 static void sdl_vblank_present(void) {
+    // Menu and movie overlays reuse packet memory. Only correct the HUD
+    // while a known single-player combat overlay owns the player actor.
+    bool combat = false;
+    if (ac_hard_lock.profile && g_psx_ram && !sio1_link_active && !psx_netplay_active()) {
+        for (int i = 0; i < ac_hard_lock.profile->count; ++i)
+            combat |= AcHardLock::Session::overlay_valid(*ac_hard_lock.profile->layouts[i], g_psx_ram);
+    }
+    gpu_ws_set_ac_hud(combat);
     const int camera = ac_camera_step.load(std::memory_order_relaxed);
     if (camera >= 0 && fntrace_is_game_started() && !sio1_link_active &&
         !psx_netplay_active() && !psx_netplay_is_resimulating())
@@ -18796,6 +18856,12 @@ void ovl_session_service(void) {
     }
     const int hl_val = g_ovl_sess_hard_lock.exchange(-1);
     if (hl_val >= 0 && ac_hard_lock_setting.load() >= 0) {
+        if (hl_val && !ac_hard_lock_setting.load()) {
+#ifdef AC1_RETROACHIEVEMENTS
+            Achievements::stop_game();
+#endif
+            host_osd_push("Target Assist enabled. Achievements paused for this session.", 5000);
+        }
         ac_hard_lock_setting.store(hl_val);
         ac_hard_lock_user_pref = (hl_val != 0);
         if (!hl_val) {
@@ -22590,6 +22656,7 @@ session_reboot:
     if (const char* e = std::getenv("PSX_TEXTURE_LOD")) g_video_texture_lod = std::atoi(e);
     if (const char* e = std::getenv("PSX_ANISO")) g_video_aniso = std::atoi(e);
     gl_renderer_set_texture_lod(g_video_texture_lod, g_video_aniso);
+    vk_renderer_set_texture_lod(g_video_texture_lod, g_video_aniso);
     if (const char* e = std::getenv("PSX_ACCURATE_BLENDING")) g_video_accurate_blending = (*e && *e != '0');
     gl_renderer_set_accurate_blending(g_video_accurate_blending);
     gl_renderer_set_dithering(g_video_dithering);
@@ -22747,6 +22814,8 @@ session_reboot:
     ac_fmv_override = -1;
     const char* ac_video_dir = std::getenv("AC1_VIDEO_DIR");
     ac_movies_on = ac_video_dir && *ac_video_dir;
+    const char* lock30 = std::getenv("AC1_LOCK_30FPS");
+    ac_lock_30fps = lock30 && !std::strcmp(lock30, "1");
     cdrom_init(disc_path_str.empty() ? NULL : disc_path_str.c_str());
 
     /* A disc was requested but nothing mounted. cdrom_init() is non-fatal here
@@ -22899,9 +22968,15 @@ session_reboot:
             if (game_id=="SLUS-01030") ac_analog_layout=&AcAnalog::moa;
         }
         if (analog && !std::strcmp(analog,"1")) ac_native_analog = ac_analog_layout;
-        if (game_id == "SLUS-00670" && !net_cfg.enabled && !sio1_link_active &&
-            ident.detected_serial == game_id) {
-            ac_hard_lock.profile = &AcHardLock::pp_profile;
+        // Reuse the disc, serial and single-player checks above.
+        if (ac_analog_layout == &AcAnalog::ac1) ac_hard_lock.profile = &AcHardLock::ac1_profile;
+        if (ac_analog_layout == &AcAnalog::pp) ac_hard_lock.profile = &AcHardLock::pp_profile;
+        // EX Arena may boot directly from Disc 2 instead of swapping from Disc 1.
+        if (ac_analog_layout == &AcAnalog::moa ||
+            (!net_cfg.enabled && !sio1_link_active && game_id == "SLUS-01030" &&
+             ident.detected_serial == "SLUS-01081"))
+            ac_hard_lock.profile = &AcHardLock::moa_profile;
+        if (ac_hard_lock.profile) {
             ac_hard_lock_setting = ac_hard_lock_user_pref ? 1 : 0;
         }
         ac_refresh_input_step();
@@ -23475,12 +23550,12 @@ session_reboot:
     }
     /* Register vblank presentation callback. */
     gpu_set_vblank_callback(sdl_vblank_present);
-    if (ac_cheats.flags) {
+    if (ac_cheats.flags || ac_hard_lock_setting.load() == 1) {
         std::fprintf(stdout, "AC1Recomp: cheats enabled for %s, achievements paused\n", game_id.c_str());
         host_osd_push("Cheats enabled. Achievements paused for this session.", 5000);
     }
 #ifdef AC1_RETROACHIEVEMENTS
-    if (!g_headless && !ac_cheats.flags) Achievements::start(resolved_disc.string());
+    if (!g_headless && !ac_cheats.flags && ac_hard_lock_setting.load() != 1) Achievements::start(resolved_disc.string());
 #endif
 
 

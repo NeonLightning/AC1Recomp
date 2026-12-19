@@ -23,30 +23,30 @@ void setup_layout(std::vector<uint8_t>& m, const Layout& l) {
     put32(m, l.pitch_add_pc, l.pitch_add_insn);
     put32(m, l.turn_add_pc, l.turn_add_insn);
     put32(m, l.pivot_l_pc, l.pivot_insn);
-    put32(m, l.pivot_r_pc, l.pivot_insn);
+    put32(m, l.pivot_r_pc, l.right_insn ? l.right_insn : l.pivot_insn);
     put32(m, l.cam3p_pc, l.cam3p_insn);
     put32(m, l.cam1p_pc, l.cam1p_insn);
     if (l.active_state_ptr) put32(m, l.active_state_ptr, 0x80000000u | l.state);
-    put16(m, l.state + 630, 8650);     // starter Head HD-X1487 radar range
-    put16(m, l.state + 632, 0x8300);
-    put16(m, l.state + 0x28c, 0x0003); // exclusion mask bits
-    m[l.state + 734] = 2;              // 2 weapon slots (Rifle + Small Missiles)
-    put16(m, l.state + 736 + 20, 6100);
-    put16(m, l.state + 736 + 62 + 20, 8000);
+    put16(m, l.state + l.ap - 2, 8650);     // starter Head HD-X1487 radar range
+    put16(m, l.state + l.ap, 0x8300);
+    put16(m, l.state + l.ap + 20, 0x0003); // exclusion mask bits
+    m[l.state + l.weapon_count] = 2;              // 2 weapon slots (Rifle + Small Missiles)
+    put16(m, l.state + l.weapons + 20, 6100);
+    put16(m, l.state + l.weapons + 62 + 20, 8000);
 
-    // Default Project Phantasma bindings at state + 0x296
+    // Test bindings
     const uint16_t binds[12] = {
         0x1000, 0x4000, 0x8000, 0x2000, 0x0010, 0x0040,
         0x0080, 0x0020, 0x0004, 0x0001, 0x0008, 0x0002
     };
-    for (int i = 0; i < 12; ++i) put16(m, l.state + 0x296 + i * 2, binds[i]);
+    for (int i = 0; i < 12; ++i) put16(m, l.state + l.ap + 30 + i * 2, binds[i]);
 
     // Player actor (slot 0)
     put32(m, l.actor_base, 0x801E01E0u);
-    put32(m, l.actor_base + 0x54, 0x80000000u | l.controller_pc);
+    put32(m, l.actor_base + 0x54 + l.actor_extra, 0x80000000u | l.controller_pc);
     put16(m, l.actor_base + 0x36, 1);      // team 1
-    put16(m, l.actor_base + 0x6c, 212);    // height
-    put16(m, l.actor_base + 0x160, 33536); // AP
+    put16(m, l.actor_base + 0x6c + l.actor_extra, 212);    // height
+    put16(m, l.actor_base + 0x160 + l.actor_extra, 33536); // AP
 
     if (l.vis_mask) {
         for (int i = 0; i < 8; ++i) put32(m, l.vis_mask + i * 4, 0xFFFFFFFFu);
@@ -65,8 +65,8 @@ void set_actor(std::vector<uint8_t>& m, const Layout& l, int slot,
     put16(m, a + 0x16, 1);
     put16(m, a + 0x36, team);
     put16(m, a + 0x38, flags);
-    put16(m, a + 0x6c, h);
-    put16(m, a + 0x160, 5000);
+    put16(m, a + 0x6c + l.actor_extra, h);
+    put16(m, a + 0x160 + l.actor_extra, 5000);
 }
 
 void test_basic_divorce_and_auto_aim(const Layout& l) {
@@ -287,14 +287,15 @@ void test_target_switch_and_break_and_death() {
     assert(!s.is_locked());
 }
 
-void test_arena_p2_isolation_and_guards() {
-    const Layout& l = pp_arena;
+void test_arena_p2_isolation_and_guards(const Profile& profile, uint32_t p2_offset) {
+    assert(profile.count == 2);
+    const Layout& l = *profile.layouts[1];
     std::vector<uint8_t> m(2 * 1024 * 1024);
     setup_layout(m, l);
     set_actor(m, l, 1, 500, -300, 1000, 0);
 
     Session s;
-    s.profile = &pp_profile;
+    s.profile = &profile;
     HostControls hc;
     uint32_t r[32]{};
     const uint8_t neutral[4] = {128, 128, 128, 128};
@@ -306,16 +307,31 @@ void test_arena_p2_isolation_and_guards() {
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(s.is_locked() && s.locked_slot == 1);
 
+    for (auto pc : {l.cam3p_pc, l.cam1p_pc}) {
+        put32(m, l.cam_struct + 44, 0);
+        s.step(pc, r, m.data(), hc);
+        assert(get32(m, l.cam_struct + 44) != 0);
+    }
+
     // When Arena switches active_state_ptr to P2 (AI opponent), pitch_add_pc must NOT touch P1!
-    put32(m, l.active_state_ptr, 0x80000000u | (l.state + 0x3A8));
-    put16(m, l.state + 546, 48);
+    put32(m, l.active_state_ptr, 0x80000000u | (l.state + p2_offset));
+    put16(m, l.state + l.pitch + 2, 48);
     s.step(0x80000000u | l.pitch_add_pc, r, m.data(), hc);
-    assert(gets16(m, l.state + 546) == 48);
+    assert(gets16(m, l.state + l.pitch + 2) == 48);
+
+    put32(m, l.cam_struct + 44, 0);
+    s.step(l.cam3p_pc, r, m.data(), hc);
+    assert(get32(m, l.cam_struct + 44) == 0);
 
     // When replay flag is set, lock must disengage.
     put32(m, l.active_state_ptr, 0x80000000u | l.state);
     m[l.replay_flag] = 1;
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+    assert(!s.is_locked());
+    m[l.replay_flag] = 0;
+    put32(m, l.cam_mode_addr, 1);
+    hc.note_middle_click();
+    s.step(l.tick_pc, r, m.data(), hc);
     assert(!s.is_locked());
 }
 
@@ -406,10 +422,34 @@ void test_ac6_range_fov_and_los_rules() {
 } // namespace
 
 int main() {
+    for (auto* profile : {&ac1_profile, &moa_profile}) {
+        const auto& l = *profile->layouts[0];
+        std::vector<uint8_t> m(2097152);
+        setup_layout(m, l);
+        set_actor(m, l, 1, 300, 0, 2000, 0);
+        Session session{};
+        session.profile = profile;
+        HostControls controls{};
+        uint32_t regs[32]{};
+        auto tick = [&]{ session.step(l.tick_pc, regs, m.data(), controls); };
+        tick();
+        controls.note_middle_click();
+        tick();
+        assert(session.is_locked() && session.locked_slot == 1);
+        assert(get32(m, l.state + l.input) & 0x2000);
+        session.step(l.cam3p_pc, regs, m.data(), controls);
+        assert(get32(m, l.cam_struct + 44) != 0);
+        put32(m, l.lock_flags, 0x400);
+        tick();
+        assert(!session.is_locked());
+        put32(m, l.actor_base + 0x54 + l.actor_extra, 0);
+        assert(!Session::overlay_valid(l, m.data()));
+    }
     test_basic_divorce_and_auto_aim(pp_mission);
     test_basic_divorce_and_auto_aim(pp_arena);
     test_target_switch_and_break_and_death();
-    test_arena_p2_isolation_and_guards();
+    test_arena_p2_isolation_and_guards(pp_profile, 0x3a8);
+    test_arena_p2_isolation_and_guards(moa_profile, 0x3a0);
     test_ac6_range_fov_and_los_rules();
     std::puts("test_hard_lock: ALL PASSED");
     return 0;

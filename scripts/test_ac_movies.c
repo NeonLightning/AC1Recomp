@@ -9,9 +9,14 @@
 #include "../psxrecomp/runtime/src/ac_movies.h"
 
 static int movies_enabled = 1;
+static int requested_fps = 60;
+int ac_movie_output_fps(void) { return requested_fps; }
 int ac_menu_movies_enabled(void) { return movies_enabled; }
 
 int main(int argc, char **argv) {
+    const int output_fps = argc == 3 ? atoi(argv[2]) : 60;
+    requested_fps = output_fps;
+    assert(output_fps == 30 || output_fps == 60);
     assert(SDL_Init(0));
     FmvHdImage image;
     FmvHdTimeline t={.stream_lba=157932};
@@ -23,18 +28,23 @@ int main(int argc, char **argv) {
     assert(ac_movie_lookup(t,&image) && image.w>0 && image.h>0);
     uint64_t first=image.serial;
     assert(ac_movie_lookup(t,&image) && image.serial==first);
-    // The fixture alternates light and dark on every source frame.
+    // The fixture alternates light and dark at the expected output cadence.
     // Sample exactly one second of guest time, independent of host speed.
-    if (argc == 2) {
+    if (argc >= 2) {
         const int source_fps = atoi(argv[1]);
-        for (int frame = 0; frame < 60; ++frame) {
-            t.cycle = frame * (33868800 / 60);
+        for (int frame = 0; frame < output_fps; ++frame) {
+            // Display changes must not reinterpret frames queued by FFmpeg.
+            if (frame == output_fps / 2) requested_fps = output_fps == 30 ? 60 : 30;
+            t.cycle = frame * (33868800 / output_fps);
             for (int i = 0; i < 2000 && image.serial < first + frame; ++i) {
                 SDL_Delay(1);
                 assert(ac_movie_lookup(t, &image));
             }
             assert(image.serial == first + frame);
-            assert((image.rgba[0] > 128) == ((frame * source_fps / 60) & 1));
+            // For 60 -> 30 the fixture changes every pair of source frames.
+            int source_frame = ((2 * frame + 1) * source_fps - 1) / (2 * output_fps);
+            if (source_fps == 60 && output_fps == 30) source_frame /= 2;
+            assert((image.rgba[0] > 128) == (source_frame & 1));
             // Repeated presents while paused must not consume a frame.
             assert(ac_movie_lookup(t, &image) && image.serial == first + frame);
         }
@@ -44,7 +54,7 @@ int main(int argc, char **argv) {
     }
     ++t.epoch;
     ac_movie_lookup(t,&image);
-    assert(ac_movie.epoch==1 && ac_movie.origin==t.cycle);
+    assert(ac_movie.epoch==1 && ac_movie.origin==t.cycle && ac_movie.fps==requested_fps);
     t.stream_lba=158787; // Live Undub, only the original filename exists.
     for (int i=0; i<3000 && !ac_movie_lookup(t,&image); ++i) SDL_Delay(2);
     assert(ac_movie_lookup(t,&image) && strstr(ac_movie.path,"157932."));

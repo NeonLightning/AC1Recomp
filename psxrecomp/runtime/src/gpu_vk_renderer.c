@@ -42,6 +42,8 @@ void vk_renderer_shutdown(void) {}
 int  vk_renderer_present_vram(int a,int b,int c,int d,int e,int f){(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;return 0;}
 int  vk_renderer_present_wide(int a,int b,int c,int d){(void)a;(void)b;(void)c;(void)d;return 0;}
 void vk_renderer_present_cpu(const uint32_t*p,int w,int h,int l,int f){(void)p;(void)w;(void)h;(void)l;(void)f;}
+void vk_renderer_set_texture_lod(int mode, int aniso) { (void)mode; (void)aniso; }
+int vk_renderer_present_movie(const struct FmvHdTimeline *t){(void)t;return 0;}
 void vk_renderer_present_blank(void){}
 void vk_renderer_present_held(void){}
 void vk_renderer_sync_cpu(void){}
@@ -55,6 +57,8 @@ const GpuRenderBackend *vk_backend_get(void) { return 0; }
 
 #include "presentation_vk.h"
 #include "psx_sdl.h"
+#include "gpu_fmv_hd.h"
+#include "ac_movies.h"
 #if defined(PSX_SDL3)
 #include <SDL3/SDL_vulkan.h>
 #else
@@ -274,6 +278,10 @@ static int        s_ready;                /* full pipeline ready (Phase 2+) */
 static int        s_ctx_ok;              /* instance/device/swapchain up */
 
 static int        s_texfilter;
+static int        s_lod_taps, s_tb_lod;
+void vk_renderer_set_texture_lod(int mode, int aniso) {
+    s_lod_taps = mode ? (aniso < 1 ? 1 : aniso > 16 ? 16 : aniso) : 0;
+}
 
 /* ---- geometry / render targets ----------------------------------------- */
 static VkImageView     s_vram_view;       /* RGBA8 hr render target view */
@@ -1112,7 +1120,7 @@ typedef struct { float shift, xoff, xhalf; } GeoPush;          /* 12 bytes */
 typedef struct {
     float shift, xoff, xhalf;        /* 0,4,8 */
     int   semipass, maskset, filter; /* 12,16,20 */
-    int   _pad[2];                   /* 24,28 -> ivec4 16-byte align */
+    int   lod_taps, _pad;            /* 24,28 -> ivec4 16-byte align */
     int   twin[4];                   /* 32..47 */
 } TexPush;                           /* 48 bytes */
 typedef struct {
@@ -1574,6 +1582,7 @@ static int vk_geometry_source(int x, int y, int w, int h, int force_4_3,
                               int crop[4], VkImage *image, VkImageView *view,
                               VkImageLayout **layout);
 void vk_renderer_shutdown(void) {
+    ac_movie_stop();
     if (!s_dev) return;
     p_vkDeviceWaitIdle(s_dev);
     held.mode = 0;
@@ -2160,7 +2169,7 @@ static VkImageLayout  s_cpres_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 static VkBuffer       s_cpres_buf  = VK_NULL_HANDLE;
 static VkDeviceMemory s_cpres_mem  = VK_NULL_HANDLE;
 static void          *s_cpres_map  = NULL;
-static int            s_cpres_w = 0, s_cpres_h = 0;
+static int            s_cpres_w = 0, s_cpres_h = 0, s_cpres_rgba = 0;
 
 static void cpres_cache_free(void) {
     if (s_cpres_img)  { p_vkDestroyImage(s_dev, s_cpres_img, NULL);  s_cpres_img = VK_NULL_HANDLE; }
@@ -2174,27 +2183,28 @@ static void cpres_cache_free(void) {
     s_cpres_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 }
 
-void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
-                             int linear, int force_4_3) {
-    (void)force_4_3;
+/* FFmpeg delivers RGBA, the original PSX scanout is BGRA. Keep the native
+ * byte order in staging and let the Vulkan blit perform format conversion. */
+static int present_pixels(const void *pixels, int src_w, int src_h,
+                          int linear, int force_4_3, int rgba) {
     vk_geometry_invalidate();
     held.mode = 0;
-    if (!s_ctx_ok || !pixels || src_w <= 0 || src_h <= 0) { vk_renderer_present_blank(); return; }
+    if (!s_ctx_ok || !pixels || src_w <= 0 || src_h <= 0) { return 0; }
     flush_tex_batch(); flush_geometry(); gpu_sync();
 
-    if (s_cpres_w != src_w || s_cpres_h != src_h) {
+    if (s_cpres_w != src_w || s_cpres_h != src_h || s_cpres_rgba != rgba) {
         p_vkQueueWaitIdle(s_queue);      /* old resources may be in flight */
         cpres_cache_free();
         if (!make_staging((VkDeviceSize)src_w * src_h * 4,
                           &s_cpres_buf, &s_cpres_mem, &s_cpres_map)) {
-            vk_renderer_present_blank(); return;
+            return 0;
         }
-        if (!make_image(VK_FORMAT_B8G8R8A8_UNORM, src_w, src_h,
+        if (!make_image(rgba ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM, src_w, src_h,
                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                         VK_IMAGE_ASPECT_COLOR_BIT, &s_cpres_img, &s_cpres_imem, NULL)) {
-            cpres_cache_free(); vk_renderer_present_blank(); return;
+            cpres_cache_free(); return 0;
         }
-        s_cpres_w = src_w; s_cpres_h = src_h;
+        s_cpres_rgba = rgba; s_cpres_w = src_w; s_cpres_h = src_h;
         s_cpres_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     }
     memcpy(s_cpres_map, pixels, (size_t)src_w * src_h * 4);
@@ -2202,7 +2212,7 @@ void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
     VkImage img = s_cpres_img;
 
     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
-    if (!acquire_present(&sc, &cb, &idx, &fr)) return;
+    if (!acquire_present(&sc, &cb, &idx, &fr)) return 1;
     img_to(cb, img, &s_cpres_layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkBufferImageCopy bc = {0};
     bc.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; bc.imageSubresource.layerCount = 1;
@@ -2216,9 +2226,11 @@ void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
     sc_clear_black(cb, sc);
 
     VkOffset3D dst[2];
-    letterbox((int)s_sc_extent.width, (int)s_sc_extent.height, force_4_3 ? 4 : s_aspect_num, force_4_3 ? 3 : s_aspect_den, dst);
+    letterbox((int)s_sc_extent.width, (int)s_sc_extent.height,
+              rgba ? src_w : (force_4_3 ? 4 : s_aspect_num),
+              rgba ? src_h : (force_4_3 ? 3 : s_aspect_den), dst);
     /* Short GP1(07h) bands: letterbox inside the 4:3 rect (see GL present). */
-    if (src_h > 0 && src_h < 240) {
+    if (!rgba && src_h < 240) {
         int box_h = dst[1].y - dst[0].y;
         int content_h = (box_h * src_h) / 240;
         if (content_h < 1) content_h = 1;
@@ -2235,11 +2247,23 @@ void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
                      1, &blit, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     finish_present(cb, sc, idx, fr);
 
-    /* Cached resources are rewritten next frame: wait for this frame's copy +
-     * blit to complete first (FMV cadence is 15-24 fps; one idle-wait per
-     * movie frame is cheap, and it is what makes the persistent staging safe). */
+    /* Finish the blit before reusing the mapped staging buffer. */
     p_vkQueueWaitIdle(s_queue);
     perf_snapshot_present();
+    return 1;
+}
+
+void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
+                             int linear, int force_4_3) {
+    if (!present_pixels(pixels, src_w, src_h, linear, force_4_3, 0))
+        vk_renderer_present_blank();
+}
+
+int vk_renderer_present_movie(const FmvHdTimeline *timeline) {
+    if (!timeline) { ac_movie_stop(); return 0; }
+    FmvHdImage image;
+    if (!ac_movie_lookup(*timeline, &image)) return 0;
+    return present_pixels(image.rgba, image.w, image.h, 1, 0, 1);
 }
 
 /* Only skip mirror draws if the same center is restored at scanout.
@@ -3354,7 +3378,7 @@ static void flush_tex_batch(void) {
     p_vkCmdBindVertexBuffers(cb, 0, 1, &s_tbuf, &off);
     TexPush tp = {0};
     tp.shift = px_shift(); tp.xoff = 0.0f; tp.xhalf = 512.0f;
-    tp.maskset = s_tb_mask; tp.filter = s_tb_filter;
+    tp.maskset = s_tb_mask; tp.filter = s_tb_filter; tp.lod_taps = s_tb_lod;
     tp.twin[0] = s_tb_twin[0]; tp.twin[1] = s_tb_twin[1]; tp.twin[2] = s_tb_twin[2]; tp.twin[3] = s_tb_twin[3];
     if (semi < 0) {
         /* OPAQUE batch: the STP bit does not gate COLOUR (every texel is
@@ -3430,6 +3454,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
     if (!s_ready) return;
     int lim_buf[4];
     int uv_buf[6];
+    const int lod = lim ? 0 : s_lod_taps; /* Rect sprites use original sampling. */
     if (!lim) {
         /* Poly path: exact sampled bounds from the ORIGINAL uvs, then the
          * center-sampling mirror compensation (rect prims arrive with their
@@ -3456,7 +3481,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
     int isolate = (semi >= 0);
     if (s_tcount > 0 &&
         (isolate || semi != s_tb_semi || s_mask_set != s_tb_mask || s_mask_check != s_tb_check ||
-         s_texfilter != s_tb_filter ||
+         s_texfilter != s_tb_filter || lod != s_tb_lod ||
          twx != s_tb_twin[0] || twy != s_tb_twin[1] || tox != s_tb_twin[2] || toy != s_tb_twin[3]))
         flush_tex_batch();
     if (s_tbase + s_tcount + 3 > VK_TBUF_VERTS) {
@@ -3465,7 +3490,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
             gpu_sync();   /* buffer exhausted: wait idle, cursors recycle to 0 */
     }
     if (s_tcount == 0) {
-        s_tb_semi = semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter;
+        s_tb_semi = semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter; s_tb_lod = lod;
         s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
     }
     int bx0 = xs[0], bx1 = xs[0], by0 = ys[0], by1 = ys[0];

@@ -291,6 +291,10 @@ static void cheat_controls(int game) {
     using namespace AcCheats;
     unsigned& flags = g_cheats[game];
     ImGui::TextColored(kCyan, "Cheats");
+    bool assist = g_common.hard_lock != 0;
+    if (ImGui::Checkbox("Target Assist (all games)", &assist)) g_common.hard_lock = assist;
+    ImGui::TextWrapped("Independent of Enable cheats. Press R3 or middle mouse to lock or release. Flick the right stick or move the mouse to switch enemies. Pauses achievements.");
+    ImGui::Separator();
     ImGui::TextWrapped("%s only. Changes apply next launch.", kGames[game].title);
     ImGui::TextWrapped("Single player only. Active cheats pause RetroAchievements. Save to a separate slot to keep your original credits and parts.");
     ImGui::Separator();
@@ -305,7 +309,7 @@ static void cheat_controls(int game) {
     if (profiles[game].allowed & Weak)
         ImGui::CheckboxFlags(game == 0 ? "Weak enemies" : "Weak arena opponent", &flags, Weak);
     ImGui::EndDisabled();
-    if (ImGui::Button("Clear cheats")) flags = 0;
+    if (ImGui::Button("Clear cheats")) { flags = 0; g_common.hard_lock = 0; }
 }
 
 static fs::path game_mod_folder(int game) {
@@ -327,11 +331,14 @@ static void fmv_controls(int game) {
     ImGui::TextColored(kCyan, "FMV replacements");
     bool load = g_common.movies != 0;
     if (ImGui::Checkbox("Load replacement FMVs", &load)) g_common.movies = load;
+    bool lock30 = g_common.lock_30fps != 0;
+    if (ImGui::Checkbox("Lock to 30 FPS", &lock30)) g_common.lock_30fps = lock30;
+    ImGui::TextWrapped("Shared with Video. Limits gameplay and movies to 30 FPS without changing playback speed.");
     ImGui::TextWrapped("Shared with Video > Custom movies. MP4 and WebM use FFmpeg and keep the original game audio.");
-    if (g_common.renderer != 1 || g_common.skipfmv) {
+    if (g_common.renderer == 0 || g_common.skipfmv) {
         ImGui::TextColored(kAmber, "Playback unavailable");
-        if (ImGui::Button("Use OpenGL and disable Skip FMVs")) {
-            g_common.renderer = 1;
+        if (ImGui::Button(g_common.renderer == 0 ? "Use OpenGL and disable Skip FMVs" : "Disable Skip FMVs")) {
+            if (g_common.renderer == 0) g_common.renderer = 1;
             g_common.skipfmv = 0;
         }
     }

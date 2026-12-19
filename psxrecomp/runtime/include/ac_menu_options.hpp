@@ -6,7 +6,7 @@ enum Id {
     First = 100, Deadzone = First, Proportional, LowLatency, Speed, Toggle,
     Mipmap, Anisotropy, MovieFilter, Movies,
     Soundtrack, MusicVolume, Loop, Seamless, Normalize, Finish, Fade, Live, Shuffle, Originals,
-    Aspect, Dynamic, Floor, SpuHQ, Rewind, Depth, Interval, EnableCheats, Credits, Armor, Energy, Ammo, Parts, Plus, TimeLimit, Weak, End
+    Aspect, Dynamic, Floor, SpuHQ, Rewind, Depth, Interval, EnableCheats, Credits, Armor, Energy, Ammo, Parts, Plus, TimeLimit, Weak, Lock30, End
 };
 inline constexpr bool cheat(int id) { return id >= Credits && id <= Weak; }
 inline constexpr unsigned bit(int id) { return 1u << (id - Credits); }

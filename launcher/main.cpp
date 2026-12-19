@@ -83,7 +83,7 @@ struct CommonSettings {
     int scanlines = 0;
     int scan_strength = 50;
     int vsync = 1;  // 0 immediate, 1 on, 2 adaptive
-    int interp = 0;
+    int interp = 0, lock_30fps = 0;
     int fov = 100;  // percent
     int lowlat = 1;
     int render_thread = 1;  // OpenGL runs GPU commands on its own worker by default.
@@ -246,7 +246,7 @@ static void init_fields() {
         {"texfilter", &c.texfilter, 0, 2}, {"aa", &c.aa, 0, 1}, {"fmv", &c.fmv, 0, 3},
         {"geometry", &c.geometry, 0, 1}, {"persp", &c.persp, 0, 1}, {"screen", &c.screen, 0, 3},
         {"scanlines", &c.scanlines, 0, 1}, {"scan_strength", &c.scan_strength, 0, 100},
-        {"vsync", &c.vsync, 0, 2}, {"interp", &c.interp, 0, 1}, {"fov", &c.fov, 50, 200},
+        {"vsync", &c.vsync, 0, 2}, {"interp", &c.interp, 0, 1}, {"lock_30fps", &c.lock_30fps, 0, 1}, {"fov", &c.fov, 50, 200},
         {"lowlat", &c.lowlat, 0, 1}, {"render_thread", &c.render_thread, 0, 1},
         {"present_thread", &c.present_thread, 0, 1}, {"frame_gen", &c.frame_gen, 0, 1},
         {"rate", &c.rate, 0, 3}, {"audio", &c.audio, 0, 1},
@@ -679,7 +679,7 @@ static void apply_to_game(int g) {
     d.set("video", "scanlines", tf(c.scanlines));
     std::snprintf(buf, sizeof(buf), "%.2f", c.scan_strength / 100.0);
     d.set("video", "scanline_strength", buf);
-    d.set("video", "frame_interpolation", tf(c.interp));
+    d.set("video", "frame_interpolation", tf(c.interp && !c.lock_30fps));
     std::snprintf(buf, sizeof(buf), "%.2f", c.fov / 100.0);
     d.set("video", "fov_scale", buf);
     d.set("video", "geometry_correction", tf(c.geometry));
@@ -687,10 +687,10 @@ static void apply_to_game(int g) {
     d.set("video", "low_latency_input", tf(c.lowlat));
     // Keep the user's preference in launcher.ini when switching to another
     // backend. Write only the active pipeline to the selected game.
-    const bool threaded = c.renderer == 1 && !c.interp && c.render_thread;
+    const bool threaded = c.renderer == 1 && (!c.interp || c.lock_30fps) && c.render_thread;
     d.set("video", "render_thread", tf(threaded));
     d.set("video", "present_thread", tf(threaded && c.present_thread));
-    d.set("video", "frame_generation", tf(threaded && c.frame_gen));
+    d.set("video", "frame_generation", tf(threaded && c.frame_gen && !c.lock_30fps));
     d.set("video", "fast_boot", tf(c.fastboot));
     d.set("video", "auto_skip_fmv", tf(c.skipfmv));
     d.set("video", "bios_hle", tf(c.bioshle));
@@ -970,23 +970,27 @@ static void panel_display(int selected) {
     combo_row("Texture filtering", &c.texfilter, kTex, 3,
               "How textures are smoothed. Nearest keeps the original blocky look, Bilinear smooths, xBR sharpens edges.");
     static const char* const kOff[] = {"Off", "On"};
-    ImGui::BeginDisabled(c.renderer != 1);
+    ImGui::BeginDisabled(c.renderer == 0);
     check_row("Mipmap emulation", &c.mipmap,
-              "OpenGL averages distant texture details to reduce shimmering. Higher filtering levels cost more GPU time.");
+              "OpenGL and Vulkan average distant texture details to reduce shimmering. Higher filtering levels cost more GPU time.");
     slider_row("Anisotropic filtering", &c.anisotropy, 1, 16, "%dx",
                "Sharpens textures at shallow angles. Enable mipmap emulation for original textures. HD packs use the GPU limit. 1x disables it.");
     ImGui::EndDisabled();
     combo_row("Antialiasing", &c.aa, kOff, 2, "Smooths jagged polygon edges.");
     static const char* const kFmv[] = {"Nearest", "Bilinear", "Sharp", "Bicubic"};
     combo_row("FMV filtering", &c.fmv, kFmv, 4, "Scaling filter used for pre-rendered movies.");
-    ImGui::BeginDisabled(c.renderer != 1);
+    ImGui::BeginDisabled(c.renderer == 0);
     check_row("Custom movies", &c.movies,
-              "OpenGL plays local MP4 or WebM videos in mods/<game>/replacement/fmv with FFmpeg. Original sound, timing and skips stay active. Disable Skip FMVs.");
+              "OpenGL and Vulkan play local MP4 or WebM videos in mods/<game>/replacement/fmv with FFmpeg. Original sound, timing and skips stay active. Disable Skip FMVs.");
     ImGui::EndDisabled();
     static const char* const kVs[] = {"Off", "On", "Adaptive"};
     combo_row("VSync", &c.vsync, kVs, 3,
               "Syncs frames to your display to prevent tearing. Adaptive only syncs when running at full speed.");
+    check_row("Lock to 30 FPS", &c.lock_30fps,
+              "Show 30 frames per second at normal speed. A 60 FPS replacement movie plays every other frame and keeps its original duration and sound.");
+    ImGui::BeginDisabled(c.lock_30fps != 0);
     check_row("Frame interpolation", &c.interp, "Blends frames for smoother motion on high refresh rate displays.");
+    ImGui::EndDisabled();
 }
 
 static void panel_graphics() {
@@ -1010,13 +1014,15 @@ static void panel_graphics() {
     ImGui::Spacing();
     heading("PIPE", "PIPELINE");
     check_row("Low latency input", &c.lowlat, "Reads the controller as late as possible to reduce input lag.");
-    const bool available = c.renderer == 1 && !c.interp;
+    const bool available = c.renderer == 1 && (!c.interp || c.lock_30fps);
     if (!available) note("Threaded rendering requires OpenGL with frame interpolation off.");
     ImGui::BeginDisabled(!available);
     check_row("Render thread", &c.render_thread, "Runs OpenGL on a separate CPU thread starting next launch.");
     ImGui::BeginDisabled(!c.render_thread);
     check_row("Present thread", &c.present_thread, "Presents frames on a separate thread. Applies next launch.");
+    ImGui::BeginDisabled(c.lock_30fps != 0);
     check_row("Frame generation", &c.frame_gen, "Generates extra frames for smoother motion. Experimental.");
+    ImGui::EndDisabled();
     ImGui::EndDisabled();
     ImGui::EndDisabled();
 }
@@ -1133,8 +1139,6 @@ static void panel_device() {
     if (c.dual)
         check_row("Duplicate face on shoulders", &c.dual_dup,
                   "Also presses L1 = Triangle, R1 = Cross, L2 = Circle, R2 = Square while dual analog is on.");
-    check_row("AC6 hard lock", &c.hard_lock,
-              "Experimental single-player Target Assist. Click R3 or Middle Mouse to lock the camera onto a target and auto-turn/aim toward it; flick right stick or move mouse to switch targets.");
     slider_row("Stick deadzone", &c.deadzone, 0, 50, "%d%%",
                "How far a stick must move before it registers. Raise it if the stick drifts.");
     ImGui::Spacing();
@@ -1382,7 +1386,7 @@ static bool launch_game(int g, bool own_launcher) {
     const auto pack = game_mod_folder(g);
     const auto videos = pack / "replacement/fmv";
     const auto soundtrack = (pack / "replacement/music").u8string();
-    const bool movies = g_common.movies && g_common.renderer==1 && !g_common.skipfmv;
+    const bool movies = g_common.movies && g_common.renderer!=0 && !g_common.skipfmv;
     if (movies) {
         std::error_code ec;
         fs::create_directories(videos,ec);
@@ -1394,7 +1398,8 @@ static bool launch_game(int g, bool own_launcher) {
     }
     const auto choice = std::string(profile.serial) + ":" + std::to_string(mask);
 #ifdef _WIN32
-    if (_putenv_s("AC1_CAMERA_STEP",camera.c_str()) ||
+    if (_putenv_s("AC1_LOCK_30FPS",g_common.lock_30fps?"1":"0") ||
+        _putenv_s("AC1_CAMERA_STEP",camera.c_str()) ||
         _putenv_s("AC1_NATIVE_ANALOG",analog?"1":"0") ||
         _putenv_s("AC1_VIDEO_ROOT", videos.u8string().c_str()) ||
         _putenv_s("AC1_HARD_LOCK",hard_lock?"1":"0") ||
@@ -1404,7 +1409,8 @@ static bool launch_game(int g, bool own_launcher) {
     if (_putenv_s("AC1_UNDUB", undub.c_str()) != 0) return false;
     if (_putenv_s("AC1_CHEATS", choice.c_str()) != 0) return false;
 #else
-    if (setenv("AC1_CAMERA_STEP",camera.c_str(),1) ||
+    if (setenv("AC1_LOCK_30FPS",g_common.lock_30fps?"1":"0",1) ||
+        setenv("AC1_CAMERA_STEP",camera.c_str(),1) ||
         setenv("AC1_NATIVE_ANALOG",analog?"1":"0",1) ||
         setenv("AC1_VIDEO_ROOT",videos.u8string().c_str(),1) ||
         setenv("AC1_HARD_LOCK",hard_lock?"1":"0",1) ||

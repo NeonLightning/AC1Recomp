@@ -51,6 +51,12 @@ aspect_ratio = "16:9"
 [widescreen]
 offer = true
 gte_game_mode = true
+# Only widen combat. Menus project dialog frames in 3D and draw text in 2D.
+# US overlay instruction at the same address in missions/AC Test and Arena, respectively.
+gameplay_state_addr = "0x80074388"
+gameplay_state_values = ["0x0C01D093", "0x0C01D05C"]
+# Keep the whole world in one projection, including the wide edges.
+native_wide = false
 
 [controller]
 default_mode = "digital"

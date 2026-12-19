@@ -10,6 +10,10 @@
 #include "mod_netplay.h"
 #include "mod_snapshot.h"
 #include "boot_state.h"
+#include "ac_state_compat.h"
+#include "execution_profile.h"
+#include "overlay_api.h"
+#include "sio.h"
 #include "cdrom.h"
 #ifdef AC_CUSTOM_MUSIC
 extern void iso_music_state(const char* path, int save);
@@ -785,6 +789,29 @@ int savestate_slot_compatible(int slot, char* reason, size_t reason_cap) {
     return ok;
 }
 
+static int prepare_local_slot(uint8_t *data, size_t size) {
+    return !psx_netplay_active() && !sio1_link_active &&
+           ac_prepare_legacy_slot(data, size, s_entry_pc,
+                                  PSX_OVERLAY_CODEGEN_HASH, PSX_EXECUTION_COOKIE);
+}
+
+static int load_disk_slot(int slot, int disc, const char *path, CPUState *cpu) {
+    uint8_t *data = NULL;
+    size_t size = 0;
+    /* Keep the original file path for network play and unusually large slots. */
+    if (psx_netplay_active() || sio1_link_active ||
+        !read_slot_for_disc(slot, disc, &data, &size))
+        return boot_state_load_checked(path, s_bios_checksum, s_entry_pc,
+                                       cpu, savestate_resume_pc_ok);
+    const int legacy = prepare_local_slot(data, size);
+    const int ok = boot_state_load_buffer_checked(data, size, s_bios_checksum,
+                                                  s_entry_pc, cpu, savestate_resume_pc_ok);
+    free(data);
+    if (legacy && ok)
+        fprintf(stderr, "savestate: loaded compatible legacy slot %d in memory\n", slot);
+    return ok;
+}
+
 /* 1 when the file's header carries this build's integrity key. Reads the
  * header only; no machine state is touched. */
 static int state_file_header_ok(const char* path) {
@@ -795,6 +822,7 @@ static int state_file_header_ok(const char* path) {
     if (!f) return 0;
     got = fread(head, 1, sizeof(head), f);
     fclose(f);
+    prepare_local_slot(head, got);
     return boot_state_check_buffer(head, got, s_bios_checksum, s_entry_pc,
                                    reason, sizeof(reason));
 }
@@ -1240,8 +1268,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
             char refusal[160];
             refusal[0] = '\0';
             if (state_disc == s_disc_number) {
-                loaded = boot_state_load_checked(path, s_bios_checksum, s_entry_pc,
-                                                 cpu, savestate_resume_pc_ok);
+                loaded = load_disk_slot(slot, state_disc, path, cpu);
             } else if (!state_file_header_ok(path)) {
                 fprintf(stderr, "savestate: slot %d (disc %d) is not a state of this build\n",
                         slot, state_disc);
@@ -1250,8 +1277,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                          "This state needs disc %d, which could not be mounted",
                          state_disc);
             } else {
-                loaded = boot_state_load_checked(path, s_bios_checksum, s_entry_pc,
-                                                 cpu, savestate_resume_pc_ok);
+                loaded = load_disk_slot(slot, state_disc, path, cpu);
                 /* A refused load puts the previous disc back before the
                  * rollback below restores the machine that ran on it. */
                 cdrom_disc_restore_end(loaded);

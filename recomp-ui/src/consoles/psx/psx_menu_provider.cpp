@@ -17,6 +17,7 @@
 #include "psx_menu_provider_internal.h"
 #include "common/recomp_runtime_ui_internal.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -60,7 +61,7 @@ RecompRuntimeUiItem g_extra[] = {
      "Present OpenGL frames on another thread. Requires Render thread; restarts when this menu closes.",
      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
 #ifdef PSX_HOST_VIDEO_HAS_VSYNC
-    {"graphics.vsync", "Graphics", "VSync", "Driver synchronization and variable-refresh presentation.",
+    {"graphics.vsync", "Display", "VSync", "Driver synchronization and variable-refresh presentation.",
      RECOMP_RUNTIME_UI_CHOICE, 0, 2, 1, kVsync, 3, kVsyncValues},
 #endif
     {"media.disc", "Disc", "Selected disc", "Choose a disc, then Insert disc and resume.",
@@ -97,7 +98,7 @@ const RecompRuntimeUiItem g_session_rows[] = {
     {"graphics.antialiasing", "Graphics", "Antialiasing",
      "Smooth jagged edges of the finished picture.",
      RECOMP_RUNTIME_UI_CHOICE, 0, 2, 1, kAaChoices, 3, nullptr},
-    {"graphics.crt_filter", "Graphics", "CRT filter",
+    {"graphics.crt_filter", "Display", "CRT filter",
      "A period TV look (colour and scanlines). Applies with a quick restart.",
      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
     {"display.camera_distance", "Display", "Camera distance",
@@ -109,13 +110,13 @@ const RecompRuntimeUiItem g_session_rows[] = {
     {"display.smoothing", "Display", "Smoothing",
      "How the picture is scaled to the window: Smooth blends pixels, Sharp keeps hard edges.",
      RECOMP_RUNTIME_UI_CHOICE, 0, 2, 1, kSmoothChoices, 3, nullptr},
-    {"display.texture_filtering", "Display", "Texture filtering",
+    {"display.texture_filtering", "Graphics", "Texture filtering",
      "Nearest is the console's look; Bilinear softens; xBR rounds pixel-art edges.",
      RECOMP_RUNTIME_UI_CHOICE, 0, 3, 1, kTextureChoices, 4, nullptr},
-    {"display.dithering", "Display", "Dithering",
+    {"display.dithering", "Graphics", "Dithering",
      "The console's dither pattern. Off shows true colour; Fine dithers at the internal resolution.",
      RECOMP_RUNTIME_UI_CHOICE, 0, 2, 1, kDitherChoices, 3, nullptr},
-    {"graphics.skip_fmv", "Graphics", "Skip FMVs",
+    {"graphics.skip_fmv", "Movies", "Skip FMVs",
      "Automatically fast-forward full-motion videos while preserving the game's normal teardown.",
      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
     {"input.dual_analog", "Input", "Dual analog",
@@ -124,10 +125,10 @@ const RecompRuntimeUiItem g_session_rows[] = {
     {"input.dual_analog_duplicate_face", "Input", "Duplicate face buttons",
      "Also map L1/R1/L2/R2 to Triangle/Cross/Circle/Square while Dual analog is enabled.",
      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
-    {"input.hard_lock", "Input", "AC6 hard lock",
-     "Target Assist: click R3 or middle mouse to lock the camera and auto-aim onto an enemy.",
+    {"input.hard_lock", "Cheats", "Target Assist",
+     "Press R3 or middle mouse to lock or release. Independent of Enable cheats. Pauses achievements for this session.",
      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
-    {"audio.fast_forward", "Audio", "Audio during fast-forward",
+    {"audio.fast_forward", "Playback", "Audio during fast-forward",
      "Keep simulating and discard audio. Turn off to skip SPU work while accelerating.",
      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
 };
@@ -160,17 +161,17 @@ const LiveRow kLiveRows[] = {
             "Enable Dual analog first. Stick travel adjusts walking, turning and vertical aim."),
     liveRow(AcMenu::LowLatency, "input.low_latency", "Input", "Low latency input",
             "Sample controller input later in the frame."),
-    liveRow(AcMenu::Speed, "system.ff_speed", "System", "Fast-forward speed (×)",
+    liveRow(AcMenu::Speed, "system.ff_speed", "Playback", "Fast-forward speed (×)",
             "Target speed while fast-forwarding. Actual speed depends on the scene and hardware."),
-    liveRow(AcMenu::Toggle, "input.ff_toggle", "Input", "Toggle fast-forward",
+    liveRow(AcMenu::Toggle, "input.ff_toggle", "Playback", "Toggle fast-forward",
             "Press once to start and again to stop. Off requires holding the button."),
     liveRow(AcMenu::Mipmap, "graphics.mipmap", "Graphics", "Mipmap emulation",
-            "Reduce shimmering on distant textures in OpenGL."),
+            "Reduce shimmering on distant textures in OpenGL and Vulkan."),
     liveRow(AcMenu::Anisotropy, "graphics.aniso", "Graphics", "Anisotropic filtering (×)",
             "Use mipmaps for original textures. HD packs use the GPU limit. 1 disables filtering."),
-    liveRow(AcMenu::MovieFilter, "graphics.movie_filter", "Graphics", "FMV filtering",
+    liveRow(AcMenu::MovieFilter, "graphics.movie_filter", "Movies", "FMV filtering",
             "Choose how OpenGL scales original movies."),
-    liveRow(AcMenu::Movies, "graphics.movies", "Graphics", "Custom movies",
+    liveRow(AcMenu::Movies, "graphics.movies", "Movies", "Custom movies",
             "Use replacement videos from the next movie. Turn off Skip FMVs to watch them."),
     liveRow(AcMenu::Soundtrack, "music.enabled", "Music", "Custom soundtrack",
             "Use the selected game’s replacement music. Off returns to disc audio."),
@@ -186,13 +187,15 @@ const LiveRow kLiveRows[] = {
     liveRow(AcMenu::Live, "music.live", "Music", "Live reload", "Watch for changed settings and replacement files."),
     liveRow(AcMenu::Shuffle, "music.shuffle", "Music", "Shuffle automatic slots", "Shuffle unassigned files for upcoming tracks."),
     liveRow(AcMenu::Originals, "music.originals", "Music", "Include original tracks", "Include disc music in automatic rotations."),
+    liveRow(AcMenu::Lock30, "display.lock_30fps", "Display", "Lock to 30 FPS",
+            "Limit the picture to 30 FPS at normal game speed. Custom movies keep their original duration."),
     liveRow(AcMenu::Aspect, "display.aspect", "Display", "Aspect ratio", "Change the game view for this session. Movies can keep their original shape."),
     liveRow(AcMenu::Dynamic, "graphics.dynamic", "Graphics", "Dynamic resolution", "Reduce resolution when the GPU is busy, up to the allocated scale."),
     liveRow(AcMenu::Floor, "graphics.floor", "Graphics", "Minimum resolution", "Lowest target when dynamic resolution is active."),
     liveRow(AcMenu::SpuHQ, "audio.spuhq", "Audio", "High-quality SPU", "Use higher-quality interpolation for console sounds."),
-    liveRow(AcMenu::Rewind, "system.rewind", "System", "Rewind", "Keep recent snapshots for F8. Turning off clears history."),
-    liveRow(AcMenu::Depth, "system.depth", "System", "Rewind snapshots", "Changing the number of snapshots clears rewind history."),
-    liveRow(AcMenu::Interval, "system.interval", "System", "Frames between snapshots", "Smaller intervals capture more frequently."),
+    liveRow(AcMenu::Rewind, "system.rewind", "Playback", "Rewind", "Keep recent snapshots for F8. Turning off clears history."),
+    liveRow(AcMenu::Depth, "system.depth", "Playback", "Rewind snapshots", "Changing the number of snapshots clears rewind history."),
+    liveRow(AcMenu::Interval, "system.interval", "Playback", "Frames between snapshots", "Smaller intervals capture more frequently."),
     liveRow(AcMenu::EnableCheats, "cheats.enabled", "Cheats", "Enable cheats", "Using a cheat stops achievements for this session. Saved changes can persist."),
     liveRow(AcMenu::Credits, "cheats.credits", "Cheats", "Max credits", "Pauses achievements for this session. Saved credits persist."),
     liveRow(AcMenu::Armor, "cheats.armor", "Cheats", "Infinite AP", "Pauses achievements for this session. Keeps AP full."),
@@ -202,6 +205,42 @@ const LiveRow kLiveRows[] = {
     liveRow(AcMenu::Plus, "cheats.plus", "Cheats", "Human Plus", "Pauses achievements for this session. Saved upgrades persist."),
     liveRow(AcMenu::TimeLimit, "cheats.time", "Cheats", "Unlimited mission time", "Pauses achievements for this session. Keeps the mission timer full."),
     liveRow(AcMenu::Weak, "cheats.weak", "Cheats", "Weak opponents", "Pauses achievements for this session. Weakens supported opponents."),
+};
+
+// Section names and row order are presentation only. The host and saved
+// preferences still use their original keys. Standard rows (including save
+// slots and confirmed exits) stay paired with the framework's prompts.
+template<size_t N>
+size_t menuRank(const char *name, const char *const (&order)[N]) {
+    for (size_t i = 0; i < N; ++i)
+        if (std::strcmp(name, order[i]) == 0) return i;
+    return N;
+}
+
+constexpr const char *kSectionOrder[] = {
+    "System", "Display", "Graphics", "Input", "Playback",
+    "Audio", "Music", "Movies", "Cheats", "Disc"
+};
+
+// Session and live controls are registered separately. Bring related rows
+// together after the host has filtered out unavailable features.
+constexpr const char *kRowOrder[] = {
+    "display.aspect", "display.camera_distance", "display.lock_30fps",
+    "graphics.vsync", "display.smoothing", "graphics.crt_filter",
+    "display.scanlines",
+    "graphics.renderer", "graphics.internal_resolution", "graphics.dynamic",
+    "graphics.floor", "graphics.pgxp", "graphics.antialiasing",
+    "display.texture_filtering", "graphics.mipmap", "graphics.aniso",
+    "display.dithering", "graphics.render_thread", "graphics.present_thread",
+    "input.controller_port", "input.dual_analog", "input.proportional",
+    "input.deadzone", "input.dual_analog_duplicate_face", "input.low_latency",
+    "system.ff_speed", "input.ff_toggle", "audio.fast_forward",
+    "system.rewind", "system.depth", "system.interval",
+    "music.enabled", "music.volume", "music.normalize",
+    "music.shuffle", "music.originals", "music.loop",
+    "music.seamless", "music.finish", "music.fade",
+    "music.live",
+    "graphics.skip_fmv", "graphics.movies", "graphics.movie_filter",
 };
 
 constexpr size_t kSessionRowCount = sizeof g_session_rows / sizeof g_session_rows[0];
@@ -534,10 +573,17 @@ int p_attach(void *, void *, void *, const PsxMenuHost *host) {
         }
 #endif
     }
+    std::stable_sort(g_items, g_items + n, [](const auto& a, const auto& b) {
+        return menuRank(a.key, kRowOrder) < menuRank(b.key, kRowOrder);
+    });
     cfg.extra_items = g_items;
     cfg.extra_item_count = n;
     g_ui = recomp_runtime_ui_create_standard(&cfg);
     if (!g_ui) { g_host = nullptr; return 0; }
+    std::stable_sort(g_ui->sections, g_ui->sections + g_ui->section_count,
+                     [](const char *a, const char *b) {
+        return menuRank(a, kSectionOrder) < menuRank(b, kSectionOrder);
+    });
     return 1;
 }
 

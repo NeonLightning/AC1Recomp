@@ -23,7 +23,7 @@ ImU32 u32(const LngColor &c, float alpha = 1.0f) {
 void value_text(RecompRuntimeUi *ui, const RecompRuntimeUiItem *item,
                 char *out, size_t out_size) {
     if (item->type == RECOMP_RUNTIME_UI_ACTION) {
-        std::snprintf(out, out_size, "OPEN");
+        if (out_size) out[0] = '\0';
         return;
     }
     if (item->type == RECOMP_RUNTIME_UI_TEXT) {
@@ -132,21 +132,22 @@ void draw_items(RecompRuntimeUi *ui, const LauncherTheme &theme,
         ImGui::PushID(static_cast<int>(index));
         if (!enabled) ImGui::BeginDisabled();
         const ImVec2 start = ImGui::GetCursorScreenPos();
-        const float wrap_width = std::max(1.0f, ImGui::GetContentRegionAvail().x - 2 * theme.spacing_md);
-        const bool wrap = !touch_friendly && !ImGui::IsMousePosValid() && item->description && item->description[0];
-        const float row_h = wrap ? std::max(theme.row_height + theme.spacing_sm,
-            2 * theme.spacing_sm + ImGui::GetTextLineHeight() + 2.0f +
-            ImGui::CalcTextSize(item->description, nullptr, false, wrap_width).y) :
-            item->description && item->description[0]
-                                ? theme.row_height + theme.spacing_sm
-                                : theme.row_height;
+        const bool has_description = item->description && item->description[0];
+        const float base_height = theme.row_height + (has_description ? theme.spacing_sm : 0.0f);
         const float step_button_w =
-            touch_friendly ? std::max(76.0f, row_h * 0.90f) : 38.0f;
+            touch_friendly ? std::max(76.0f, base_height * 0.90f) : 38.0f;
         const float step_gap = touch_friendly ? 12.0f : 6.0f;
         const float step_controls_w =
             item->type == RECOMP_RUNTIME_UI_INT
                 ? step_button_w * 2.0f + step_gap + theme.spacing_sm
                 : 0.0f;
+        // Keep help text clear of the step buttons, even when a mouse is connected.
+        const float wrap_width = std::max(1.0f, ImGui::GetContentRegionAvail().x
+                                          - 2 * theme.spacing_md - step_controls_w);
+        const bool wrap = has_description && (!touch_friendly || step_controls_w > 0.0f);
+        const float row_h = wrap ? std::max(base_height,
+            2 * theme.spacing_sm + ImGui::GetTextLineHeight() + 2.0f +
+            ImGui::CalcTextSize(item->description, nullptr, false, wrap_width).y) : base_height;
         // INT rows carry -/+ buttons and TEXT rows an edit field, both drawn on
         // top of the row selectable; without AllowOverlap the selectable would
         // swallow the clicks meant for them.

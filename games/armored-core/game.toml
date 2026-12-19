@@ -61,6 +61,13 @@ aspect_ratio = "16:9"
 [widescreen]
 offer = true
 gte_game_mode = true
+# Startup dialogs project their frames in 3D but draw the text in 2D.
+# Keep both at 4:3 until the AC1 player controller owns the actor slot
+# (AcAnalog::ac1.actor + 0x54, shared by the two US disc revisions).
+gameplay_state_addr = "0x801A270C"
+gameplay_state_values = ["0x8008080C"]
+# Keep the whole world in one projection, including the wide edges.
+native_wide = false
 
 [controller]
 default_mode = "digital"

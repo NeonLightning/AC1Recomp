@@ -65,7 +65,7 @@ Find your saves under **System → Memory card folder**. Back up that folder bef
 
 ### Vulkan (experimental)
 
-For **Armored Core**, select **Video → Renderer → Vulkan** and launch the game. Press **Esc** or the controller’s **Guide** button to open the same in-game settings menu. Disable bezel artwork first because that mod switches the renderer to OpenGL. Some graphics options are OpenGL-only. OpenGL remains the default.
+For **Armored Core**, select **Video → Renderer → Vulkan** and launch the game. Press **Esc** or the controller’s **Guide** button to open the same in-game settings menu. Disable bezel artwork first because that mod switches the renderer to OpenGL. Vulkan supports custom movies, mipmap emulation and anisotropic filtering. The scaling filter for original movies still requires OpenGL. OpenGL remains the default.
 
 ### Camera distance (experimental)
 
@@ -122,15 +122,17 @@ If a text box closes early, the Japanese line can finish at its original speed. 
 
 **Video** and **Mods** share the same graphics settings.
 
+Enable **Video → Lock to 30 FPS** for a steady 30 FPS picture at normal game speed. You can also set it in **Mods → Custom FMVs** or toggle it for the current session under **Display** in the in-game menu. The game still processes input and audio at its usual rate.
+
 - **Internal Resolution** defaults to **4x**. Pick a scale or choose **Auto**. Turning it off returns to native resolution.
 - **CRT Filter** needs a **Screen model** such as **CRT** or **Trinitron** for a visible change. For scanlines, set **Scanlines** to **On** and adjust **Scanline strength**.
 - **Bezel Artwork** fills the side margins when playing in 4:3 on a widescreen display with OpenGL. Choose **Raven**, **Eclipse** or **Crown**, or use **Selected file...** at the bottom of the dropdown to browse for your own image. The preview below the dropdown shows the 4:3 game area. The same bezel applies to all three games and stays visible during movies with side margins. Full-width video covers the artwork.
 
-Under **Video**, select **OpenGL** and turn on **Mipmap emulation** to reduce shimmering on distant surfaces. **Anisotropic filtering** helps textures stay sharp at an angle. Start with **4×** or **8×**. Use **1×** to switch it off. Original textures need mipmap emulation for this setting. HD packs also depend on your graphics driver and the selected texture filter.
+Under **Video**, select **OpenGL** or **Vulkan** and turn on **Mipmap emulation** to reduce shimmering on distant surfaces. **Anisotropic filtering** helps textures stay sharp at an angle. Start with **4×** or **8×**. Use **1×** to switch it off. Original textures need mipmap emulation for this setting. HD packs also depend on your graphics driver and the selected texture filter.
 
 ### Custom movies (experimental)
 
-1. Make sure the `ffmpeg` command is available on your system. Choose **OpenGL**, turn off **Skip FMVs** in **System**, then enable **Mods → Custom FMVs → Load replacement FMVs**. This is the same switch as **Video → Custom movies**.
+1. Make sure the `ffmpeg` command is available on your system. Choose **OpenGL** or **Vulkan**, turn off **Skip FMVs** in **System**, then enable **Mods → Custom FMVs → Load replacement FMVs**. This is the same switch as **Video → Custom movies**.
 2. Launch the game and watch the start of the movie you want to replace. Check `movies.log` in the game's `replacement/fmv` folder under `mods/` next to the launcher. It lists possible filenames as movies play.
 3. Add your own MP4 or WebM using the number from the log. Restart the game to test.
 
@@ -145,7 +147,7 @@ These opening movie filenames work with the US discs. Use the same number with `
 
 With live Undub enabled, AC1 still accepts the original filenames above. If you have both `158787.mp4` and `157932.mp4`, the Undub intro uses `158787.mp4` first.
 
-Use a local video that matches the original duration. The game keeps its audio, timing and skip controls. A shorter video returns to the original picture. A longer one stops when the scene ends. MP4 takes priority over WebM. If decoding fails, the game shows the original. You can use upscaled movies up to 4096 × 2160. The player supports up to 60 fps. Lower frame rates keep their original timing by repeating frames. For smoother motion, supply a 60 fps video with distinct frames. Try 720p if playback stutters.
+Use a local video that matches the original duration. The game keeps its audio, timing and skip controls. A shorter video returns to the original picture. A longer one stops when the scene ends. MP4 takes priority over WebM. If decoding fails, the game shows the original. You can use upscaled movies up to 4096 × 2160. The player supports up to 60 fps. With **Lock to 30 FPS**, a 60 fps video shows every other frame. A 65-second movie still lasts 65 seconds. The decoder takes its frame rate when the movie starts, so disabling the lock mid-movie restores full-rate decoding on the next movie. Lower frame rates keep their original timing by repeating frames. For smoother motion, supply a 60 fps video with distinct frames. Try 720p if playback stutters.
 
 #### Dump movies from your own disc
 
@@ -174,10 +176,13 @@ The launcher chooses the game folder from the selected disc. AC1 1.0 and 1.1 use
 
 Use **Mods → HD Texture Packs** for texture capture and playback. Leave the pack folder unset to use these defaults.
 
+The 16:9 and 21:9 views use one projection across the screen on OpenGL and Vulkan. The combat HUD keeps its original proportions. Armored Core 1.0 and 1.1 show startup dialogs and base menus at 4:3 so the text fits. Combat uses your selected aspect ratio. These changes happen inside the same window and leave the internal resolution setting alone.
+
 ### Single-player cheats
 
 Select a game, open **Mods → Cheats**, tick the box and choose the effects you want. Start the game from the launcher. Changes take effect on the next launch.
 
+- **Target Assist** is a shared switch in **Mods → Cheats** and the in-game **Cheats** menu. It works independently of **Enable cheats**. Press R3 or click the middle mouse button to lock onto a visible enemy in range. Press again to release, or flick the right stick or move the mouse to switch targets. It supports Armored Core 1.0 and 1.1 missions, Project Phantasma missions and Arena, and Master of Arena missions, AC Test and EX Arena. In EX Arena, face your opponent before locking on. Target Assist disengages during replays. In Armored Core and Master of Arena, walls within the same room may not block the lock.
 - All three games offer max credits, infinite AP, energy and ammunition, and part unlocks.
 - Armored Core also offers Human Plus, unlimited mission time and weak enemies.
 - Master of Arena has a weak opponent option for the arena.
@@ -200,14 +205,16 @@ Press **Esc** or the controller’s **Guide** button to open the menu while play
 
 | Menu | What you can change |
 | --- | --- |
-| **Display** | Choose 4:3, 16:9 or 21:9, toggle fullscreen, resize the window, change AC1 camera distance, or adjust scanlines and image smoothing. |
-| **Graphics** | Change resolution, smooth jagged edges, reduce geometry wobble, adjust VSync, choose a CRT filter, or skip video cutscenes. OpenGL also offers mipmaps, anisotropic filtering, movie filtering and custom movies. If dynamic resolution is available, you can switch it on or off and set its minimum resolution. |
-| **Audio** | Adjust volume, switch high-quality SPU audio on or off, or choose whether sound plays during fast-forward. |
-| **Input** | Choose the controller port, adjust stick deadzone, toggle low latency or fast-forward button behavior, and set up dual analog, proportional sticks and shoulder buttons. Enable dual analog to use proportional sticks. |
-| **Music** | Turn custom music on or off, set its volume, adjust looping, normalization and transitions, reload tracks, shuffle songs or include originals. |
-| **Cheats** | Turn on **Enable cheats**, then choose the cheats available for your game. |
+| **System** | Resume, choose a state slot, save or load a state, pause while the menu is open, return to the launcher, restart or quit. |
+| **Display** | Adjust window size, fullscreen, aspect ratio, camera distance, the 30 FPS lock, VSync, smoothing, CRT filter and scanlines. |
+| **Graphics** | Choose a renderer, set internal and dynamic resolution, reduce geometry wobble, smooth edges and adjust texture filtering, mipmaps, anisotropy and dithering. OpenGL also has render and presentation thread options. |
+| **Input** | Choose the controller port and configure dual analog, proportional sticks, deadzone, duplicate face buttons and low latency. |
+| **Playback** | Set fast-forward speed, button behavior and audio. Configure rewind, snapshot count and capture interval. |
+| **Audio** | Adjust volume and high-quality SPU audio. |
+| **Music** | Control the custom soundtrack, volume, normalization, shuffle, original tracks, looping, transitions and live reload. |
+| **Movies** | Skip cutscenes or enable custom movies in OpenGL and Vulkan. OpenGL also offers filtering for original movies. |
+| **Cheats** | Toggle **Target Assist** directly. For other options turn on **Enable cheats**, then choose the cheats available for your game. |
 | **Disc** | Reinsert the current disc or switch discs in Master of Arena. Choose **Selected disc**, then **Insert disc and resume**. |
-| **System** | Change fast-forward speed, configure rewind, save or load a state, resume, restart, return to the launcher or quit. |
 
 If your stick drifts, raise **Input → Stick deadzone (%)** a little at a time. This changes player one for the current session. For a lasting change, use **Controls → Scheme → Stick deadzone** in the launcher (0–50%, default 10%).
 
@@ -216,6 +223,8 @@ Available options depend on the game, renderer and network mode. Use the launche
 **Twin-stick controls** let you move and strafe with the left stick and turn and aim with the right. With **Duplicate face buttons** enabled, use **L1** to switch weapons, **R1** to boost, **L2** for the energy blade, and **R2** to fire.
 
 **Save states** let you pick up at the exact moment you saved. Under **System**, choose a **State slot**, then **Save state**. To return to it, select the same slot and choose **Load state**. Use a different slot to keep your previous state.
+
+Older compatible single-player states load directly from their original slots. Loading leaves the file unchanged. Save to a new slot to keep a copy in the current format. For other builds or multiplayer, use a memory card save.
 
 ## Multiplayer with Link VS
 

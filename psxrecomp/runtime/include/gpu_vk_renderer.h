@@ -39,6 +39,10 @@ int  vk_renderer_present_wide(int disp_x, int disp_y, int disp_h, int linear);
  * display-disabled clear). force_4_3 pillarboxes at native 4:3. */
 void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
                              int linear, int force_4_3);
+/* Return zero to show the original scanout. NULL ends playback. */
+struct FmvHdTimeline;
+void vk_renderer_set_texture_lod(int mode, int aniso);
+int vk_renderer_present_movie(const struct FmvHdTimeline *timeline);
 void vk_renderer_present_blank(void);
 void vk_renderer_present_held(void);
 

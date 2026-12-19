@@ -19,6 +19,7 @@ static void live_init() {
     using namespace AcMenu;
     for (auto& row : ac_live) { row.value = -1; row.pending = -1; }
     live_setting(Deadzone).value = std::min(50, (controller_deadzone * 100 + 16383) / 32767);
+    live_setting(Lock30).value = ac_lock_30fps.load();
     live_setting(LowLatency).value = g_low_latency_input;
     if (ac_analog_layout && dual_analog_buttons_offered)
         live_setting(Proportional).value = ac_native_analog != nullptr;
@@ -35,9 +36,11 @@ static void live_init() {
                 for (int i = 0; i <= maximum(Floor); ++i)
                     if (dynres_min_value() == floor_lines[i]) live_setting(Floor).value = i;
         }
+        live_setting(MovieFilter).value = g_video_fmv_filter;
+    }
+    if (g_gl_active || g_vk_active) {
         live_setting(Mipmap).value = g_video_texture_lod != 0;
         live_setting(Anisotropy).value = std::clamp(g_video_aniso, 1, 16);
-        live_setting(MovieFilter).value = g_video_fmv_filter;
         const auto* root = std::getenv("AC1_VIDEO_ROOT");
         if (ac_movies_on || (root && *root)) live_setting(Movies).value = ac_movies_on.load();
     }
@@ -91,7 +94,6 @@ static void live_service() {
         } else switch (id) {
         case Aspect:
             if (live_enabled(Aspect)) {
-                if (v) psx_ws_set_native_wide(1);
                 psx_debug_display_aspect(v == 0 ? 4 : v == 1 ? 16 : 21, v ? 9 : 3, 0);
             }
             break;
@@ -136,6 +138,7 @@ static void live_service() {
             ac_fmv_override = g_video_fmv_filter = v;
             gl_renderer_set_fmv_filter(v);
             break;
+        case Lock30: ac_lock_30fps = v; break;
         case Movies: ac_movies_on = v; break;
         }
     }
@@ -167,4 +170,5 @@ static void live_service() {
         ac_cheats.flags = flags & ac_cheat_profile->allowed;
     }
     if (lod_changed && g_gl_active) gl_renderer_set_texture_lod(g_video_texture_lod, g_video_aniso);
+    if (lod_changed && g_vk_active) vk_renderer_set_texture_lod(g_video_texture_lod, g_video_aniso);
 }

@@ -25,6 +25,7 @@ layout(push_constant) uniform PC {
     int   u_semipass;
     int   u_maskset;
     int   u_filter;
+    int   u_lod_taps;   /* 0 disables minification filtering */
     ivec4 u_twin;
 } pc;
 
