@@ -4,6 +4,8 @@ No cmake, compiler or game runs: configure/build are replaced by recorders, so
 these cases pin what the CLI asks CMake for, and that the pre-build mtime clamp
 works on hosts without lutimes (Windows CPython).
 """
+import hashlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -112,6 +114,38 @@ class RebuildConfigureFlagsTest(unittest.TestCase):
         self.rebuild(['-DPSX_DEBUG_TOOLS=OFF'], pgo=True)
         self.assertEqual([(p, self.debug_tools(e)) for p, e in self.configures],
                          [('generate', 'ON'), ('use', 'OFF')])
+
+
+class StandaloneEmittersTest(unittest.TestCase):
+    def test_only_reuse_verified_pair(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {
+            "RECOMPLAUNCHER_DATA": "", "PSXRECOMP_GAME": "", "PSXRECOMP_BIOS": ""
+        }), mock.patch.object(cli, "_build_recompiler_targets",
+                              side_effect=RuntimeError("configure")) as build:
+            root = Path(temp).resolve()
+            folder = root / "psxrecomp/recompiler/build"
+            folder.mkdir(parents=True)
+            (root / "psxrecomp/bios").mkdir()
+            (folder.parent / "CMakeLists.txt").touch()
+            ext = ".exe" if sys.platform == "win32" else ""
+            pair = tuple(folder / (name + ext) for name in ("psxrecomp-game", "psxrecomp-bios"))
+            for tool in pair:
+                tool.write_bytes(tool.name.encode())
+            manifest = root / "setup-files.json"
+            index = {t.relative_to(root).as_posix(): hashlib.sha256(t.read_bytes()).hexdigest()
+                     for t in pair}
+            manifest.write_text(json.dumps(index))
+            self.assertEqual(cli.ensure_emitters(root, mock.Mock()), pair)
+            build.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, "configure"):
+                cli.ensure_emitters(root, mock.Mock(), force=True)
+            pair[1].write_bytes(b"modified")
+            with self.assertRaisesRegex(RuntimeError, "configure"):
+                cli.ensure_emitters(root, mock.Mock())
+            manifest.write_text("{")
+            self.assertIsNone(cli._packaged_emitters(root))
+            manifest.unlink()
+            self.assertIsNone(cli._packaged_emitters(root))
 
 
 class EmitterHostToolsTest(unittest.TestCase):

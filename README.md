@@ -4,17 +4,17 @@ Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows
 
 <a href="https://recomplauncher.com/game/ac1recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-**New in 0.2.12** — Armored Core now has a [Vulkan in-game menu](#vulkan-experimental), faster Vulkan rendering, and an adjustable [camera distance](#camera-distance-experimental). The Load Game and New Game choices are visible again in Vulkan widescreen mode.
+**New in 0.2.13** — Standalone setup now checks and reuses the bundled game and BIOS generation tools. This skips an unnecessary CMake step that could stop setup after disc verification.
 
-## Download AC1Recomp 0.2.12
+## Download AC1Recomp 0.2.13
 
 Bring your own US disc images. The launcher builds each game on your computer during setup. The downloads include no game data or voice patches.
 
 | Platform | Download | How to start |
 | --- | --- | --- |
-| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.12/armored-core-recomp-0.2.12-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
-| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.12/armored-core-recomp-0.2.12-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
-| Linux with [build dependencies](scripts/REFERENCE.md#prerequisites) installed | [tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.12/armored-core-recomp-0.2.12-linux-x64.tar.gz) | Extract the archive and open `ArmoredCoreLauncher`. |
+| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.13/armored-core-recomp-0.2.13-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
+| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.13/armored-core-recomp-0.2.13-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
+| Linux with [build dependencies](scripts/REFERENCE.md#prerequisites) installed | [tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.13/armored-core-recomp-0.2.13-linux-x64.tar.gz) | Extract the archive and open `ArmoredCoreLauncher`. |
 
 The Windows ZIP and Linux AppImage include the build tools for all three games. **Using Wine?** Open a terminal in the extracted ZIP folder and run `bash runtime/Launcher-Wine.sh`. This also helps prevent patch imports from hanging on NTFS drives.
 

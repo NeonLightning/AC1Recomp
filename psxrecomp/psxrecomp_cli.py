@@ -402,6 +402,29 @@ def recompiler_source_dir(project_root: Path) -> Path:
     return src
 
 
+def _packaged_emitters(project_root: Path) -> Optional[tuple[Path, Path]]:
+    """Use only the exact pair shipped in this standalone setup project."""
+    manifest = project_root / "setup-files.json"
+    if not manifest.is_file():
+        return None
+    try:
+        index = json.loads(manifest.read_text(encoding="utf-8"))
+        if not isinstance(index, dict):
+            return None
+        tools = find_emitters(project_root)
+        for tool, name in zip(tools, ("psxrecomp-game", "psxrecomp-bios")):
+            key = "psxrecomp/recompiler/build/" + name
+            if sys.platform == "win32":
+                key += ".exe"
+            if tool.resolve() != (project_root / key).resolve():
+                return None
+            if index.get(key) != hashlib.sha256(tool.read_bytes()).hexdigest():
+                return None
+        return tools
+    except (OSError, ValueError):
+        return None
+
+
 def ensure_emitters(
     project_root: Path,
     progress: ProgressReporter,
@@ -418,6 +441,10 @@ def ensure_emitters(
         # The packaged emitters are built from the exact SDK in this release.
         return find_emitters(project_root)
     if not force:
+        packaged = _packaged_emitters(project_root)
+        if packaged:
+            progress.log("Using verified setup package emitters")
+            return packaged
         # With the framework's recompiler sources present, always run the
         # (incremental) build: a binary that merely exists may predate the
         # sources -- a submodule moved to another revision -- and would emit
