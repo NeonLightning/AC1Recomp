@@ -46,7 +46,7 @@ int main() {
     const auto path=std::filesystem::temp_directory_path()/
         ("player-settings-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".toml");
     struct Cleanup { std::filesystem::path p; ~Cleanup(){std::error_code ec;std::filesystem::remove(p,ec);} } cleanup{path};
-    { std::ofstream f(path); f<<"[video]\nadaptive_view=true\n[parappa_timing]\nmode='stock'\nextra_early=2\nextra_late=3\n"; }
+    { std::ofstream f(path); f<<"[video]\nadaptive_view=true\n[controller]\nhard_lock=true\n[parappa_timing]\nmode='stock'\nextra_early=2\nextra_late=3\n"; }
     RecompLauncherCModProvider original{};
     original.feature_count=no_features;original.feature_get=no_feature;
     original.feature_option_get=no_option;original.feature_set_option=no_set;original.feature_enable=no_enable;
@@ -126,6 +126,7 @@ int main() {
     player_settings_merge(old_snapshot);
     assert(old_snapshot.extra_player_settings==prefs.extra_player_settings && old_snapshot.fast_boot);
     assert(old_snapshot.has_adaptive_view && old_snapshot.adaptive_view);
+    assert(old_snapshot.has_hard_lock && old_snapshot.hard_lock);
     assert(old_snapshot.has_parappa_timing_mode && old_snapshot.parappa_timing_extra_early==2 && old_snapshot.parappa_timing_extra_late==3);
     assert(PSXRecompV4::save_user_settings(path,old_snapshot));
     // Combined #867/#872: volume and buffer settings share one TOML table.
@@ -134,6 +135,7 @@ int main() {
     const auto again=PSXRecompV4::load_user_settings(path);
     assert(!again.parse_error && again.has_volume && again.volume==37);
     assert(again.extra_player_settings==prefs.extra_player_settings && again.adaptive_view);
+    assert(again.has_hard_lock && again.hard_lock);
     std::ifstream input(path); std::string text((std::istreambuf_iterator<char>(input)),{});
     const auto audio_table=text.find("[audio]");
     assert(audio_table!=std::string::npos && text.find("[audio]",audio_table+1)==std::string::npos);

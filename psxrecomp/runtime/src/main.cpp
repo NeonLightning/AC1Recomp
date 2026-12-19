@@ -1111,6 +1111,13 @@ static int ac_floor_override = PSX_IR_UNSET;
 static int ac_fmv_override = -1;
 static std::atomic<int> ac_movies_on{0};
 extern "C" int ac_menu_movies_enabled(void) { return ac_movies_on.load(); }
+#include "../../../launcher/hard_lock.hpp"
+// -1 hides this control on unsupported discs and in multiplayer.
+static std::atomic<int> ac_hard_lock_setting{-1};
+static std::atomic<int> g_ovl_sess_hard_lock{-1};
+static bool ac_hard_lock_user_pref = false;
+static AcHardLock::Session ac_hard_lock;
+static AcHardLock::HostControls ac_hard_lock_input;
 
 // -1 hides this control on unsupported discs and in multiplayer.
 static std::atomic<int> ac_camera_step{-1};
@@ -1140,8 +1147,24 @@ static void ac_camera_tick(uint8_t* ram, int step) {
 extern "C" void overlay_set_game_slice(int (*)(CPUState*,uint32_t,uint32_t,int));
 extern "C" void (*psx_input_step)(CPUState*,uint32_t);
 static void ac_input_step(CPUState* cpu, uint32_t pc) {
-    if (ac_native_analog && g_psx_ram)
-        AcAnalog::adjust(*ac_native_analog,pc,cpu->gpr,g_psx_ram,ac_axes);
+    const bool hl_on = ac_hard_lock_setting.load(std::memory_order_relaxed) == 1;
+    if (hl_on && g_psx_ram)
+        ac_hard_lock.step(pc, cpu->gpr, g_psx_ram, ac_hard_lock_input);
+    if (ac_native_analog && g_psx_ram) {
+        if (!hl_on || !ac_hard_lock.is_locked()) {
+            AcAnalog::adjust(*ac_native_analog, pc, cpu->gpr, g_psx_ram, ac_axes);
+        } else if (!ac_hard_lock.is_camera_divorced(g_psx_ram)) {
+            const uint32_t p = pc & 0x1fffffffu;
+            if (p == ac_native_analog->stepX || p == ac_native_analog->stepZ)
+                AcAnalog::adjust(*ac_native_analog, pc, cpu->gpr, g_psx_ram, ac_axes);
+        }
+    }
+}
+static void ac_refresh_input_step(void) {
+    psx_input_step = (ac_native_analog ||
+                      ac_hard_lock_setting.load(std::memory_order_relaxed) == 1)
+                         ? ac_input_step
+                         : nullptr;
 }
 static int ac_input_slice(CPUState* cpu, uint32_t pc, uint32_t cycles, int effects) {
     if (psx_slice_block_impl(cpu, pc, cycles, effects)) return 1;
@@ -1160,8 +1183,11 @@ extern "C" void psx_frontend_on_savestate_notify(int is_load, int slot, int ok) 
     const int disp = slot + 1;
     if (!is_load && ok)
         psx_savestate_menu_note_slots_changed();
-    if (is_load && ok)
+    if (is_load && ok) {
         savestate_input_guard_arm();
+        ac_hard_lock.reset();
+        ac_hard_lock_input.reset();
+    }
     if (slot == SAVESTATE_QUICK_SLOT) {
         snprintf(buf, sizeof(buf), "%s", is_load
                  ? (ok ? "Quick loaded" : "Quick load failed")
@@ -7019,6 +7045,8 @@ static void apply_input_override_to_sio(int override_word) {
 #ifndef PSX_NO_DEBUG_TOOLS
     axes = debug_server_get_axis_override(st);
 #endif
+    if (ac_hard_lock_setting.load(std::memory_order_relaxed) == 1 && !sio1_link_active)
+        ac_hard_lock_input.sample_pad((w & PAD_R3) == 0, (w & PAD_SELECT) == 0, st);
     const bool stick_live = axes != 0 && (st[0] != 0x80 || st[1] != 0x80 ||
                                           st[2] != 0x80 || st[3] != 0x80);
     const bool dpad_live  = ((uint16_t)~w & 0x00F0u) != 0;   /* up/right/down/left */
@@ -7197,6 +7225,14 @@ static int capture_host_layer_pad(PsxNetPad* out, uint16_t word,
         out->buttons = 0xFFFFu;
         out->lx = out->ly = out->rx = out->ry = 0x80u;
     }
+    if (!host_view && present == 0 &&
+        ac_hard_lock_setting.load(std::memory_order_relaxed) == 1 && !sio1_link_active) {
+        static constexpr uint8_t kNeutral[4] = {0x80, 0x80, 0x80, 0x80};
+        ac_hard_lock_input.sample_pad(
+            !guarded && (out->buttons & PAD_R3) == 0,
+            !guarded && (out->buttons & PAD_SELECT) == 0,
+            guarded ? kNeutral : st);
+    }
     return 1;
 }
 
@@ -7259,6 +7295,11 @@ static int capture_pad_slot_view(int s, PsxNetPad* out, bool guarded,
         out->buttons = 0xFFFFu;
         out->lx = out->ly = out->rx = out->ry = 0x80u;
         if(frame_type==SIO_PAD_NEGCON) out->ly=out->rx=out->ry=0;
+        if (!s && !host_view &&
+            ac_hard_lock_setting.load(std::memory_order_relaxed) == 1 && !sio1_link_active) {
+            static constexpr uint8_t kNeutral[4] = {0x80, 0x80, 0x80, 0x80};
+            ac_hard_lock_input.sample_pad(false, false, kNeutral);
+        }
         out->analog = (uint8_t)frame_type;
         out->connected = 1;
         return 1;
@@ -7322,6 +7363,19 @@ static int capture_pad_slot_view(int s, PsxNetPad* out, bool guarded,
     }
     out->buttons = btn;
     out->lx = st[0]; out->ly = st[1]; out->rx = st[2]; out->ry = st[3];
+    if (!s && !host_view && !psx_host_ui_capture_active() &&
+        ac_hard_lock_setting.load(std::memory_order_relaxed) == 1 && !sio1_link_active) {
+        uint8_t hl_axes[4] = {0x80, 0x80, 0x80, 0x80};
+        if (src.device && p.kind == 2 && !p.steering_wheel)
+            pad_sticks_for(p, player, hl_axes);
+        if (src.keybinds && host_hotkey_input_focused()) {
+            const Uint8* keys = SDL_GetKeyboardState(NULL);
+            psx_keybinds_sticks(keys, player, hl_axes);
+        }
+        if (src.all_pads)
+            dev_any_controller_sticks(hl_axes);
+        ac_hard_lock_input.sample_pad((btn & PAD_R3) == 0, (btn & PAD_SELECT) == 0, hl_axes);
+    }
     if (psx_host_ui_capture_active()) {
         /* Overlay open during netplay: publish "nothing pressed", which every
          * peer simulates identically. */
@@ -9782,6 +9836,17 @@ static bool drain_host_events() {
                         toggle_live_pad_mode(s);
         } else if (ev.type == SDL_MOUSEBUTTONDOWN) {
             latch_mouse_button_down(ev.button);
+            if (ev.button.button == SDL_BUTTON_MIDDLE &&
+                ac_hard_lock_setting.load(std::memory_order_relaxed) == 1 &&
+                !psx_host_ui_capture_active() && !savestate_input_guard_active()) {
+                ac_hard_lock_input.note_middle_click();
+            }
+        } else if (ev.type == SDL_MOUSEMOTION) {
+            if (ac_hard_lock_setting.load(std::memory_order_relaxed) == 1 &&
+                !psx_host_ui_capture_active() && !savestate_input_guard_active() &&
+                ac_hard_lock.is_locked()) {
+                ac_hard_lock_input.add_mouse_motion((float)ev.motion.xrel, (float)ev.motion.yrel);
+            }
         } else if (ev.type == SDL_KEYDOWN) {
 #if defined(PSX_SDL3)
             const SDL_Keymod mod = ev.key.mod;
@@ -18530,6 +18595,8 @@ int mh_session_enabled(int setting) {
     if (live_id(setting)) return live_enabled(setting);
     if (setting == PSX_MENU_SESSION_CAMERA_DISTANCE)
         return ac_camera_step.load() >= 0 && !psx_netplay_active();
+    if (setting == PSX_MENU_SESSION_HARD_LOCK)
+        return ac_hard_lock_setting.load() >= 0 && !psx_netplay_active();
     if (!ovl_look_catalog_available(setting)) return 0;
     switch (setting) {
     case PSX_MENU_SESSION_WINDOW_SCALE: return sdl_window && s_window_fullscreen.mode == 0;
@@ -18562,6 +18629,13 @@ int mh_session_get(int setting, int* out) {
     if (setting == PSX_MENU_SESSION_CAMERA_DISTANCE) {
         *out = ac_camera_step.load();
         return *out >= 0;
+    }
+    if (setting == PSX_MENU_SESSION_HARD_LOCK) {
+        const int posted = g_ovl_sess_hard_lock.load();
+        const int cur = posted >= 0 ? posted : ac_hard_lock_setting.load();
+        if (cur < 0) return 0;
+        *out = cur;
+        return 1;
     }
     switch (setting) {
     case PSX_MENU_SESSION_WINDOW_SCALE: {
@@ -18612,6 +18686,11 @@ int mh_session_set(int setting, int value) {
     if (setting == PSX_MENU_SESSION_CAMERA_DISTANCE) {
         if (value < 0 || value > 4) return 0;
         ac_camera_step.store(value);
+        return 1;
+    }
+    if (setting == PSX_MENU_SESSION_HARD_LOCK) {
+        if (value != 0 && value != 1) return 0;
+        g_ovl_sess_hard_lock.store(value);
         return 1;
     }
     switch (setting) {
@@ -18714,6 +18793,32 @@ void ovl_session_service(void) {
         settings.has_auto_skip_fmv = true;
         (void)PSXRecompV4::save_user_settings(g_overlay_settings_path, settings);
         host_osd_push(g_auto_skip_fmv ? "Skip FMVs: on" : "Skip FMVs: off", 1200);
+    }
+    const int hl_val = g_ovl_sess_hard_lock.exchange(-1);
+    if (hl_val >= 0 && ac_hard_lock_setting.load() >= 0) {
+        ac_hard_lock_setting.store(hl_val);
+        ac_hard_lock_user_pref = (hl_val != 0);
+        if (!hl_val) {
+            ac_hard_lock.reset();
+            ac_hard_lock_input.reset();
+        }
+        ac_refresh_input_step();
+        bool saved = false;
+        if (!g_overlay_settings_path.empty()) {
+            PSXRecompV4::UserSettings settings =
+                PSXRecompV4::load_user_settings(g_overlay_settings_path);
+            if (!settings.parse_error) {
+                settings.hard_lock = ac_hard_lock_user_pref;
+                settings.has_hard_lock = true;
+                saved = PSXRecompV4::save_user_settings(g_overlay_settings_path, settings);
+            }
+        }
+#if defined(_WIN32)
+        _putenv_s("AC1_HARD_LOCK", saved ? "" : (hl_val ? "1" : "0"));
+#else
+        if (saved) unsetenv("AC1_HARD_LOCK");
+        else setenv("AC1_HARD_LOCK", hl_val ? "1" : "0", 1);
+#endif
     }
     ovl_look_service();
 }
@@ -20278,6 +20383,8 @@ int main(int argc, char** argv) {
     std::string netplay_player_name;     /* [netplay] player_name from settings.toml */
     bool has_netplay_player_name = false;
     bool user_settings_has_renderer = false;
+    [[maybe_unused]] bool settings_has_hard_lock = false;
+    [[maybe_unused]] bool settings_hard_lock = false;
     {
         std::filesystem::path settings_path =
             exe_dir_from_argv(argv[0]) / "settings.toml";
@@ -20492,6 +20599,13 @@ int main(int argc, char** argv) {
             dual_analog_buttons = us.dual_analog_buttons ? 1 : 0;
         if (us.has_dual_analog_duplicate_face && dual_analog_buttons_offered)
             dual_analog_duplicate_face = us.dual_analog_duplicate_face ? 1 : 0;
+        if (us.has_hard_lock) {
+            ac_hard_lock_user_pref = us.hard_lock;
+            settings_has_hard_lock = true;
+            settings_hard_lock = us.hard_lock;
+        }
+        if (const char* env_hl = std::getenv("AC1_HARD_LOCK"); env_hl && env_hl[0] != '\0')
+            ac_hard_lock_user_pref = (env_hl[0] == '1' && env_hl[1] == '\0');
         if (us.has_language) resolved_language = us.language;
         {
             const int n = std::min(PSX_MAX_PLAYERS,
@@ -21119,6 +21233,8 @@ int main(int argc, char** argv) {
             seed.has_dual_analog_buttons = dual_analog_buttons_offered;
             seed.dual_analog_duplicate_face = dual_analog_duplicate_face != 0;
             seed.has_dual_analog_duplicate_face = dual_analog_buttons_offered;
+            seed.hard_lock = settings_hard_lock;
+            seed.has_hard_lock = settings_has_hard_lock;
             /* No launcher control yet: carry hand-edited mouse keys through. */
             seed.mouse_sensitivity = g_mouse_sensitivity;
             seed.has_mouse_sensitivity = g_mouse_sensitivity_set;
@@ -22743,6 +22859,10 @@ session_reboot:
     ac_cheat_profile = nullptr;
     ac_analog_layout = nullptr;
     ac_camera_step = -1;
+    ac_hard_lock_setting = -1;
+    g_ovl_sess_hard_lock = -1;
+    ac_hard_lock = {};
+    ac_hard_lock_input.reset();
     psx_input_step=nullptr;
     ac_native_analog=nullptr;
     int power_on_pal = 0;
@@ -22779,7 +22899,12 @@ session_reboot:
             if (game_id=="SLUS-01030") ac_analog_layout=&AcAnalog::moa;
         }
         if (analog && !std::strcmp(analog,"1")) ac_native_analog = ac_analog_layout;
-        psx_input_step=ac_native_analog ? ac_input_step : nullptr;
+        if (game_id == "SLUS-00670" && !net_cfg.enabled && !sio1_link_active &&
+            ident.detected_serial == game_id) {
+            ac_hard_lock.profile = &AcHardLock::pp_profile;
+            ac_hard_lock_setting = ac_hard_lock_user_pref ? 1 : 0;
+        }
+        ac_refresh_input_step();
         ac_axes = {};
         ac_cheat_profile = AcCheats::profile_for(game_id.c_str(), ident.detected_serial.c_str(),
                                                   net_cfg.enabled || sio1_link_active);

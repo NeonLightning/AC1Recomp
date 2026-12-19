@@ -73,7 +73,7 @@ struct CommonSettings {
     int dynres_min = 0;  // same index scale as res
     int fullscreen = 0;  // 0 off, 1 borderless, 2 exclusive
     int aspect = 1;      // 0 4:3, 1 16:9, 2 21:9
-    int mipmap = 0, anisotropy = 1, movies = 0, native_analog = 0, camera_step = 0;
+    int mipmap = 0, anisotropy = 1, movies = 0, native_analog = 0, hard_lock = 0, camera_step = 0;
     int texfilter = 1;   // 0 nearest, 1 bilinear, 2 xbr
     int aa = 0;
     int fmv = 0;  // 0 nearest, 1 bilinear, 2 sharp, 3 bicubic
@@ -242,7 +242,7 @@ static void init_fields() {
         {"dynres", &c.dynres, 0, 1}, {"dynres_min", &c.dynres_min, 0, 15}, {"fullscreen", &c.fullscreen, 0, 2}, {"aspect", &c.aspect, 0, 2},
         {"mipmap", &c.mipmap, 0, 1}, {"anisotropy", &c.anisotropy, 1, 16},
         {"movies", &c.movies, 0, 1}, {"native_analog", &c.native_analog, 0, 1},
-        {"camera_step", &c.camera_step, 0, 4},
+        {"hard_lock", &c.hard_lock, 0, 1}, {"camera_step", &c.camera_step, 0, 4},
         {"texfilter", &c.texfilter, 0, 2}, {"aa", &c.aa, 0, 1}, {"fmv", &c.fmv, 0, 3},
         {"geometry", &c.geometry, 0, 1}, {"persp", &c.persp, 0, 1}, {"screen", &c.screen, 0, 3},
         {"scanlines", &c.scanlines, 0, 1}, {"scan_strength", &c.scan_strength, 0, 100},
@@ -708,6 +708,7 @@ static void apply_to_game(int g) {
     d.set("controller", "p1_device", quote(g_device));
     d.set("controller", "dual_analog_buttons", tf(c.dual));
     d.set("controller", "dual_analog_duplicate_face", tf(c.dual && c.dual_dup));
+    d.set("controller", "hard_lock", tf(c.hard_lock));
     const int dz = c.deadzone * 32767 / 100;
     d.set("controller", "p1_deadzone", std::to_string(dz));
     d.set("controller", "p2_deadzone", std::to_string(dz));
@@ -1132,6 +1133,8 @@ static void panel_device() {
     if (c.dual)
         check_row("Duplicate face on shoulders", &c.dual_dup,
                   "Also presses L1 = Triangle, R1 = Cross, L2 = Circle, R2 = Square while dual analog is on.");
+    check_row("AC6 hard lock", &c.hard_lock,
+              "Experimental single-player Target Assist. Click R3 or Middle Mouse to lock the camera onto a target and auto-turn/aim toward it; flick right stick or move mouse to switch targets.");
     slider_row("Stick deadzone", &c.deadzone, 0, 50, "%d%%",
                "How far a stick must move before it registers. Raise it if the stick drifts.");
     ImGui::Spacing();
@@ -1375,6 +1378,7 @@ static bool launch_game(int g, bool own_launcher) {
     const auto undub = g_undub[g] ? undub_dir().u8string() : std::string();
     const auto camera = std::to_string(g == 0 ? g_common.camera_step : 0);
     const bool analog = g_common.dual && g_common.native_analog;
+    const bool hard_lock = g_common.hard_lock != 0;
     const auto pack = game_mod_folder(g);
     const auto videos = pack / "replacement/fmv";
     const auto soundtrack = (pack / "replacement/music").u8string();
@@ -1393,6 +1397,7 @@ static bool launch_game(int g, bool own_launcher) {
     if (_putenv_s("AC1_CAMERA_STEP",camera.c_str()) ||
         _putenv_s("AC1_NATIVE_ANALOG",analog?"1":"0") ||
         _putenv_s("AC1_VIDEO_ROOT", videos.u8string().c_str()) ||
+        _putenv_s("AC1_HARD_LOCK",hard_lock?"1":"0") ||
         _putenv_s("AC1_VIDEO_DIR",movies?videos.u8string().c_str():"")) return false;
     if (_putenv_s("AC1_MUSIC_DIR", soundtrack.c_str()) != 0) return false;
     if (_putenv_s("AC1_MUSIC", music.c_str()) != 0) return false;
@@ -1402,6 +1407,7 @@ static bool launch_game(int g, bool own_launcher) {
     if (setenv("AC1_CAMERA_STEP",camera.c_str(),1) ||
         setenv("AC1_NATIVE_ANALOG",analog?"1":"0",1) ||
         setenv("AC1_VIDEO_ROOT",videos.u8string().c_str(),1) ||
+        setenv("AC1_HARD_LOCK",hard_lock?"1":"0",1) ||
         setenv("AC1_VIDEO_DIR",movies?videos.u8string().c_str():"",1)) return false;
     if (setenv("AC1_MUSIC_DIR", soundtrack.c_str(), 1) != 0) return false;
     if (setenv("AC1_MUSIC", music.c_str(), 1) != 0) return false;

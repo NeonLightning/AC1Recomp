@@ -124,6 +124,9 @@ const RecompRuntimeUiItem g_session_rows[] = {
     {"input.dual_analog_duplicate_face", "Input", "Duplicate face buttons",
      "Also map L1/R1/L2/R2 to Triangle/Cross/Circle/Square while Dual analog is enabled.",
      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
+    {"input.hard_lock", "Input", "AC6 hard lock",
+     "Target Assist: click R3 or middle mouse to lock the camera and auto-aim onto an enemy.",
+     RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
     {"audio.fast_forward", "Audio", "Audio during fast-forward",
      "Keep simulating and discard audio. Turn off to skip SPU work while accelerating.",
      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
@@ -229,6 +232,7 @@ int session_of(const RecompRuntimeUiItem *item) {
         {"graphics.skip_fmv", PSX_MENU_SESSION_SKIP_FMV},
         {"input.dual_analog", PSX_MENU_SESSION_DUAL_ANALOG},
         {"input.dual_analog_duplicate_face", PSX_MENU_SESSION_DUAL_ANALOG_FACE},
+        {"input.hard_lock", PSX_MENU_SESSION_HARD_LOCK},
         {"audio.fast_forward", PSX_MENU_SESSION_FAST_FORWARD_AUDIO},
     };
     for (const auto &l : kLook)
@@ -520,6 +524,8 @@ int p_attach(void *, void *, void *, const PsxMenuHost *host) {
         for (size_t i = LOOK_FIRST + 1; i < kSessionRowCount; ++i) {
             if (is(&g_session_rows[i], "display.camera_distance") &&
                 !g_host->session_enabled(PSX_MENU_SESSION_CAMERA_DISTANCE)) continue;
+            if (is(&g_session_rows[i], "input.hard_lock") &&
+                !g_host->session_enabled(PSX_MENU_SESSION_HARD_LOCK)) continue;
             g_items[n++] = g_session_rows[i];
         }
         for (const auto& row : kLiveRows) {

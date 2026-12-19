@@ -1761,6 +1761,7 @@ struct UserSettings {
     // Digital-mode dual-stick button mapper for titles that only consume PSX buttons.
     bool has_dual_analog_buttons = false; bool dual_analog_buttons = false;
     bool has_dual_analog_duplicate_face = false; bool dual_analog_duplicate_face = false;
+    bool has_hard_lock = false; bool hard_lock = false;
     // Relative host motion scale and initial capture for a native Mouse seat.
     bool has_mouse_sensitivity = false; double mouse_sensitivity = 1.0;
     bool has_mouse_capture = false; bool mouse_capture = true;

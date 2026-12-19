@@ -121,7 +121,7 @@ static void live_service() {
             break;
         case Proportional:
             ac_native_analog = v ? ac_analog_layout : nullptr;
-            psx_input_step = ac_native_analog ? ac_input_step : nullptr;
+            ac_refresh_input_step();
             ac_axes = {};
             break;
         case LowLatency: g_low_latency_input = v; break;

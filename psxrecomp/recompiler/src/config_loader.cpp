@@ -3576,6 +3576,10 @@ UserSettings load_user_settings(const fs::path& path) {
             s.dual_analog_duplicate_face = toml::find<bool>(ct, "dual_analog_duplicate_face");
             s.has_dual_analog_duplicate_face = true;
         });
+        if (ct.contains("hard_lock")) try_get([&]{
+            s.hard_lock = toml::find<bool>(ct, "hard_lock");
+            s.has_hard_lock = true;
+        });
         if (ct.contains("mouse_sensitivity")) try_get([&]{
             const auto& value = toml::find(ct, "mouse_sensitivity");
             const double scale = value.is_integer() ? (double)value.as_integer() : value.as_floating();
@@ -3834,7 +3838,8 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
         bool any_ctrl = has_extra("controller") || s.has_mouse_sensitivity || s.has_mouse_capture ||
                         s.has_deadzone || s.has_multitap_enabled ||
                         s.has_multitap_analog || s.has_dual_analog_buttons ||
-                        s.has_dual_analog_duplicate_face || s.has_jogcon_force_feedback;
+                        s.has_dual_analog_duplicate_face || s.has_hard_lock ||
+                        s.has_jogcon_force_feedback;
         for (int i = 0; i < UserSettings::kMaxControllerPlayers; ++i) {
             if (s.has_p_device[i] || s.has_p_mode[i] || s.has_p_deadzone[i])
                 any_ctrl = true;
@@ -3870,6 +3875,8 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
             if (s.has_dual_analog_duplicate_face)
                 f << "dual_analog_duplicate_face = "
                   << (s.dual_analog_duplicate_face ? "true" : "false") << "\n";
+            if (s.has_hard_lock)
+                f << "hard_lock = " << (s.hard_lock ? "true" : "false") << "\n";
             if (s.has_mouse_sensitivity)
                 f << "mouse_sensitivity = " << s.mouse_sensitivity << "\n";
             if (s.has_mouse_capture)
