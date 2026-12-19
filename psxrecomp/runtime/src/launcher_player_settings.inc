@@ -92,6 +92,7 @@ void player_settings_merge(PlayerPreferences& seed) {
      * not erase it when Play or Quit persists the remaining controls. */
     const auto current=PSXRecompV4::load_user_settings(s_player_settings_path);
     seed.has_adaptive_view=current.has_adaptive_view; seed.adaptive_view=current.adaptive_view;
+    if (current.has_hard_lock) { seed.has_hard_lock=true; seed.hard_lock=current.hard_lock; }
     seed.has_parappa_timing_mode=current.has_parappa_timing_mode; seed.parappa_timing_mode=current.parappa_timing_mode;
     seed.has_parappa_timing_extra_early=current.has_parappa_timing_extra_early; seed.parappa_timing_extra_early=current.parappa_timing_extra_early;
     seed.has_parappa_timing_extra_late=current.has_parappa_timing_extra_late; seed.parappa_timing_extra_late=current.parappa_timing_extra_late;

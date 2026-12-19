@@ -18776,11 +18776,22 @@ void ovl_session_service(void) {
             ac_hard_lock_input.reset();
         }
         ac_refresh_input_step();
-        PSXRecompV4::UserSettings settings =
-            PSXRecompV4::load_user_settings(g_overlay_settings_path);
-        settings.hard_lock = ac_hard_lock_user_pref;
-        settings.has_hard_lock = true;
-        (void)PSXRecompV4::save_user_settings(g_overlay_settings_path, settings);
+        bool saved = false;
+        if (!g_overlay_settings_path.empty()) {
+            PSXRecompV4::UserSettings settings =
+                PSXRecompV4::load_user_settings(g_overlay_settings_path);
+            if (!settings.parse_error) {
+                settings.hard_lock = ac_hard_lock_user_pref;
+                settings.has_hard_lock = true;
+                saved = PSXRecompV4::save_user_settings(g_overlay_settings_path, settings);
+            }
+        }
+#if defined(_WIN32)
+        _putenv_s("AC1_HARD_LOCK", saved ? "" : (hl_val ? "1" : "0"));
+#else
+        if (saved) unsetenv("AC1_HARD_LOCK");
+        else setenv("AC1_HARD_LOCK", hl_val ? "1" : "0", 1);
+#endif
     }
     ovl_look_service();
 }
@@ -20344,6 +20355,8 @@ int main(int argc, char** argv) {
     std::string netplay_player_name;     /* [netplay] player_name from settings.toml */
     bool has_netplay_player_name = false;
     bool user_settings_has_renderer = false;
+    [[maybe_unused]] bool settings_has_hard_lock = false;
+    [[maybe_unused]] bool settings_hard_lock = false;
     {
         std::filesystem::path settings_path =
             exe_dir_from_argv(argv[0]) / "settings.toml";
@@ -20558,8 +20571,11 @@ int main(int argc, char** argv) {
             dual_analog_buttons = us.dual_analog_buttons ? 1 : 0;
         if (us.has_dual_analog_duplicate_face && dual_analog_buttons_offered)
             dual_analog_duplicate_face = us.dual_analog_duplicate_face ? 1 : 0;
-        if (us.has_hard_lock)
+        if (us.has_hard_lock) {
             ac_hard_lock_user_pref = us.hard_lock;
+            settings_has_hard_lock = true;
+            settings_hard_lock = us.hard_lock;
+        }
         if (const char* env_hl = std::getenv("AC1_HARD_LOCK"); env_hl && env_hl[0] != '\0')
             ac_hard_lock_user_pref = (env_hl[0] == '1' && env_hl[1] == '\0');
         if (us.has_language) resolved_language = us.language;
@@ -21193,6 +21209,8 @@ int main(int argc, char** argv) {
             seed.has_dual_analog_buttons = dual_analog_buttons_offered;
             seed.dual_analog_duplicate_face = dual_analog_duplicate_face != 0;
             seed.has_dual_analog_duplicate_face = dual_analog_buttons_offered;
+            seed.hard_lock = settings_hard_lock;
+            seed.has_hard_lock = settings_has_hard_lock;
             /* No launcher control yet: carry hand-edited mouse keys through. */
             seed.mouse_sensitivity = g_mouse_sensitivity;
             seed.has_mouse_sensitivity = g_mouse_sensitivity_set;
