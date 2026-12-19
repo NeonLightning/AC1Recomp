@@ -97,6 +97,16 @@ void psx_keybinds_host_keys(const uint8_t *keys, uint8_t out[SDL_NUM_SCANCODES])
  * range. AND this into the pad word (an unpressed source leaves bits high). */
 uint16_t psx_keybinds_pad_word(const uint8_t *keys, int player);
 
+/* Same as psx_keybinds_pad_word, with optional digital-mode dual-stick button
+ * remapping (matching controller_pad_buttons in main.cpp):
+ *   dual_analog != 0:
+ *     ls_up -> Up, ls_down -> Down, ls_left -> L1, ls_right -> R1,
+ *     rs_up -> L2, rs_down -> R2, rs_left -> Left, rs_right -> Right
+ *   dual_analog != 0 && duplicate_face != 0:
+ *     l1 -> Triangle, r1 -> Cross, l2 -> Circle, r2 -> Square */
+uint16_t psx_keybinds_pad_word_ex(const uint8_t *keys, int player,
+                                  int dual_analog, int duplicate_face);
+
 /* Fill analog-stick bytes (0x80 centred): out[0]=LX, out[1]=LY, out[2]=RX,
  * out[3]=RY, from the player's stick-direction binds. A bound direction held
  * drives that axis to the extreme (0x00 / 0xFF). Untouched axes stay centred.
