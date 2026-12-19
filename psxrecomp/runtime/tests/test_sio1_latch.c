@@ -70,6 +70,52 @@ static void test_link(int peer) {
     close(peer);
     check(!sio_read(status) && !sio1_link_active, "disconnected");
 }
+
+// Exercise the direct in-game client with a loopback peer. The second
+// fragment of the hello shares a TCP write with the first serial frame.
+static void test_direct_link(void) {
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int server = socket(AF_INET, SOCK_STREAM, 0);
+    socklen_t len = sizeof addr;
+    if (server < 0 || bind(server, (struct sockaddr *)&addr, len) ||
+        getsockname(server, (struct sockaddr *)&addr, &len) || listen(server, 1)) {
+        check(0, "loopback test server");
+        return;
+    }
+    unsigned port = ntohs(addr.sin_port);
+    check(!sio1_net_start("999.0.0.1", port, 0), "invalid IPv4 refused");
+    if (!sio1_net_start("127.0.0.1", port, 0)) {
+        check(0, "connect loopback");
+        close(server);
+        return;
+    }
+    int peer = accept(server, NULL, NULL);
+    close(server);
+    check(sio1_net_step(1) == 0, "waiting for hello");
+    char hello[11];
+    check(recv(peer, hello, sizeof hello, MSG_DONTWAIT) == 11 &&
+          !memcmp(hello, "AC1/SIO1/1\n", 11), "compatible greeting");
+    send(peer, "AC1/", 4, MSG_NOSIGNAL);
+    check(sio1_net_step(2) == 0 && !sio1_link_active, "incomplete greeting");
+    send(peer, "SIO1/1\n\001\042", 9, MSG_NOSIGNAL);
+    int state = 0;
+    for (int i = 0; i < 100 && !state; ++i) {
+        usleep(1000);
+        state = sio1_net_step(i+3);
+    }
+    check(state == 1 && sio1_link_active, "direct attachment");
+    check((sio_read(0x1F801054) & 0x180) == 0x180, "retain following line frame");
+    sio1_net_cancel();
+    close(peer);
+    check(!sio1_link_active, "disconnect");
+    setenv("AC1_LINK_BIND", "127.0.0.1", 1);
+    check(sio1_net_start(NULL, port, 0) && !sio1_net_step(1), "listen");
+    sio1_net_cancel();
+    check(sio1_net_start(NULL, port, 0), "cancel releases port");
+    sio1_net_cancel();
+}
 #endif
 
 int main(void) {
@@ -81,6 +127,7 @@ int main(void) {
     setenv("PSX_SIO1_FD", fd, 1);
     sio_init();
     test_link(pair[1]);
+    test_direct_link();
     i_stat = 0;
 #endif
     sio_init();

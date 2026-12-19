@@ -1,6 +1,17 @@
 # Link VS for Armored Core on Linux and Wine
 
-## Host and client
+## Connect from the game
+
+On both PCs, start Armored Core US 1.0 or 1.1 with OpenGL or Vulkan and choose **VS Mode (Link)** at the title screen. Use **Assemble** if needed, then select **VS Start** to open the connection menu. No launcher needs to stay open.
+
+- Choose **Host**, confirm the port and select **Serve**. Share the LAN address and TCP port with your opponent.
+- Choose **Client** to open the on-screen keypad. Enter the host IPv4 address, choose **OK**, match the port and select **Connect**. Use **Start** or **Enter** to finish editing a field.
+- Both games continue automatically once connected. Choose **Cancel** or press **B / Esc** on the role selection or waiting screen to return to the VS menu without starting. Select **VS Start** again to retry.
+- During a match, use **Link VS → Connection → Disconnect** to end the link. The match continues while the menu is open. Disconnecting may show the game’s communication error screen before it returns to the title.
+
+Use a trusted network. The in-game host listens on TCP port 9418 by default, displays a LAN address and does not contact a public IP service. For two players on one PC use the launcher method below for separate controller assignments and memory card copies.
+
+## Connect from the launcher
 
 Complete setup for Armored Core on both PCs first. Starting with 0.2.6, the Windows ZIP and Linux AppImage include the build tools. For a Windows ZIP under Wine, run `bash runtime/Launcher-Wine.sh` from the extracted folder. Open the main launcher and choose **Link VS**. Check your controller and mod selections before starting the session.
 

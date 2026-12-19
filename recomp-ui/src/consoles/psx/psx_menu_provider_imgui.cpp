@@ -9,6 +9,7 @@
 
 #if defined(RUI_PSX_HAS_MENU_HOST)
 #include "psx_menu_provider_internal.h"
+#include "ac_vs.hpp"
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
@@ -137,6 +138,124 @@ int key_input(int key) {
 
 }  // namespace
 
+#if defined(LNG_SDL3)
+static bool vs_event(const SDL_Event& e) {
+    using namespace AcVs;
+    if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+        if (e.gaxis.axis > SDL_GAMEPAD_AXIS_LEFTY) return true;
+        if (std::abs(int(e.gaxis.value)) < 10000) {
+            if (axis == e.gaxis.axis + 1) axis = 0;
+        } else if (!axis && std::abs(int(e.gaxis.value)) > 18000) {
+            axis = e.gaxis.axis + 1;
+            int dir = e.gaxis.value < 0 ? -1 : 1;
+            move(axis == 1 ? dir : 0, axis == 2 ? dir : 0);
+        }
+        return true;
+    }
+    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        switch (e.gbutton.button) {
+        case SDL_GAMEPAD_BUTTON_DPAD_UP: move(0,-1); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: move(0,1); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: move(-1,0); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: move(1,0); break;
+        case SDL_GAMEPAD_BUTTON_SOUTH: accept(); break;
+        case SDL_GAMEPAD_BUTTON_EAST: case SDL_GAMEPAD_BUTTON_GUIDE: back(); break;
+        case SDL_GAMEPAD_BUTTON_WEST: if (page == Address || page == Port) type('\b'); break;
+        case SDL_GAMEPAD_BUTTON_START: if (page == Address || page == Port) finish(); break;
+        }
+        return true;
+    }
+    if (e.type == SDL_EVENT_KEY_DOWN) {
+        SDL_Keycode k = e.key.key;
+        if (k == SDLK_ESCAPE) { if (!e.key.repeat) back(); }
+        else if (k == SDLK_UP) move(0,-1);
+        else if (k == SDLK_DOWN) move(0,1);
+        else if (k == SDLK_LEFT) move(-1,0);
+        else if (k == SDLK_RIGHT) move(1,0);
+        else if (k == SDLK_SPACE && !e.key.repeat) accept();
+        else if (page == Address || page == Port) {
+            if (k == SDLK_RETURN || k == SDLK_KP_ENTER) { if (!e.key.repeat) finish(); }
+            else if (k == SDLK_BACKSPACE) type('\b');
+            else if (k == SDLK_DELETE) draft.clear();
+            else if (k == SDLK_PERIOD || k == SDLK_KP_PERIOD) type('.');
+            else if (k >= SDLK_0 && k <= SDLK_9) type(char(k));
+            else if (k >= SDLK_KP_1 && k <= SDLK_KP_9) type(char('1'+k-SDLK_KP_1));
+            else if (k == SDLK_KP_0) type('0');
+        } else if ((k == SDLK_RETURN || k == SDLK_KP_ENTER) && !e.key.repeat) accept();
+        return true;
+    }
+    return e.type == SDL_EVENT_KEY_UP || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP ||
+           e.type == SDL_EVENT_TEXT_INPUT || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+           e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_MOUSE_WHEEL;
+}
+#endif
+
+static void vs_draw() {
+    using namespace AcVs;
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    ImGui::GetBackgroundDrawList()->AddRectFilled({0,0},screen,IM_COL32(0,0,0,145));
+    const bool keyboard = page == Address || page == Port;
+    const float width = std::min(480.f, screen.x - 16);
+    const float height = std::min(keyboard ? 400.f : page == Waiting ? 215.f :
+                                  page == Form || page == Role ? 276.f : 246.f, screen.y - 16);
+    ImGui::SetNextWindowSize({width,height});
+    ImGui::SetNextWindowPos({screen.x/2,screen.y/2},0,{.5f,.5f});
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(10,15,20,252));
+    ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(66,91,104,255));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {17,14});
+    ImGui::Begin("##link_vs",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoInputs);
+    ImGui::TextColored({.12f,.86f,1.f,1.f}, "LINK VS    //    %s",
+        page == Role ? "CONNECTION" : page == Address ? "HOST IPv4 ADDRESS" :
+        page == Port ? "TCP PORT" : client ? "CLIENT" : "HOST");
+    ImGui::Separator();
+    ImGui::Spacing();
+    const float row = std::min(39.f, (height-145.f)/(keyboard ? 5.f : page == Form || page == Role ? 3.f : 2.f));
+    const float avail = ImGui::GetContentRegionAvail().x;
+    auto button = [&](const char* label, bool selected, float w) {
+        ImGui::PushStyleColor(ImGuiCol_Button, selected ? IM_COL32(130,77,7,255) : IM_COL32(28,40,50,255));
+        ImGui::Button(label,{w,row});
+        ImGui::PopStyleColor();
+    };
+    if (keyboard) {
+        ImGui::Text("  %s_",draft.c_str());
+        ImGui::Spacing();
+        for (int i = 0; i < 15; ++i) {
+            if (i%3) ImGui::SameLine();
+            button(i == 9 && page == Port ? "##empty" : keys[i], i==key, (avail-2*ImGui::GetStyle().ItemSpacing.x)/3);
+        }
+        ImGui::TextDisabled("X / Backspace   Delete      Start / Enter   Done");
+    } else if (page == Role) {
+        ImGui::TextWrapped("Connect two games on a trusted network.");
+        ImGui::Spacing();
+        button("Host",focus==0,avail);
+        button("Client",focus==1,avail);
+        button("Cancel",focus==2,avail);
+    } else if (page == Form) {
+        if (client) button(("Host IP     "+ip).c_str(), focus==0,avail);
+        else ImGui::Text("LAN IP     %s",lan);
+        button(("TCP port     "+port).c_str(),focus==1,avail);
+        button(client ? "Connect" : "Serve",focus==2,avail);
+    } else if (page == Waiting) {
+        ImGui::Text("%s    %s : %s",client ? "Host" : "LAN",client ? ip.c_str() : lan,port.c_str());
+        ImGui::Spacing();
+        ImGui::TextWrapped("Waiting for a connection. The match starts once both players connect.");
+        ImGui::Spacing();
+        button("Cancel",true,avail);
+    } else {
+        ImGui::Text("Port %s   /   Match continues while open",port.c_str());
+        button("Resume",!focus,avail);
+        button("Disconnect",focus,avail);
+    }
+    if (!message.empty()) ImGui::TextColored({1,.68f,.2f,1},"%s",message.c_str());
+    ImGui::SetCursorPosY(height - 38);
+    ImGui::Separator();
+    ImGui::TextDisabled("%s",page == Waiting ? "A / Enter or B / Esc   Cancel" :
+        keyboard ? "A / Space   Select key      B / Esc   Back" : "A / Enter   Select      B / Esc   Back");
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(2);
+}
+
 int sdl_event(const void *p) {
     if (!p) return 0;
     const SDL_Event &e = *static_cast<const SDL_Event *>(p);
@@ -145,6 +264,7 @@ int sdl_event(const void *p) {
     if (!ui) return 0;
     const bool open = recomp_runtime_ui_is_open(ui) != 0;
 #if defined(LNG_SDL3)
+    if (open && AcVs::page != AcVs::Closed) { nav = {}; return vs_event(e); }
     if (!open) nav = {};
     if (e.type == SDL_EVENT_GAMEPAD_REMOVED || e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
         nav = {};
@@ -216,7 +336,7 @@ void draw(int w, int h) {
     RecompRuntimeUi *ui = model();
     if (!ui || !recomp_runtime_ui_is_open(ui) || w <= 0 || h <= 0) return;
 #if defined(LNG_SDL3)
-    nav.repeat(ui);
+    if (AcVs::page == AcVs::Closed) nav.repeat(ui);
 #endif
     ImGuiContext *prev = ImGui::GetCurrentContext();
     if (!g_ctx) {
@@ -268,7 +388,8 @@ void draw(int w, int h) {
         ? (float)((double)(now - g_last_ns) / (double)frequency) : 1.0f / 60.0f;
     g_last_ns = now;
     ImGui::NewFrame();
-    recomp_runtime_ui_render_imgui(ui);
+    if (AcVs::page != AcVs::Closed) vs_draw();
+    else recomp_runtime_ui_render_imgui(ui);
     ImGui::Render();
 #ifdef PSX_HAVE_VULKAN
     if (vk) {

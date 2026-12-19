@@ -90,12 +90,16 @@ OpenBIOS is included. Game code is generated locally. Keep runtime/ beside
 the launcher. Back up runtime/saves/ and runtime/link/ before updating.
 Extract updates separately. See runtime/README.md for more details.
 
-Link VS is experimental and supports the original Armored Core. Complete
-setup on both systems first. Open Controls > Scheme to choose a controller.
-On a trusted network, choose Host > Serve on one and Client > Connect on
-the other. Use the same port (default 9418). For a local pair use 127.0.0.1.
-Keep both launchers open. Choose VS Mode (Link) and VS Start in both games.
-Host mode queries api.ipify.org for your public IPv4 address.
+Link VS (experimental) supports Armored Core US 1.0 and 1.1. On both PCs,
+start the game with OpenGL or Vulkan. Choose VS Mode (Link), then VS Start.
+On a trusted network, choose Host > Serve on one PC. On the other, choose
+Client, enter the host's IPv4 address on the keypad and select Connect.
+Use the same TCP port (default 9418). The match starts when connected.
+Choose Cancel at the role prompt or while waiting to return to the VS menu.
+
+For two players on one PC, use the launcher method with 127.0.0.1 and
+keep both launchers open. Only the launcher looks up your public IPv4
+address through api.ipify.org when hosting.
 Link VS uses the main memory cards. Close single-player first. A second
 local session using the same folder saves to a copy in its card-copies folder.
 

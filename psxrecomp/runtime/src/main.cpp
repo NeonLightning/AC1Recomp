@@ -191,6 +191,7 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "psx_runtime_menu.h"
 #include "psx_host_menu.h"
 #include "ac_menu_options.hpp"
+#include "ac_vs.hpp"
 extern "C" void ac_music_reset_menu();
 extern "C" int ac_music_menu_option(int, int);
 #include "psx_menu_host.h"     /* optional in-game menu hooks (P1 pause, ...) */    /* configurable keyboard->DualShock keybinds (keybinds.ini) */
@@ -1160,6 +1161,7 @@ extern "C" void overlay_set_game_slice(int (*)(CPUState*,uint32_t,uint32_t,int))
 extern "C" void (*psx_input_step)(CPUState*,uint32_t);
 static void ac_input_step(CPUState* cpu, uint32_t pc) {
     const bool hl_on = ac_hard_lock_setting.load(std::memory_order_relaxed) == 1;
+    if (sio1_link_active) return;
     if (hl_on && g_psx_ram)
         ac_hard_lock.step(pc, cpu->gpr, g_psx_ram, ac_hard_lock_input);
     if (ac_native_analog && g_psx_ram) {
@@ -8286,6 +8288,7 @@ static void controller_port_swap_sync(void) {
     sio_set_pads_swapped(g_controller_ports_swapped && controller_port_swap_available());
 }
 
+static AcVs::StartGate ac_vs_gate;
 static void sample_pad_into_sio(int override) {
     controller_port_swap_sync();
     /* Selfcheck fighter mash owns P1 when enabled (headless-safe). */
@@ -8312,6 +8315,7 @@ static void sample_pad_into_sio(int override) {
     for (int s = 0; s < n; s++) {
         PsxNetPad pad;
         if (!pad_ext_resolve(&hooks, s, &pad)) continue;  /* no device in this port */
+        if (s == 0 && AcVs::offered) pad.buttons = ac_vs_gate.filter(pad.buttons);
         /* Ordinary input updates leave mode and configuration to the pad. */
         apply_pad_slot_to_sio(s, pad);
         if (psx_start_consumer_enabled())
@@ -8333,7 +8337,16 @@ static void sample_pad_into_sio(int override) {
  * those raw pad words (active low, e.g. 0xBFFF = Cross) on ports 1 and 2
  * after every live sample, so a headless timing run can drive a race
  * without the debug server. Unset: one cached branch per sample. */
+static uint64_t ac_vs_start_frame;
 static void env_pad_hold_apply(void) {
+    if (ac_vs_start_frame) {
+        extern uint64_t s_frame_count;
+        if (!sio1_link_active || s_frame_count >= ac_vs_start_frame + 8) ac_vs_start_frame = 0;
+        else {
+            sio_set_pad_state_slot(0, s_frame_count >= ac_vs_start_frame ? 0xbfffu : 0xffffu);
+            return;
+        }
+    }
     static int parsed = 0, n = 0;
     static uint16_t w[2] = {0xFFFFu, 0xFFFFu};
     if (!parsed) {
@@ -18260,7 +18273,7 @@ bool g_ovl_netplay = false;
 void mh_refresh_snapshot() {
     PsxHostVideoSettings current;
     psx_video_current(&current);
-    const bool netplay = psx_netplay_active() != 0;
+    const bool netplay = psx_netplay_active() != 0 || sio1_link_active;
     std::lock_guard<std::mutex> lk(g_ovl_mu);
     g_ovl_video_current = current;
     g_ovl_video_boot = g_video_boot;
@@ -18654,9 +18667,9 @@ int ovl_window_scale_now(void) {
 int mh_session_enabled(int setting) {
     if (live_id(setting)) return live_enabled(setting);
     if (setting == PSX_MENU_SESSION_CAMERA_DISTANCE)
-        return ac_camera_step.load() >= 0 && !psx_netplay_active();
+        return ac_camera_step.load() >= 0 && !psx_netplay_active() && !sio1_link_active;
     if (setting == PSX_MENU_SESSION_HARD_LOCK)
-        return ac_hard_lock_setting.load() >= 0 && !psx_netplay_active();
+        return ac_hard_lock_setting.load() >= 0 && !psx_netplay_active() && !sio1_link_active;
     if (!ovl_look_catalog_available(setting)) return 0;
     switch (setting) {
     case PSX_MENU_SESSION_WINDOW_SCALE: return sdl_window && s_window_fullscreen.mode == 0;
@@ -19046,6 +19059,7 @@ static void recomp_overlay_detach(void) {
     psx_host_set_ui_capture(0);
     if (g_ovl_pause_held) { psx_host_pause_pop(); g_ovl_pause_held = false; }
     g_ovl_pause_wanted = 0;
+    ac_vs_gate = {};
     if (g_ovl->detach) g_ovl->detach(g_ovl->ctx);
     g_ovl = nullptr;
     g_ovl_on = false;
@@ -19065,7 +19079,29 @@ static void host_pause_service(void) {
         std::fprintf(stdout, "psxrecomp: in-game menu disc %d -> %d\n", disc, rc);
     }
     psx_host_set_ui_capture(ovl_open());
-    const bool want = g_ovl_pause_wanted != 0 && ovl_open();
+    bool link_panel = false;
+#if defined(PSX_MENU_HAS_DEFAULT_PROVIDER) && defined(RECOMP_LAUNCHER)
+    if (AcVs::offered && g_ovl == recomp_ui_psx_menu_provider()) {
+        // Both US revisions populate the same VS menu widget. Match the
+        // active row, its label pointer and the resident string together.
+        static constexpr uint8_t vs_row[] = { 1,0,1,1, 0,0,0,0, 4,0,7,0, 0x3c,0xd2,4,0x80 };
+        const bool in_vs = g_psx_ram &&
+            !std::memcmp(g_psx_ram + 0x1a4e88, vs_row, sizeof vs_row) &&
+            !std::memcmp(g_psx_ram + 0x4d23c, "VS START", 9);
+        // The highlighted item changes independently of the row widget.
+        // Never send Cross to Assemble, System or another VS option.
+        const bool at_start = in_vs && g_psx_ram[0x1a2812] == 0;
+        const int vs = ac_vs_tick(ac_vs_gate.take(), at_start, SDL_GetTicks());
+        ac_vs_gate.active = at_start && !sio1_link_active && !psx_selfcheck_input_locked();
+        link_panel = vs == 1;
+        if (vs == 2) {
+            extern uint64_t s_frame_count;
+            ac_vs_start_frame = s_frame_count + 6;
+            host_osd_push("Link connected. Starting VS...", 2000);
+        }
+    }
+#endif
+    const bool want = !sio1_link_active && (g_ovl_pause_wanted != 0 || link_panel) && ovl_open();
     if (want && !g_ovl_pause_held) g_ovl_pause_held = psx_host_pause_push("overlay") != 0;
     else if (!want && g_ovl_pause_held) { psx_host_pause_pop(); g_ovl_pause_held = false; }
     PsxHostVideoSettings video{};
@@ -22954,8 +22990,12 @@ session_reboot:
             has_crc, /*compute_crc*/false);
         note_mounted_disc_warning(disc_path_str, ident.detected_serial);
         ac_native_analog = nullptr;
+        AcVs::offered = false;
         if (game_id == "SCUS-94182" && !net_cfg.enabled && !sio1_link_active &&
             (ident.detected_serial == game_id || AcDisc::is_ac1_rerelease(game_id, ident.detected_serial))) {
+#if (defined(__linux__) || defined(_WIN32)) && defined(PSX_SDL3)
+            AcVs::offered = true;
+#endif
             const char* value = std::getenv("AC1_CAMERA_STEP");
             ac_camera_step = value && value[0] >= '0' && value[0] <= '4' && !value[1]
                 ? value[0] - '0' : 0;

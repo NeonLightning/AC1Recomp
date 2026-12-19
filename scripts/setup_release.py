@@ -75,7 +75,7 @@ def export(dest, public):
         dest.mkdir(parents=True,exist_ok=False)
     for p in tracked(True):
         rel=p.as_posix()
-        if not (public and rel == 'LINK-VS.md') and p.parts[0] not in {'assets','games','launcher','mods','psxrecomp','recomp-ui','scripts','tools',
+        if rel != 'LINK-VS.md' and p.parts[0] not in {'assets','games','launcher','mods','psxrecomp','recomp-ui','scripts','tools',
                               'CMakeLists.txt','README.md','UI_ASSETS.md','VERSION','framework_pins.txt',
                               'recomplauncher.json','.recomp.json','.gitignore','.github'}:
             continue
@@ -145,6 +145,7 @@ def check_archive(path):
                      'launcher/native_analog.hpp','launcher/hard_lock.hpp','psxrecomp/runtime/src/ac_movies.h',
                      'psxrecomp/runtime/src/ac_pack_paths.hpp',
                      'psxrecomp/runtime/src/ac_live_menu.inc','psxrecomp/runtime/include/ac_menu_options.hpp','psxrecomp/runtime/include/ac_state_compat.h',
+                     'psxrecomp/runtime/include/ac_vs.hpp',
                      'launcher/music.inc','launcher/music_titles.hpp','psxrecomp/runtime/src/music.hpp',
                      'psxrecomp/runtime/src/music_xa.h','psxrecomp/runtime/src/music_decoder.c',
                      'psxrecomp/runtime/src/music_decoder.h','psxrecomp/third_party/music/miniaudio.h',

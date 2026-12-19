@@ -12,6 +12,8 @@
 #if defined(RUI_PSX_HAS_MENU_HOST)
 #include "psx_menu_host.h"
 #include "ac_menu_options.hpp"
+#include "ac_vs.hpp"
+#include "sio.h"
 #include "recomp_launcher.h"
 #include "recomp_ui_psx_menu.h"
 #include "psx_menu_provider_internal.h"
@@ -218,7 +220,7 @@ size_t menuRank(const char *name, const char *const (&order)[N]) {
 }
 
 constexpr const char *kSectionOrder[] = {
-    "System", "Display", "Graphics", "Input", "Playback",
+    "System", "Link VS", "Display", "Graphics", "Input", "Playback",
     "Audio", "Music", "Movies", "Cheats", "Disc"
 };
 
@@ -244,7 +246,7 @@ constexpr const char *kRowOrder[] = {
 };
 
 constexpr size_t kSessionRowCount = sizeof g_session_rows / sizeof g_session_rows[0];
-RecompRuntimeUiItem g_items[sizeof g_extra / sizeof g_extra[0] + kSessionRowCount + sizeof kLiveRows / sizeof kLiveRows[0]];
+RecompRuntimeUiItem g_items[1 + sizeof g_extra / sizeof g_extra[0] + kSessionRowCount + sizeof kLiveRows / sizeof kLiveRows[0]];
 
 #if defined(PSX_MENU_HOST_HAS_SESSION)
 bool has_session() { return g_host && g_host->session_get && g_host->session_set && g_host->session_enabled; }
@@ -374,6 +376,7 @@ int cb_set(void *, const RecompRuntimeUiItem *item, int v) {
 void close_menu() { recomp_runtime_ui_close(g_ui); }
 
 int cb_action(void *, const RecompRuntimeUiItem *item) {
+    if (is(item, "ac.link")) { AcVs::show(); return 0; }
     if (!g_host) return 0;
 #if defined(PSX_MENU_HOST_HAS_LOOK_ROWS)
     if (is(item, "system.restart_game")) {
@@ -448,6 +451,7 @@ int cb_action(void *, const RecompRuntimeUiItem *item) {
 }
 
 int cb_enabled(void *, const RecompRuntimeUiItem *item) {
+    if (is(item, "ac.link")) return AcVs::linked || AcVs::selected;
 #if defined(PSX_MENU_HOST_HAS_SESSION)
     if (const int s = session_of(item)) return has_session() && g_host->session_enabled(s);
 #endif
@@ -576,6 +580,10 @@ int p_attach(void *, void *, void *, const PsxMenuHost *host) {
     std::stable_sort(g_items, g_items + n, [](const auto& a, const auto& b) {
         return menuRank(a.key, kRowOrder) < menuRank(b.key, kRowOrder);
     });
+    if (AcVs::offered)
+        g_items[n++] = {"ac.link", "Link VS", "Connection",
+            "Highlight VS Start to connect. Return here to disconnect.",
+            RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, nullptr, 0, nullptr};
     cfg.extra_items = g_items;
     cfg.extra_item_count = n;
     g_ui = recomp_runtime_ui_create_standard(&cfg);
@@ -602,6 +610,11 @@ void p_draw(void *, int w, int h) { draw(w, h); }
 void p_detach(void *) {
     release_gl();
     std::lock_guard<std::mutex> lk(lock());
+    if (AcVs::page != AcVs::Closed) {
+        if (AcVs::page == AcVs::Waiting) sio1_net_cancel();
+        AcVs::request = AcVs::None;
+        AcVs::page = AcVs::Closed;
+    }
     if (g_ui) {
         recomp_runtime_ui_close(g_ui);   // drops a held pause
         recomp_runtime_ui_destroy(g_ui);
@@ -616,6 +629,60 @@ const PsxMenuProvider g_provider = {
 };
 
 }  // namespace
+
+// Called on the host thread even when the overlay has paused gameplay.
+extern "C" int ac_vs_tick(bool confirmed, bool at_start, uint64_t now) {
+    using namespace AcVs;
+    std::lock_guard<std::mutex> lk(lock());
+    if (!g_ui || !offered) return 0;
+    selected = at_start;
+    if (linked && !sio1_link_active) {
+        linked = false;
+        if (page == Connected) {
+            show();
+            message = "Peer disconnected.";
+        }
+    }
+    if (confirmed && at_start && !sio1_link_active && page == Closed) show();
+    if (page == Closed) return 0;
+    if (!recomp_runtime_ui_is_open(g_ui)) recomp_runtime_ui_open(g_ui);
+    if (page == Form && !client && !lan[0]) sio1_local_address(lan, sizeof lan);
+    const Action action = request;
+    request = None;
+    if (action == Stop || action == Disconnect) {
+        sio1_net_cancel();
+        linked = false;
+    }
+    if (action == Stop || action == Resume || action == Disconnect) {
+        page = Closed;
+        recomp_runtime_ui_close(g_ui);
+        return 0;
+    }
+    if (action == Serve || action == Dial) {
+        if (!at_start) {
+            page = Closed;
+            recomp_runtime_ui_close(g_ui);
+            return 0;
+        }
+        message.clear();
+        if (sio1_net_start(client ? ip.c_str() : nullptr, portValue(port), now))
+            page = Waiting;
+        else message = client ? "Connection failed. Check the address." : "Can't serve on that port. Try another.";
+    }
+    if (page == Waiting) {
+        int state = sio1_net_step(now);
+        if (state < 0) {
+            page = Form;
+            message = "Connection failed. Check the IP and port, then retry.";
+        } else if (state > 0) {
+            linked = true;
+            page = Closed;
+            recomp_runtime_ui_close(g_ui);
+            return 2;
+        }
+    }
+    return 1;
+}
 
 std::mutex &lock() {
     static std::mutex m;

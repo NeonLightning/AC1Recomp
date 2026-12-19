@@ -1,4 +1,4 @@
-/* Local SIO1 cable. Included by sio.c so the standalone SIO tests use the
+/* Local and direct TCP SIO1 cable. Included by sio.c so the standalone SIO tests use the
  * same register implementation. The socket is owned by the emulation thread.
  * Linux uses SOCK_SEQPACKET. Windows frames the same pairs over loopback. */
 int sio1_link_active;
@@ -21,11 +21,11 @@ enum { L_TX = 1, L_RX = 2, L_IDLE = 4, L_OE = 16, L_DSR = 128,
 static struct {
 #ifdef _WIN32
     SOCKET fd;
-    uint8_t rx[256], tx_tail;
-    int first, end, partial_tx;
 #else
     int fd;
 #endif
+    uint8_t rx[256], tx_tail;
+    int first, end, partial_tx;
     int trace;
     uint16_t flags;
     uint8_t held_byte, held;
@@ -83,43 +83,221 @@ static int link_attach(void) {
     if (*end || fd < 3 || fd > INT_MAX ||
         getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) ||
         type != SOCK_SEQPACKET || getpeername(fd, (struct sockaddr *)&peer, &plen) ||
-        peer.ss_family != AF_UNIX || fcntl(fd, F_SETFD, FD_CLOEXEC)) return 0;
+        peer.ss_family != AF_UNIX || fcntl(fd, F_SETFD, FD_CLOEXEC) ||
+        fcntl(fd, F_SETFL, O_NONBLOCK)) return 0;
     cable.fd = (int)fd;
 #endif
     return 1;
 }
 
+// Direct Link VS connections use the launcher's wire format. Setup runs in
+// the host event loop, including while paused. Only hand off a complete hello.
 #ifdef _WIN32
+#include <ws2tcpip.h>
+typedef SOCKET LinkSocket;
+#define LINK_INVALID INVALID_SOCKET
+#define link_close closesocket
+#define LINK_SEND_FLAGS 0
+static int link_busy(void) { return WSAGetLastError() == WSAEWOULDBLOCK; }
+static int link_nonblock(LinkSocket fd) {
+    u_long on = 1;
+    return !ioctlsocket(fd, FIONBIO, &on);
+}
+#else
+#include <arpa/inet.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+typedef int LinkSocket;
+#define LINK_INVALID (-1)
+#define link_close close
+#define LINK_SEND_FLAGS MSG_NOSIGNAL
+static int link_busy(void) {
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == EINPROGRESS;
+}
+static int link_nonblock(LinkSocket fd) {
+    return !fcntl(fd, F_SETFD, FD_CLOEXEC) && !fcntl(fd, F_SETFL, O_NONBLOCK);
+}
+#endif
+static LinkSocket listener = LINK_INVALID, pending_peer = LINK_INVALID;
+static int dialing, sent, received, direct;
+static uint64_t expires;
+
+static void drop_peer(void) {
+    if (pending_peer != LINK_INVALID) link_close(pending_peer);
+    pending_peer = LINK_INVALID;
+    dialing = sent = received = 0;
+}
+
+static void stop_listening(void) {
+    if (listener != LINK_INVALID) link_close(listener);
+    listener = LINK_INVALID;
+}
+
+static int net_started;
+void sio1_net_cancel(void) {
+    drop_peer();
+    stop_listening();
+    if (direct) link_disconnect();
+    direct = 0;
+#ifdef _WIN32
+    if (net_started) WSACleanup();
+#endif
+    net_started = 0;
+}
+
+static int link_startup(void) {
+#ifdef _WIN32
+    WSADATA ws;
+    if (WSAStartup(MAKEWORD(2,2), &ws)) return 0;
+#endif
+    return 1;
+}
+
+void sio1_local_address(char *buf, int size) {
+    const char *bound = getenv("AC1_LINK_BIND");
+    if (bound && *bound && strcmp(bound, "0.0.0.0")) {
+        snprintf(buf, size, "%s", bound);
+        return;
+    }
+    snprintf(buf, size, "Unavailable");
+    if (!link_startup()) return;
+    LinkSocket fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd != LINK_INVALID) {
+        struct sockaddr_in route = {0};
+        route.sin_family = AF_INET;
+        route.sin_port = htons(9);
+        route.sin_addr.s_addr = htonl(0xc0000201u);
+        socklen_t len = sizeof route;
+        if (!connect(fd, (struct sockaddr*)&route, len) &&
+            !getsockname(fd, (struct sockaddr*)&route, &len))
+            inet_ntop(AF_INET, &route.sin_addr, buf, size);
+        link_close(fd);
+    }
+#ifdef _WIN32
+    WSACleanup();
+#endif
+}
+
+int sio1_net_start(const char *address, unsigned port, uint64_t now) {
+    if (sio1_link_active || !port || port > 65535) return 0;
+    sio1_net_cancel();
+    if (!link_startup()) return 0;
+    net_started = 1;
+    struct sockaddr_in dst = {0};
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons((uint16_t)port);
+    const char *ip = address ? address : getenv("AC1_LINK_BIND");
+    if (ip && inet_pton(AF_INET, ip, &dst.sin_addr) != 1) goto fail;
+    LinkSocket fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd == LINK_INVALID) goto fail;
+    pending_peer = fd;
+    if (!link_nonblock(fd)) goto fail;
+    if (!address) {
+        int on = 1;
+#ifdef _WIN32
+        int opt = SO_EXCLUSIVEADDRUSE;
+#else
+        int opt = SO_REUSEADDR;
+#endif
+        if (setsockopt(fd, SOL_SOCKET, opt, (const char*)&on, sizeof on) ||
+            bind(fd, (struct sockaddr*)&dst, sizeof dst) || listen(fd, 1)) goto fail;
+        listener = fd;
+        pending_peer = LINK_INVALID;
+    } else {
+        dialing = connect(fd, (struct sockaddr*)&dst, sizeof dst) != 0;
+        if (dialing && !link_busy()) goto fail;
+        expires = now + 8000;
+    }
+    return 1;
+fail:
+    sio1_net_cancel();
+    return 0;
+}
+
+int sio1_net_step(uint64_t now) {
+    static const char hello[] = "AC1/SIO1/1\n";
+    const int length = sizeof hello - 1;
+    if (!net_started) return -1;
+    if (pending_peer == LINK_INVALID) {
+        if (listener == LINK_INVALID) return -1;
+        pending_peer = accept(listener, NULL, NULL);
+        if (pending_peer == LINK_INVALID) {
+            if (link_busy()) return 0;
+            sio1_net_cancel();
+            return -1;
+        }
+        if (!link_nonblock(pending_peer)) goto fail;
+        expires = now + 5000;
+    }
+    LinkSocket fd = pending_peer;
+    if (now >= expires) goto fail;
+    if (dialing) {
+#ifdef _WIN32
+        WSAPOLLFD watch = {fd, POLLWRNORM, 0};
+        int ready = WSAPoll(&watch, 1, 0);
+#else
+        struct pollfd watch = {fd, POLLOUT, 0};
+        int ready = poll(&watch, 1, 0);
+#endif
+        if (!ready) return 0;
+        int error = 0;
+        socklen_t len = sizeof error;
+        if (ready < 0 || getsockopt(fd, SOL_SOCKET, SO_ERROR, (char*)&error, &len) || error) goto fail;
+        dialing = 0;
+    }
+    if (!sent) {
+        int on = 1;
+        if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char*)&on, sizeof on)) goto fail;
+    }
+    if (sent < length) {
+        int n = send(fd, hello + sent, length - sent, LINK_SEND_FLAGS);
+        if (n < 0 && link_busy()) return 0;
+        if (n <= 0) goto fail;
+        sent += n;
+        if (sent < length) return 0;
+    }
+    char data[sizeof hello];
+    int n = recv(fd, data, length - received, 0);
+    if (n < 0 && link_busy()) return 0;
+    if (n <= 0 || memcmp(data, hello + received, n)) goto fail;
+    received += n;
+    if (received < length) return 0;
+    stop_listening();
+    pending_peer = LINK_INVALID;
+    net_started = 0; // The cable now owns the socket and Winsock reference.
+    cable.fd = fd;
+    cable.lines_dirty = 1;
+    cable.trace = getenv("PSX_SIO1_TRACE") != NULL;
+    direct = sio1_link_active = 1;
+    return 1;
+fail:
+    drop_peer();
+    if (listener != LINK_INVALID) return 0;
+    sio1_net_cancel();
+    return -1;
+}
+
 // A short write commits the first byte. Flush its second byte before
 // accepting another packet, even when the guest has changed control lines.
 static int link_flush(void) {
     if (!cable.partial_tx) return 1;
-    int n = send(cable.fd, (const char*)&cable.tx_tail, 1, 0);
+    int n = send(cable.fd, (const char*)&cable.tx_tail, 1, LINK_SEND_FLAGS);
     if (n == 1) { cable.partial_tx = 0; return 1; }
-    if (n == 0 || WSAGetLastError() != WSAEWOULDBLOCK) link_disconnect();
+    if (n == 0 || !link_busy()) link_disconnect();
     return 0;
 }
-#endif
 
 static int link_send(uint8_t kind, uint8_t byte) {
     uint8_t packet[2] = {kind, byte};
-#ifdef _WIN32
     if (!link_flush()) return 0;
-    int n = send(cable.fd, (const char*)packet, 2, 0);
+    int n = send(cable.fd, (const char*)packet, 2, LINK_SEND_FLAGS);
     if (n == 1) { cable.partial_tx = 1; cable.tx_tail = byte; }
     if (n > 0) {
-#else
-    if (send(cable.fd, packet, sizeof packet, MSG_DONTWAIT | MSG_NOSIGNAL) == 2) {
-#endif
         if (cable.trace) fprintf(stderr, "[SIO1] %s %02x\n",
                                 kind == LINK_BYTE ? "tx" : "lines", byte);
         return 1;
     }
-#ifdef _WIN32
-    if (n == 0 || WSAGetLastError() != WSAEWOULDBLOCK) link_disconnect();
-#else
-    if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) link_disconnect();
-#endif
+    if (n == 0 || !link_busy()) link_disconnect();
     return 0;
 }
 
@@ -137,9 +315,7 @@ static void link_irq(void) {
 
 void sio1_link_poll(void) {
     if (!sio1_link_active) return;
-#ifdef _WIN32
     if (!link_flush()) return;
-#endif
     if (cable.lines_dirty && link_send(LINK_LINES, sio1_ctrl & 0x22))
         cable.lines_dirty = 0;
     if (!sio1_link_active) return;
@@ -156,7 +332,6 @@ void sio1_link_poll(void) {
             p[1] = cable.held_byte;
             cable.held = 0;
         } else {
-#ifdef _WIN32
             if (cable.end - cable.first < 2) {
                 if (cable.first) {
                     cable.end -= cable.first;
@@ -164,18 +339,20 @@ void sio1_link_poll(void) {
                     cable.first = 0;
                 }
                 int n = recv(cable.fd, (char*)cable.rx + cable.end, sizeof cable.rx - cable.end, 0);
-                if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) break;
+                if (n < 0 && link_busy()) break;
                 if (n <= 0) { link_disconnect(); return; }
                 cable.end += n;
                 if (cable.end < 2) break;
             }
             p[0] = cable.rx[cable.first++];
             p[1] = cable.rx[cable.first++];
-#else
-            ssize_t n = recv(cable.fd, p, sizeof p, MSG_DONTWAIT);
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) break;
-            if (n != 2) { link_disconnect(); return; }
-#endif
+        }
+        if ((p[0] != LINK_LINES && p[0] != LINK_BYTE) ||
+            (p[0] == LINK_LINES && (p[1] & ~0x22))) { link_disconnect(); return; }
+        if (direct && p[0] == LINK_BYTE && !(sio1_ctrl & 32)) {
+            cable.held_byte = p[1];
+            cable.held = 1;
+            break;
         }
         if (p[0] == LINK_LINES) {
             if (cable.trace) fprintf(stderr, "[SIO1] peer lines %02x\n", p[1]);
@@ -257,6 +434,10 @@ static uint32_t link_read(unsigned width) {
     return result;
 }
 #else
+void sio1_local_address(char *buf, int size) { if (size) *buf = 0; }
+void sio1_net_cancel(void) {}
+int sio1_net_start(const char *ip, unsigned port, uint64_t now) { return 0; }
+int sio1_net_step(uint64_t now) { return -1; }
 void sio1_link_poll(void) {}
 static void link_init(void) {}
 static void link_control(uint16_t old, uint16_t value) { (void)old; (void)value; }

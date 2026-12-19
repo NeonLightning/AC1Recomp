@@ -4,27 +4,25 @@ Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows
 
 <a href="https://recomplauncher.com/game/ac1recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-## What’s new in 0.2.15
+## What’s new in 0.2.16
 
-- Press **Esc** or **Guide** to open the [in-game menu](#in-game-overlay). **System** puts Resume and save states first. **Playback** groups fast-forward and rewind. **Movies** has its own section.
-- Dual analog has smoother stick response and supports keyboard stick bindings. Find **Target Assist** under **Cheats** in all three games. Using it pauses RetroAchievements for the session.
-- Widescreen keeps the combat HUD in proportion. Both US versions of Armored Core use 4:3 for startup dialogs and base menus without resizing the window.
-- Vulkan now supports custom movies, mipmaps and up to 16× anisotropic filtering. **Lock to 30 FPS** keeps 60 FPS movies playing at normal speed.
-- Compatible older single-player save states can load directly. Save to a new slot to keep the original.
+- Set up [Link VS](#multiplayer-with-link-vs) directly in Armored Core US 1.0 or 1.1. Choose **VS Mode (Link)**, adjust your AC, then select **VS Start** to host or join.
+- Enter the host’s IPv4 address with the controller keypad or keyboard. Both games start the match automatically once connected.
+- Choose **Cancel** at the Host/Client prompt or while waiting to return to the VS menu without starting a match.
 
-## Download AC1Recomp 0.2.15
+## Download AC1Recomp 0.2.16
 
 Bring your own US disc images. The launcher builds each game on your computer during setup. The downloads include no game data or voice patches.
 
 | Platform | Download | How to start |
 | --- | --- | --- |
-| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.15/armored-core-recomp-0.2.15-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
-| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.15/armored-core-recomp-0.2.15-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
-| Linux with [build dependencies](scripts/REFERENCE.md#prerequisites) installed | [tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.15/armored-core-recomp-0.2.15-linux-x64.tar.gz) | Extract the archive and open `ArmoredCoreLauncher`. |
+| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.16/armored-core-recomp-0.2.16-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
+| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.16/armored-core-recomp-0.2.16-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
+| Linux with [build dependencies](scripts/REFERENCE.md#prerequisites) installed | [tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.16/armored-core-recomp-0.2.16-linux-x64.tar.gz) | Extract the archive and open `ArmoredCoreLauncher`. |
 
 The Windows ZIP and Linux AppImage include the build tools for all three games. **Using Wine?** Open a terminal in the extracted ZIP folder and run `bash runtime/Launcher-Wine.sh`. This also helps prevent patch imports from hanging on NTFS drives.
 
-[Verify your download with SHA256SUMS](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.15/SHA256SUMS)
+[Verify your download with SHA256SUMS](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.16/SHA256SUMS)
 
 **Updating?** [Back up your saves](#controls-and-saves) first. Extract the new archive into a fresh, writable folder. Keep `runtime` beside the launcher and leave `runtime/toolchain` in place on Windows.
 
@@ -214,6 +212,7 @@ Press **Esc** or the controller’s **Guide** button to open the menu while play
 | Menu | What you can change |
 | --- | --- |
 | **System** | Resume, choose a state slot, save or load a state, pause while the menu is open, return to the launcher, restart or quit. |
+| **Link VS** | Reopen connection settings while VS Start is highlighted, or disconnect from a linked game. |
 | **Display** | Adjust window size, fullscreen, aspect ratio, camera distance, the 30 FPS lock, VSync, smoothing, CRT filter and scanlines. |
 | **Graphics** | Choose a renderer, set internal and dynamic resolution, reduce geometry wobble, smooth edges and adjust texture filtering, mipmaps, anisotropy and dithering. OpenGL also has render and presentation thread options. |
 | **Input** | Choose the controller port and configure dual analog, proportional sticks, deadzone, duplicate face buttons and low latency. |
@@ -236,11 +235,15 @@ Older compatible single-player states load directly from their original slots. L
 
 ## Multiplayer with Link VS
 
-Link VS is experimental and works with the original **Armored Core**. Finish setup on both sides and close single-player first. Use a trusted network. Host mode checks your public IP through api.ipify.org.
+For **Armored Core US 1.0 and 1.1**, finish setup on each PC and use a trusted network. Start the game normally on both PCs. Choose **VS Mode (Link)** at the title screen. You can use **Assemble** first. Select **VS Start** to open the connection menu.
 
-1. **Host** — Open **Link VS**, choose **Host**, and click **Serve**. Share the LAN address and port with the other player.
-2. **Client** — Choose **Client**, enter the host's address and port, and click **Connect**. The default port is `9418`.
-3. Leave both launchers open. In both games, choose **VS Mode (Link) → VS Start**. Use **Disconnect** to end the session.
+1. **Host** selects **Serve** and shares the LAN address and TCP port (default `9418`).
+2. **Client** opens a numeric keypad. Enter the host’s IPv4 address, choose **OK**, check the port and select **Connect**.
+3. The match starts automatically once connected. Choose **Cancel** or press **B / Esc** on the role selection or waiting screen to return to the VS menu without starting. Open **Esc / Guide → Link VS → Connection** to disconnect.
+
+Use the D-pad or left stick to highlight a key, **A / Cross** to enter it, **X / Square** to delete and **Start** to finish. You can also type the address directly and press **Enter**. To change the port, select **TCP port**, clear the current number and enter the same port on both PCs.
+
+The in-game panel requires OpenGL or Vulkan. The [launcher method](LINK-VS.md) remains available and can also look up your public IP.
 
 Each player uses their own single-player saves. Avoid pausing, fast-forwarding, or loading a save state during a match.
 
