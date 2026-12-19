@@ -236,6 +236,7 @@ struct Song {
 class Player {
     using Clock = std::chrono::steady_clock;
     Settings settings;
+    void (*overrideSettings)(Settings&) = nullptr;
     int game = -1, active = -1, playing = -1;
     unsigned next = 0, fadeTotal = 0, fadeLeft = 0;
     bool eof = false, ended = false;
@@ -326,6 +327,7 @@ class Player {
         bool oldNormalize = settings.normalize;
         Settings fresh;
         loadSettings(ini, game, fresh);
+        if (overrideSettings) overrideSettings(fresh);
         if (fresh.enabled) settings = std::move(fresh);
         catalog(false);
         if (active < 0 || playing != active) return;
@@ -448,12 +450,21 @@ class Player {
     }
 
   public:
-    void init() {
+    const Settings& options() const { return settings; }
+    void updateOptions() {
+        if (!overrideSettings) return;
+        bool oldShuffle = settings.shuffle;
+        overrideSettings(settings);
+        if (game >= 0 && oldShuffle != settings.shuffle) catalog(true);
+    }
+    void init(void (*apply)(Settings&) = nullptr) {
+        overrideSettings = apply;
         const char *env = std::getenv("AC1_MUSIC");
         if (!env || *env < '0' || *env > '2' || env[1] != '|') return;
         ini = fs::u8path(env + 2);
         int index = env[0] - '0';
         loadSettings(ini, index, settings);
+        if (overrideSettings) overrideSettings(settings);
         if (!settings.enabled) return;
         rng.seed(unsigned(Clock::now().time_since_epoch().count()));
         shuffleSeed = rng();

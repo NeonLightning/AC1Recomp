@@ -348,7 +348,7 @@ void recomp_runtime_ui_adjust_current(RecompRuntimeUi *ui, int direction,
     }
     if (next != value && ui->config.callbacks.set_value(
             ui->config.callbacks.context, item, next))
-        accepted_change(ui, "Saved");
+        accepted_change(ui, ui->config.callbacks.save ? "Saved" : "Applied");
 }
 
 void recomp_runtime_ui_current_text(RecompRuntimeUi *ui,
@@ -370,7 +370,7 @@ int recomp_runtime_ui_commit_text(RecompRuntimeUi *ui,
     if (!ui->config.callbacks.set_text(ui->config.callbacks.context, item,
                                        value))
         return 0;
-    accepted_change(ui, "Saved");
+    accepted_change(ui, ui->config.callbacks.save ? "Saved" : "Applied");
     return 1;
 }
 

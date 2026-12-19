@@ -20,25 +20,28 @@ constexpr Profile profiles[] = {
     {"SLUS-01030",0x3ea74,0x36fec,0x451ae,0x45480,0x1e73b0,0x1d8d70,common|Weak}
 };
 
+inline const Profile* profile_for(const char* id, const char* serial, bool network) {
+    if (network || !id || !serial) return nullptr;
+    for (const auto& entry : profiles) {
+        if (std::strcmp(entry.serial, id)) continue;
+        if (!std::strcmp(serial, id) || AcDisc::is_ac1_rerelease(id, serial) ||
+            (&entry == profiles + 2 && !std::strcmp(serial, "SLUS-01081"))) return &entry;
+    }
+    return nullptr;
+}
 struct Session {
     const Profile* p = nullptr;
     unsigned flags = 0;
     void start(const char* id, const char* serial, const char* selection, bool network) {
         p = nullptr;
         flags = 0;
-        if (network || !selection || !id || !serial) return;
-        for (auto& entry : profiles) {
-            if (std::strcmp(entry.serial, id) || std::strncmp(selection,id,10) ||
-                selection[10] != ':') continue;
-            if (std::strcmp(serial,id) && !AcDisc::is_ac1_rerelease(id, serial) &&
-                !(entry.arena == 0x1d8d70 && !std::strcmp(serial,"SLUS-01081"))) continue;
-            char* end = nullptr;
-            const auto n = std::strtoul(selection+11,&end,10);
-            if (*end || n >= Enabled) return;
-            flags = n & entry.allowed;
-            if (flags) p = &entry;
-            return;
-        }
+        const Profile* entry = profile_for(id, serial, network);
+        if (!entry || !selection || std::strncmp(selection, id, 10) || selection[10] != ':') return;
+        char* end = nullptr;
+        const auto n = std::strtoul(selection + 11, &end, 10);
+        if (*end || n >= Enabled) return;
+        flags = n & entry->allowed;
+        if (flags) p = entry;
     }
     void tick(uint8_t* ram) const {
         if (!p || !ram) return;

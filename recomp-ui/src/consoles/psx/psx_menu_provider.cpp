@@ -11,6 +11,7 @@
 
 #if defined(RUI_PSX_HAS_MENU_HOST)
 #include "psx_menu_host.h"
+#include "ac_menu_options.hpp"
 #include "recomp_launcher.h"
 #include "recomp_ui_psx_menu.h"
 #include "psx_menu_provider_internal.h"
@@ -127,13 +128,88 @@ const RecompRuntimeUiItem g_session_rows[] = {
      "Keep simulating and discard audio. Turn off to skip SPU work while accelerating.",
      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
 };
+// The runtime owns availability. Omit inactive backends, unsupported disc
+// features and soundtrack controls when no music player was started.
+const char *const kMovieFilters[] = {"Nearest", "Bilinear", "Sharp", "Bicubic"};
+const char *const kDepths[] = {"50", "100", "150", "200"};
+const char *const kIntervals[] = {"1", "4", "8", "12", "15"};
+const char *const kAspectRatios[] = {"4:3", "16:9", "21:9"};
+const char *const kFloors[] = {"240p", "480p", "720p", "960p", "1200p", "1440p", "1680p", "1920p",
+                               "Native", "1080p", "4K", "5K", "8K", "Match display"};
+struct LiveRow { int id; RecompRuntimeUiItem item; };
+constexpr LiveRow liveRow(int id, const char *key, const char *section, const char *label,
+                          const char *help, int step = 1) {
+    const auto choices = id == AcMenu::MovieFilter ? kMovieFilters :
+                         id == AcMenu::Aspect ? kAspectRatios :
+                         id == AcMenu::Floor ? kFloors :
+                         id == AcMenu::Depth ? kDepths :
+                         id == AcMenu::Interval ? kIntervals : nullptr;
+    return {id, {key, section, label, help,
+        choices ? RECOMP_RUNTIME_UI_CHOICE :
+        AcMenu::maximum(id) == 1 ? RECOMP_RUNTIME_UI_BOOL : RECOMP_RUNTIME_UI_INT,
+        AcMenu::minimum(id), AcMenu::maximum(id), step,
+        choices, choices ? unsigned(AcMenu::maximum(id) + 1) : 0u, nullptr}};
+}
+const LiveRow kLiveRows[] = {
+    liveRow(AcMenu::Deadzone, "input.deadzone", "Input", "Stick deadzone (%)",
+            "Ignore small stick movements for player one. Raise this if your controller drifts."),
+    liveRow(AcMenu::Proportional, "input.proportional", "Input", "Proportional sticks",
+            "Enable Dual analog first. Stick travel adjusts walking, turning and vertical aim."),
+    liveRow(AcMenu::LowLatency, "input.low_latency", "Input", "Low latency input",
+            "Sample controller input later in the frame."),
+    liveRow(AcMenu::Speed, "system.ff_speed", "System", "Fast-forward speed (×)",
+            "Target speed while fast-forwarding. Actual speed depends on the scene and hardware."),
+    liveRow(AcMenu::Toggle, "input.ff_toggle", "Input", "Toggle fast-forward",
+            "Press once to start and again to stop. Off requires holding the button."),
+    liveRow(AcMenu::Mipmap, "graphics.mipmap", "Graphics", "Mipmap emulation",
+            "Reduce shimmering on distant textures in OpenGL."),
+    liveRow(AcMenu::Anisotropy, "graphics.aniso", "Graphics", "Anisotropic filtering (×)",
+            "Use mipmaps for original textures. HD packs use the GPU limit. 1 disables filtering."),
+    liveRow(AcMenu::MovieFilter, "graphics.movie_filter", "Graphics", "FMV filtering",
+            "Choose how OpenGL scales original movies."),
+    liveRow(AcMenu::Movies, "graphics.movies", "Graphics", "Custom movies",
+            "Use replacement videos from the next movie. Turn off Skip FMVs to watch them."),
+    liveRow(AcMenu::Soundtrack, "music.enabled", "Music", "Custom soundtrack",
+            "Use the selected game’s replacement music. Off returns to disc audio."),
+    liveRow(AcMenu::MusicVolume, "music.volume", "Music", "Music volume (%)",
+            "Change the soundtrack level without changing sound effects.", 5),
+    liveRow(AcMenu::Loop, "music.loop", "Music", "Loop replacements", "Repeat shorter replacements."),
+    liveRow(AcMenu::Seamless, "music.seamless", "Music", "Seamless loops", "Blend loop boundaries."),
+    liveRow(AcMenu::Normalize, "music.normalize", "Music", "Normalize volume",
+            "Match replacement levels when opening the next song."),
+    liveRow(AcMenu::Finish, "music.finish", "Music", "Finish song before switching",
+            "Let a replacement finish before moving to the next song."),
+    liveRow(AcMenu::Fade, "music.fade", "Music", "Crossfade (ms)", "Blend track changes. Zero disables crossfade.", 100),
+    liveRow(AcMenu::Live, "music.live", "Music", "Live reload", "Watch for changed settings and replacement files."),
+    liveRow(AcMenu::Shuffle, "music.shuffle", "Music", "Shuffle automatic slots", "Shuffle unassigned files for upcoming tracks."),
+    liveRow(AcMenu::Originals, "music.originals", "Music", "Include original tracks", "Include disc music in automatic rotations."),
+    liveRow(AcMenu::Aspect, "display.aspect", "Display", "Aspect ratio", "Change the game view for this session. Movies can keep their original shape."),
+    liveRow(AcMenu::Dynamic, "graphics.dynamic", "Graphics", "Dynamic resolution", "Reduce resolution when the GPU is busy, up to the allocated scale."),
+    liveRow(AcMenu::Floor, "graphics.floor", "Graphics", "Minimum resolution", "Lowest target when dynamic resolution is active."),
+    liveRow(AcMenu::SpuHQ, "audio.spuhq", "Audio", "High-quality SPU", "Use higher-quality interpolation for console sounds."),
+    liveRow(AcMenu::Rewind, "system.rewind", "System", "Rewind", "Keep recent snapshots for F8. Turning off clears history."),
+    liveRow(AcMenu::Depth, "system.depth", "System", "Rewind snapshots", "Changing the number of snapshots clears rewind history."),
+    liveRow(AcMenu::Interval, "system.interval", "System", "Frames between snapshots", "Smaller intervals capture more frequently."),
+    liveRow(AcMenu::EnableCheats, "cheats.enabled", "Cheats", "Enable cheats", "Using a cheat stops achievements for this session. Saved changes can persist."),
+    liveRow(AcMenu::Credits, "cheats.credits", "Cheats", "Max credits", "Pauses achievements for this session. Saved credits persist."),
+    liveRow(AcMenu::Armor, "cheats.armor", "Cheats", "Infinite AP", "Pauses achievements for this session. Keeps AP full."),
+    liveRow(AcMenu::Energy, "cheats.energy", "Cheats", "Infinite energy", "Pauses achievements for this session. Refills energy."),
+    liveRow(AcMenu::Ammo, "cheats.ammo", "Cheats", "Infinite ammo", "Pauses achievements for this session. Refills ammo."),
+    liveRow(AcMenu::Parts, "cheats.parts", "Cheats", "Unlock parts", "Pauses achievements for this session. Saved unlocks persist."),
+    liveRow(AcMenu::Plus, "cheats.plus", "Cheats", "Human Plus", "Pauses achievements for this session. Saved upgrades persist."),
+    liveRow(AcMenu::TimeLimit, "cheats.time", "Cheats", "Unlimited mission time", "Pauses achievements for this session. Keeps the mission timer full."),
+    liveRow(AcMenu::Weak, "cheats.weak", "Cheats", "Weak opponents", "Pauses achievements for this session. Weakens supported opponents."),
+};
+
 constexpr size_t kSessionRowCount = sizeof g_session_rows / sizeof g_session_rows[0];
-RecompRuntimeUiItem g_items[sizeof g_extra / sizeof g_extra[0] + kSessionRowCount];
+RecompRuntimeUiItem g_items[sizeof g_extra / sizeof g_extra[0] + kSessionRowCount + sizeof kLiveRows / sizeof kLiveRows[0]];
 
 #if defined(PSX_MENU_HOST_HAS_SESSION)
 bool has_session() { return g_host && g_host->session_get && g_host->session_set && g_host->session_enabled; }
 int session_of(const RecompRuntimeUiItem *item) {
     if (!item || !item->key) return 0;
+    for (const auto& row : kLiveRows)
+        if (!std::strcmp(item->key, row.item.key)) return row.id;
     if (!std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_WINDOW_SCALE)) return PSX_MENU_SESSION_WINDOW_SCALE;
     if (!std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_VOLUME)) return PSX_MENU_SESSION_VOLUME;
     if (!std::strcmp(item->key, "input.controller_port")) return PSX_MENU_SESSION_CONTROLLER_PORT;
@@ -445,6 +521,10 @@ int p_attach(void *, void *, void *, const PsxMenuHost *host) {
             if (is(&g_session_rows[i], "display.camera_distance") &&
                 !g_host->session_enabled(PSX_MENU_SESSION_CAMERA_DISTANCE)) continue;
             g_items[n++] = g_session_rows[i];
+        }
+        for (const auto& row : kLiveRows) {
+            int value;
+            if (g_host->session_get(row.id, &value)) g_items[n++] = row.item;
         }
 #endif
     }

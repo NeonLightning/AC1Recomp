@@ -159,7 +159,10 @@ static void ac_movie_start(const char *dir,FmvHdTimeline t) {
     }
 }
 static int ac_movie_lookup(FmvHdTimeline t,FmvHdImage *out) {
+    extern int ac_menu_movies_enabled(void);
     const char *dir=getenv("AC1_VIDEO_DIR");
+    if (!dir || !*dir) dir=getenv("AC1_VIDEO_ROOT");
+    if (!ac_menu_movies_enabled()) { ac_movie_stop(); return 0; }
     if (!dir || !*dir || t.stream_lba<0) { ac_movie_stop(); return 0; }
     if (ac_movie.active && (t.stream_lba!=ac_movie.lba || t.stream_generation!=ac_movie.generation ||
         t.epoch!=ac_movie.epoch || t.cycle<ac_movie.origin)) ac_movie_stop();

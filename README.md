@@ -4,17 +4,17 @@ Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows
 
 <a href="https://recomplauncher.com/game/ac1recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-**New in 0.2.13** — Standalone setup now checks and reuses the bundled game and BIOS generation tools. This skips an unnecessary CMake step that could stop setup after disc verification.
+**New in 0.2.14** — Open **Esc** or press **Guide** to adjust stick deadzone, aspect ratio, custom music, cheats and more while playing. Use the launcher for lasting defaults.
 
-## Download AC1Recomp 0.2.13
+## Download AC1Recomp 0.2.14
 
 Bring your own US disc images. The launcher builds each game on your computer during setup. The downloads include no game data or voice patches.
 
 | Platform | Download | How to start |
 | --- | --- | --- |
-| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.13/armored-core-recomp-0.2.13-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
-| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.13/armored-core-recomp-0.2.13-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
-| Linux with [build dependencies](scripts/REFERENCE.md#prerequisites) installed | [tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.13/armored-core-recomp-0.2.13-linux-x64.tar.gz) | Extract the archive and open `ArmoredCoreLauncher`. |
+| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.14/armored-core-recomp-0.2.14-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
+| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.14/armored-core-recomp-0.2.14-linux-x64-setup.AppImage) | Allow the file to run as a program, then open it. |
+| Linux with [build dependencies](scripts/REFERENCE.md#prerequisites) installed | [tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.14/armored-core-recomp-0.2.14-linux-x64.tar.gz) | Extract the archive and open `ArmoredCoreLauncher`. |
 
 The Windows ZIP and Linux AppImage include the build tools for all three games. **Using Wine?** Open a terminal in the extracted ZIP folder and run `bash runtime/Launcher-Wine.sh`. This also helps prevent patch imports from hanging on NTFS drives.
 
@@ -200,12 +200,18 @@ Press **Esc** or the controller’s **Guide** button to open the menu while play
 
 | Menu | What you can change |
 | --- | --- |
-| **Display** | Switch between widescreen and the original 4:3 view, toggle fullscreen, resize the window, change AC1 camera distance, or adjust scanlines and image smoothing. |
-| **Graphics** | Change resolution, smooth jagged edges, reduce geometry wobble, adjust VSync, choose a CRT filter, or skip video cutscenes. |
-| **Audio** | Mute the game, adjust volume, or choose whether sound plays during fast-forward. |
-| **Input** | Choose the controller port, enable twin-stick controls, or copy face buttons to the shoulder buttons. |
+| **Display** | Choose 4:3, 16:9 or 21:9, toggle fullscreen, resize the window, change AC1 camera distance, or adjust scanlines and image smoothing. |
+| **Graphics** | Change resolution, smooth jagged edges, reduce geometry wobble, adjust VSync, choose a CRT filter, or skip video cutscenes. OpenGL also offers mipmaps, anisotropic filtering, movie filtering and custom movies. If dynamic resolution is available, you can switch it on or off and set its minimum resolution. |
+| **Audio** | Adjust volume, switch high-quality SPU audio on or off, or choose whether sound plays during fast-forward. |
+| **Input** | Choose the controller port, adjust stick deadzone, toggle low latency or fast-forward button behavior, and set up dual analog, proportional sticks and shoulder buttons. Enable dual analog to use proportional sticks. |
+| **Music** | Turn custom music on or off, set its volume, adjust looping, normalization and transitions, reload tracks, shuffle songs or include originals. |
+| **Cheats** | Turn on **Enable cheats**, then choose the cheats available for your game. |
 | **Disc** | Reinsert the current disc or switch discs in Master of Arena. Choose **Selected disc**, then **Insert disc and resume**. |
-| **System** | Resume, save or load a state, restart the game, return to the launcher, or quit. |
+| **System** | Change fast-forward speed, configure rewind, save or load a state, resume, restart, return to the launcher or quit. |
+
+If your stick drifts, raise **Input → Stick deadzone (%)** a little at a time. This changes player one for the current session. For a lasting change, use **Controls → Scheme → Stick deadzone** in the launcher (0–50%, default 10%).
+
+Available options depend on the game, renderer and network mode. Use the launcher for lasting defaults. **Applied** means the setting took effect for this session. Changing rewind depth or switching rewind off clears its history. Activating a cheat stops RetroAchievements until you restart the game. Turning cheats off cannot undo changes already written to a save.
 
 **Twin-stick controls** let you move and strafe with the left stick and turn and aim with the right. With **Duplicate face buttons** enabled, use **L1** to switch weapons, **R1** to boost, **L2** for the energy blade, and **R2** to fire.
 

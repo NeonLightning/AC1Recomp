@@ -180,6 +180,9 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "psx_disc_tray.h"
 #include "psx_runtime_menu.h"
 #include "psx_host_menu.h"
+#include "ac_menu_options.hpp"
+extern "C" void ac_music_reset_menu();
+extern "C" int ac_music_menu_option(int, int);
 #include "psx_menu_host.h"     /* optional in-game menu hooks (P1 pause, ...) */    /* configurable keyboard->DualShock keybinds (keybinds.ini) */
 #include "psx_window_icon.h"
 
@@ -722,7 +725,9 @@ static bool g_turbo_wait_sites = false;
 static double g_fast_forward_preference = 4.0;
 static bool g_fast_forward_toggle_mode = false;
 static bool g_fast_forward_audio = true;
+static int ac_speed_override = 0;
 static double manual_fast_forward_multiplier(void) {
+    if (ac_speed_override) return ac_speed_override;
     return psx_fast_forward_target(g_fast_forward_preference,
                                   std::getenv("PSX_FAST_FORWARD_SPEED"));
 }
@@ -1100,6 +1105,12 @@ static AcCheats::Session ac_cheats;
 #include "../../../launcher/native_analog.hpp"
 static const AcAnalog::Layout* ac_native_analog;
 static AcAnalog::Sticks ac_axes;
+static const AcAnalog::Layout* ac_analog_layout;
+static const AcCheats::Profile* ac_cheat_profile;
+static int ac_floor_override = PSX_IR_UNSET;
+static int ac_fmv_override = -1;
+static std::atomic<int> ac_movies_on{0};
+extern "C" int ac_menu_movies_enabled(void) { return ac_movies_on.load(); }
 
 // -1 hides this control on unsupported discs and in multiplayer.
 static std::atomic<int> ac_camera_step{-1};
@@ -11241,6 +11252,7 @@ static int dynres_requested(void) {
 }
 
 static int dynres_min_value(void) {
+    if (ac_floor_override != PSX_IR_UNSET) return ac_floor_override;
     return g_video_dynres_min_env != PSX_IR_UNSET ? g_video_dynres_min_env
                                                   : g_video_dynres_min;
 }
@@ -11310,7 +11322,7 @@ static void session_host_look(void) {
     g_video_scanline_strength = look.scanline_strength_pct / 100.0f;
     g_video_aa = look.present_linear != 0;
     g_video_texfilter = look.texture_filter;
-    g_video_fmv_filter = look.fmv_filter;
+    g_video_fmv_filter = ac_fmv_override >= 0 ? ac_fmv_override : look.fmv_filter;
     g_video_dithering = resolve_host_dithering(look.dithering);
     g_audio_spu_hq = look.spu_hq != 0;
     const PsxHostPostLook post = psx_host_enh_resolve_post(&g_title_post_look, &req);
@@ -11339,7 +11351,7 @@ static void host_look_apply_live(void) {
     g_video_aa = look.present_linear != 0;
     g_video_texfilter = look.texture_filter;
     if (g_mod_texfilter < 0) gr_set_texture_filter(g_video_texfilter);
-    g_video_fmv_filter = look.fmv_filter;
+    g_video_fmv_filter = ac_fmv_override >= 0 ? ac_fmv_override : look.fmv_filter;
     if (g_gl_active) gl_renderer_set_fmv_filter(g_video_fmv_filter);
     g_video_dithering = resolve_host_dithering(look.dithering);
     if (g_gl_active) gl_renderer_set_dithering(g_video_dithering);
@@ -18509,9 +18521,11 @@ void ovl_look_service(void) {
 int ovl_window_scale_now(void) {
     int w = g_video_win_w;
     if (w <= 0 && sdl_window) SDL_GetWindowSize(sdl_window, &w, nullptr);
-    return std::max(1, std::min(4, (w + 160) / 320));
+    return std::max(1, std::min(8, (w + 160) / 320));
 }
+#include "ac_live_menu.inc"
 int mh_session_enabled(int setting) {
+    if (live_id(setting)) return live_enabled(setting);
     if (setting == PSX_MENU_SESSION_CAMERA_DISTANCE)
         return ac_camera_step.load() >= 0 && !psx_netplay_active();
     if (!ovl_look_catalog_available(setting)) return 0;
@@ -18539,6 +18553,10 @@ int mh_session_enabled(int setting) {
 }
 int mh_session_get(int setting, int* out) {
     if (!out) return 0;
+    if (live_id(setting)) {
+        *out = live_setting(setting).value.load();
+        return *out >= 0;
+    }
     if (setting == PSX_MENU_SESSION_CAMERA_DISTANCE) {
         *out = ac_camera_step.load();
         return *out >= 0;
@@ -18583,6 +18601,12 @@ int mh_session_get(int setting, int* out) {
 }
 int mh_session_set(int setting, int value) {
     if (!mh_session_enabled(setting)) return 0;
+    if (live_id(setting)) {
+        if (value < AcMenu::minimum(setting) || value > AcMenu::maximum(setting)) return 0;
+        live_setting(setting).value = value;
+        live_setting(setting).pending = value;
+        return 1;
+    }
     if (setting == PSX_MENU_SESSION_CAMERA_DISTANCE) {
         if (value < 0 || value > 4) return 0;
         ac_camera_step.store(value);
@@ -18590,7 +18614,7 @@ int mh_session_set(int setting, int value) {
     }
     switch (setting) {
     case PSX_MENU_SESSION_WINDOW_SCALE:
-        if (value < 1 || value > 4) return 0;
+        if (value < 1 || value > 8) return 0;
         g_ovl_sess_scale = value;
         return 1;
     case PSX_MENU_SESSION_VOLUME:
@@ -18635,6 +18659,7 @@ int mh_session_set(int setting, int value) {
  * width and volume back when the session returns to it, so they are kept the
  * way a launcher change is; the port swap is host state, as with Ctrl+F6. */
 void ovl_session_service(void) {
+    live_service();
     if (const int scale = g_ovl_sess_scale.exchange(0)) {
         if (sdl_window && s_window_fullscreen.mode == 0) {
             const int w = scale * 320;
@@ -18793,6 +18818,7 @@ static void recomp_overlay_setup(const char* argv0, const std::string& title,
     g_ovl_config = (dir / "config.ini").string();
     g_ovl_assets = (dir / "assets").string();
     g_menu_host.assets_dir = g_ovl_assets.c_str();
+    live_init();
     mh_refresh_snapshot();
     if (!p->attach || !p->attach(p->ctx, sdl_window, g_gl_active ? SDL_GL_GetCurrentContext() : nullptr, &g_menu_host)) return;
     g_ovl = p;
@@ -20715,8 +20741,8 @@ int main(int argc, char** argv) {
             capture_persist_dir.empty() ? nullptr :
                 capture_persist_dir.c_str(),
             game_id.c_str());
-        overlay_set_game_slice(std::getenv("AC1_NATIVE_ANALOG") &&
-            !std::strcmp(std::getenv("AC1_NATIVE_ANALOG"),"1") ? ac_input_slice : nullptr);
+        // Loaded overlays retain their callback. Allow activation after boot.
+        overlay_set_game_slice(ac_input_slice);
         overlay_loader_init(cache_dir.c_str(), game_id.c_str(),
                             deferred_overlay_config_hash);
         for (uint32_t addr : deferred_overlay_native_block) {
@@ -22597,6 +22623,12 @@ session_reboot:
     if (g_audio_spu_hq)
         std::fprintf(stdout, "psxrecomp: SPU float-shadow enabled (verified-enhancement)\n");
     spu_init();
+    ac_music_reset_menu();
+    ac_speed_override = 0;
+    ac_floor_override = PSX_IR_UNSET;
+    ac_fmv_override = -1;
+    const char* ac_video_dir = std::getenv("AC1_VIDEO_DIR");
+    ac_movies_on = ac_video_dir && *ac_video_dir;
     cdrom_init(disc_path_str.empty() ? NULL : disc_path_str.c_str());
 
     /* A disc was requested but nothing mounted. cdrom_init() is non-fatal here
@@ -22706,6 +22738,8 @@ session_reboot:
      * on: VBlank, Timer 1 HBlank and host pacing all follow
      * psx_video_timing. Re-derived on every session reboot (disc swap). */
     ac_cheats = {};
+    ac_cheat_profile = nullptr;
+    ac_analog_layout = nullptr;
     ac_camera_step = -1;
     psx_input_step=nullptr;
     ac_native_analog=nullptr;
@@ -22736,14 +22770,17 @@ session_reboot:
                 ? value[0] - '0' : 0;
         }
         const char *analog = std::getenv("AC1_NATIVE_ANALOG");
-        if (analog && !std::strcmp(analog,"1") && !net_cfg.enabled && !sio1_link_active &&
+        if (!net_cfg.enabled && !sio1_link_active &&
             (ident.detected_serial==game_id || AcDisc::is_ac1_rerelease(game_id,ident.detected_serial))) {
-            if (game_id=="SCUS-94182") ac_native_analog=&AcAnalog::ac1;
-            if (game_id=="SLUS-00670") ac_native_analog=&AcAnalog::pp;
-            if (game_id=="SLUS-01030") ac_native_analog=&AcAnalog::moa;
+            if (game_id=="SCUS-94182") ac_analog_layout=&AcAnalog::ac1;
+            if (game_id=="SLUS-00670") ac_analog_layout=&AcAnalog::pp;
+            if (game_id=="SLUS-01030") ac_analog_layout=&AcAnalog::moa;
         }
+        if (analog && !std::strcmp(analog,"1")) ac_native_analog = ac_analog_layout;
         psx_input_step=ac_native_analog ? ac_input_step : nullptr;
         ac_axes = {};
+        ac_cheat_profile = AcCheats::profile_for(game_id.c_str(), ident.detected_serial.c_str(),
+                                                  net_cfg.enabled || sio1_link_active);
         ac_cheats.start(game_id.c_str(), ident.detected_serial.c_str(),
                         std::getenv("AC1_CHEATS"), net_cfg.enabled || sio1_link_active);
         if (ident.region == "PAL") {
@@ -22844,6 +22881,7 @@ session_reboot:
     }
     /* Register game entry_pc for post-BIOS disc speed switch. Fires once when
      * the BIOS hands control to the game EXE — not on the BIOS shell. */
+    ac_rewind_entry = game_entry_pc;
     if (game_entry_pc != 0)
         fntrace_set_game_range(game_entry_pc, 0);
 

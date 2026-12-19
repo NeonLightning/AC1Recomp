@@ -12,12 +12,56 @@
 
 #ifdef AC_CUSTOM_MUSIC
 #include "music.hpp"
+#include "ac_menu_options.hpp"
 struct Drive final : GameDisc {
     Music::Player music;
 };
 // A state can temporarily mount a second disc. Successful loads close the
 // previous drive, rollback closes the new drive. The newest live mount wins.
 static std::vector<Drive*> musicDrives;
+// Preserve only menu edits across launcher-file refreshes and disc remounts.
+static int musicOverrides[AcMenu::Originals - AcMenu::Soundtrack + 1];
+template<class Config, class Visit>
+static void musicOptions(Config& s, Visit visit) {
+    visit(AcMenu::Soundtrack, s.enabled);
+    visit(AcMenu::MusicVolume, s.volume);
+    visit(AcMenu::Loop, s.loop);
+    visit(AcMenu::Seamless, s.seamless);
+    visit(AcMenu::Normalize, s.normalize);
+    visit(AcMenu::Finish, s.finish);
+    visit(AcMenu::Fade, s.fade);
+    visit(AcMenu::Live, s.live);
+    visit(AcMenu::Shuffle, s.shuffle);
+    visit(AcMenu::Originals, s.originals);
+}
+static void musicApply(Music::Settings& s) {
+    musicOptions(s, [](int id, auto& field) {
+        int v = musicOverrides[id - AcMenu::Soundtrack];
+        if (v) field = v - 1;
+    });
+}
+extern "C" void ac_music_reset_menu() {
+    for (auto& v : musicOverrides) v = 0;
+}
+extern "C" int ac_music_menu_option(int id, int value) {
+    const char* config = std::getenv("AC1_MUSIC");
+    if (!config || *config < '0' || *config > '2' || config[1] != '|' ||
+        musicDrives.empty() || id < AcMenu::Soundtrack || id > AcMenu::Originals) return -1;
+    auto& player = musicDrives.back()->music;
+    if (value >= 0) {
+        musicOverrides[id - AcMenu::Soundtrack] = value + 1;
+        if (id == AcMenu::Soundtrack) {
+            player = Music::Player{};
+            player.init(musicApply);
+        } else player.updateOptions();
+        return value;
+    }
+    int result = -1;
+    musicOptions(player.options(), [&](int key, const auto& field) {
+        if (key == id) result = field;
+    });
+    return result;
+}
 #else
 using Drive = GameDisc;
 #endif
@@ -58,7 +102,7 @@ void* iso_open(const char* path) {
         return nullptr;
     }
 #ifdef AC_CUSTOM_MUSIC
-    reader->music.init();
+    reader->music.init(musicApply);
     musicDrives.push_back(reader);
 #endif
     return reader;

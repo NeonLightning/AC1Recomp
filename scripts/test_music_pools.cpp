@@ -82,6 +82,20 @@ int main(int argc, char **argv) {
     Block block{};
     init(menu);
     assert(!menu.menu(block.data(), 128));
+    // A session setting overrides only its own field, even on live reload.
+    static int sessionVolume = 25;
+    Player adjusted;
+    adjusted.init([](Settings& options) {
+        options.volume = sessionVolume;
+        options.live = true;
+    });
+    assert(adjusted.options().volume == 25);
+    sessionVolume = 0;
+    adjusted.updateOptions();
+    assert(adjusted.options().volume == 0);
+    read(adjusted, 0, 0);
+    assert(adjusted.options().live && adjusted.options().volume == 0);
+    assert(menu.options().volume == s.volume);
     auto nestDir = root / label(nest(0));
     fs::create_directory(nestDir);
     tone(nestDir / "a.wav", 4000);

@@ -1371,7 +1371,7 @@ static bool launch_game(int g, bool own_launcher) {
     // Only the selected single-player child inherits this setting.
     const auto& profile = AcCheats::profiles[g];
     const unsigned mask = (g_cheats[g] & AcCheats::Enabled) ? g_cheats[g] & profile.allowed : 0;
-    const auto music = g_music[g].enabled ? std::to_string(g) + "|" + hub_ini().u8string() : std::string();
+    const auto music = std::to_string(g) + "|" + hub_ini().u8string();
     const auto undub = g_undub[g] ? undub_dir().u8string() : std::string();
     const auto camera = std::to_string(g == 0 ? g_common.camera_step : 0);
     const bool analog = g_common.dual && g_common.native_analog;
@@ -1392,6 +1392,7 @@ static bool launch_game(int g, bool own_launcher) {
 #ifdef _WIN32
     if (_putenv_s("AC1_CAMERA_STEP",camera.c_str()) ||
         _putenv_s("AC1_NATIVE_ANALOG",analog?"1":"0") ||
+        _putenv_s("AC1_VIDEO_ROOT", videos.u8string().c_str()) ||
         _putenv_s("AC1_VIDEO_DIR",movies?videos.u8string().c_str():"")) return false;
     if (_putenv_s("AC1_MUSIC_DIR", soundtrack.c_str()) != 0) return false;
     if (_putenv_s("AC1_MUSIC", music.c_str()) != 0) return false;
@@ -1400,6 +1401,7 @@ static bool launch_game(int g, bool own_launcher) {
 #else
     if (setenv("AC1_CAMERA_STEP",camera.c_str(),1) ||
         setenv("AC1_NATIVE_ANALOG",analog?"1":"0",1) ||
+        setenv("AC1_VIDEO_ROOT",videos.u8string().c_str(),1) ||
         setenv("AC1_VIDEO_DIR",movies?videos.u8string().c_str():"",1)) return false;
     if (setenv("AC1_MUSIC_DIR", soundtrack.c_str(), 1) != 0) return false;
     if (setenv("AC1_MUSIC", music.c_str(), 1) != 0) return false;

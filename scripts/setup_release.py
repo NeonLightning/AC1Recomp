@@ -144,6 +144,7 @@ def check_archive(path):
                      'scripts/undub.py','scripts/dump_fmvs.py','psxrecomp/runtime/src/undub.hpp',
                      'launcher/native_analog.hpp','psxrecomp/runtime/src/ac_movies.h',
                      'psxrecomp/runtime/src/ac_pack_paths.hpp',
+                     'psxrecomp/runtime/src/ac_live_menu.inc','psxrecomp/runtime/include/ac_menu_options.hpp',
                      'launcher/music.inc','launcher/music_titles.hpp','psxrecomp/runtime/src/music.hpp',
                      'psxrecomp/runtime/src/music_xa.h','psxrecomp/runtime/src/music_decoder.c',
                      'psxrecomp/runtime/src/music_decoder.h','psxrecomp/third_party/music/miniaudio.h',

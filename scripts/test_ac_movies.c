@@ -8,11 +8,17 @@
 #define PSX_SDL3 1
 #include "../psxrecomp/runtime/src/ac_movies.h"
 
+static int movies_enabled = 1;
+int ac_menu_movies_enabled(void) { return movies_enabled; }
+
 int main(int argc, char **argv) {
     assert(SDL_Init(0));
     FmvHdImage image;
     FmvHdTimeline t={.stream_lba=157932};
     assert(getenv("AC1_VIDEO_DIR"));
+    movies_enabled = 0;
+    assert(!ac_movie_lookup(t,&image));
+    movies_enabled = 1;
     for (int i=0;i<3000 && !ac_movie_lookup(t,&image);++i) SDL_Delay(2);
     assert(ac_movie_lookup(t,&image) && image.w>0 && image.h>0);
     uint64_t first=image.serial;
