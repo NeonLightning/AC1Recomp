@@ -467,15 +467,43 @@ static int held(const uint8_t *keys, const PsxPlayerBinds *pb, int i) {
     return held_sc(keys, p, (int)slot) || held_sc(keys, a, (int)slot);
 }
 
-uint16_t psx_keybinds_pad_word(const uint8_t *keys, int player) {
+uint16_t psx_keybinds_pad_word_ex(const uint8_t *keys, int player,
+                                  int dual_analog, int duplicate_face) {
     if (!keys || player < 1 || player > PSXKB_MAX_PLAYERS) return 0xFFFF;
     const PsxPlayerBinds *pb = player_binds_c(player);
     uint16_t b = 0xFFFF;   /* active-low: all released */
     for (int i = 0; i < PSXKB_N; i++) {
-        if (s_buttons[i].bit && held(keys, pb, i))
-            b &= (uint16_t)~s_buttons[i].bit;
+        uint16_t bit = s_buttons[i].bit;
+        if (dual_analog) {
+            switch (i) {
+            case PSX_KB_LS_UP:    bit = PSXKB_BIT_UP;    break;
+            case PSX_KB_LS_DOWN:  bit = PSXKB_BIT_DOWN;  break;
+            case PSX_KB_LS_LEFT:  bit = PSXKB_BIT_L1;    break;
+            case PSX_KB_LS_RIGHT: bit = PSXKB_BIT_R1;    break;
+            case PSX_KB_RS_UP:    bit = PSXKB_BIT_L2;    break;
+            case PSX_KB_RS_DOWN:  bit = PSXKB_BIT_R2;    break;
+            case PSX_KB_RS_LEFT:  bit = PSXKB_BIT_LEFT;  break;
+            case PSX_KB_RS_RIGHT: bit = PSXKB_BIT_RIGHT; break;
+            default: break;
+            }
+            if (duplicate_face) {
+                switch (i) {
+                case PSX_KB_L1: bit = PSXKB_BIT_TRIANGLE; break;
+                case PSX_KB_R1: bit = PSXKB_BIT_CROSS;    break;
+                case PSX_KB_L2: bit = PSXKB_BIT_CIRCLE;   break;
+                case PSX_KB_R2: bit = PSXKB_BIT_SQUARE;   break;
+                default: break;
+                }
+            }
+        }
+        if (bit && held(keys, pb, i))
+            b &= (uint16_t)~bit;
     }
     return b;
+}
+
+uint16_t psx_keybinds_pad_word(const uint8_t *keys, int player) {
+    return psx_keybinds_pad_word_ex(keys, player, 0, 0);
 }
 
 void psx_keybinds_sticks(const uint8_t *keys, int player, uint8_t out[4]) {

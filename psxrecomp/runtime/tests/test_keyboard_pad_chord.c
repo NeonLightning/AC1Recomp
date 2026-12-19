@@ -192,6 +192,104 @@ int main(int argc, char **argv) {
                 (uint16_t)psx_keybinds_control_suppressed(2, PSXKB_MOUSE_SC(SDL_BUTTON_LEFT)));
     psx_keybinds_release_control(1, PSXKB_MOUSE_SC(SDL_BUTTON_LEFT));
 
+    /* Dual-stick button mode (psx_keybinds_pad_word_ex): keyboard L-stick and
+     * R-stick bindings must map to the same digital PSX buttons as gamepads. */
+    memset(keys, 0, sizeof(keys));
+    psx_keybinds_reset_player(1);
+    psx_keybinds_set_button(1, PSX_KB_UP, SDL_SCANCODE_I);
+    psx_keybinds_set_button(1, PSX_KB_DOWN, SDL_SCANCODE_K);
+    psx_keybinds_set_button(1, PSX_KB_LEFT, SDL_SCANCODE_J);
+    psx_keybinds_set_button(1, PSX_KB_RIGHT, SDL_SCANCODE_L);
+    psx_keybinds_set_button(1, PSX_KB_L1, SDL_SCANCODE_Q);
+    psx_keybinds_set_button(1, PSX_KB_R1, SDL_SCANCODE_E);
+    psx_keybinds_set_button(1, PSX_KB_L2, SDL_SCANCODE_1);
+    psx_keybinds_set_button(1, PSX_KB_R2, SDL_SCANCODE_2);
+    psx_keybinds_set_button(1, PSX_KB_LS_UP, SDL_SCANCODE_W);
+    psx_keybinds_set_button(1, PSX_KB_LS_DOWN, SDL_SCANCODE_S);
+    psx_keybinds_set_button(1, PSX_KB_LS_LEFT, SDL_SCANCODE_A);
+    psx_keybinds_set_button(1, PSX_KB_LS_RIGHT, SDL_SCANCODE_D);
+    psx_keybinds_set_button(1, PSX_KB_RS_UP, SDL_SCANCODE_UP);
+    psx_keybinds_set_button(1, PSX_KB_RS_DOWN, SDL_SCANCODE_DOWN);
+    psx_keybinds_set_button(1, PSX_KB_RS_LEFT, SDL_SCANCODE_LEFT);
+    psx_keybinds_set_button(1, PSX_KB_RS_RIGHT, SDL_SCANCODE_RIGHT);
+    psx_keybinds_set_button_alt(1, PSX_KB_RS_LEFT, SDL_SCANCODE_U);
+
+    {
+        const struct {
+            const char *name;
+            SDL_Scancode sc;
+            uint16_t dual_word;
+        } stick_cases[] = {
+            { "dual ls_up -> Up",       SDL_SCANCODE_W,     (uint16_t)~(1u << 4)  },
+            { "dual ls_down -> Down",   SDL_SCANCODE_S,     (uint16_t)~(1u << 6)  },
+            { "dual ls_left -> L1",     SDL_SCANCODE_A,     (uint16_t)~(1u << 10) },
+            { "dual ls_right -> R1",    SDL_SCANCODE_D,     (uint16_t)~(1u << 11) },
+            { "dual rs_up -> L2",       SDL_SCANCODE_UP,    (uint16_t)~(1u << 8)  },
+            { "dual rs_down -> R2",     SDL_SCANCODE_DOWN,  (uint16_t)~(1u << 9)  },
+            { "dual rs_left -> Left",   SDL_SCANCODE_LEFT,  (uint16_t)~(1u << 7)  },
+            { "dual rs_left alt -> Left", SDL_SCANCODE_U,   (uint16_t)~(1u << 7)  },
+            { "dual rs_right -> Right", SDL_SCANCODE_RIGHT, (uint16_t)~(1u << 5)  },
+        };
+        for (unsigned i = 0; i < sizeof(stick_cases) / sizeof(stick_cases[0]); ++i) {
+            keys[stick_cases[i].sc] = 1;
+            expect_word("stick ignored without dual_analog", 0xFFFFu,
+                        psx_keybinds_pad_word_ex(keys, 1, 0, 0));
+            expect_word("stick ignored with duplicate_face alone", 0xFFFFu,
+                        psx_keybinds_pad_word_ex(keys, 1, 0, 1));
+            expect_word(stick_cases[i].name, stick_cases[i].dual_word,
+                        psx_keybinds_pad_word_ex(keys, 1, 1, 0));
+            expect_word(stick_cases[i].name, stick_cases[i].dual_word,
+                        psx_keybinds_pad_word_ex(keys, 1, 1, 1));
+            keys[stick_cases[i].sc] = 0;
+        }
+    }
+
+    /* Simultaneous opposing R-stick vertical keys assert L2+R2 together. */
+    keys[SDL_SCANCODE_UP] = 1;
+    keys[SDL_SCANCODE_DOWN] = 1;
+    expect_word("dual rs_up+rs_down -> L2+R2", (uint16_t)~((1u << 8) | (1u << 9)),
+                psx_keybinds_pad_word_ex(keys, 1, 1, 0));
+    keys[SDL_SCANCODE_UP] = 0;
+    keys[SDL_SCANCODE_DOWN] = 0;
+
+    /* Shoulders keep their own bits unless duplicate_face is active with dual_analog. */
+    {
+        const struct {
+            const char *name;
+            SDL_Scancode sc;
+            uint16_t normal_word;
+            uint16_t dup_word;
+        } shoulder_cases[] = {
+            { "l1", SDL_SCANCODE_Q, (uint16_t)~(1u << 10), (uint16_t)~(1u << 12) },
+            { "r1", SDL_SCANCODE_E, (uint16_t)~(1u << 11), (uint16_t)~(1u << 14) },
+            { "l2", SDL_SCANCODE_1, (uint16_t)~(1u << 8),  (uint16_t)~(1u << 13) },
+            { "r2", SDL_SCANCODE_2, (uint16_t)~(1u << 9),  (uint16_t)~(1u << 15) },
+        };
+        for (unsigned i = 0; i < sizeof(shoulder_cases) / sizeof(shoulder_cases[0]); ++i) {
+            keys[shoulder_cases[i].sc] = 1;
+            expect_word(shoulder_cases[i].name, shoulder_cases[i].normal_word,
+                        psx_keybinds_pad_word_ex(keys, 1, 0, 1));
+            expect_word(shoulder_cases[i].name, shoulder_cases[i].normal_word,
+                        psx_keybinds_pad_word_ex(keys, 1, 1, 0));
+            expect_word(shoulder_cases[i].name, shoulder_cases[i].dup_word,
+                        psx_keybinds_pad_word_ex(keys, 1, 1, 1));
+            keys[shoulder_cases[i].sc] = 0;
+        }
+    }
+
+    /* Source suppression also suppresses dual-stick bindings until release. */
+    keys[SDL_SCANCODE_W] = 1;
+    psx_keybinds_suppress_control(1, SDL_SCANCODE_W);
+    expect_word("suppressed ls_up ignored in dual_analog", 0xFFFFu,
+                psx_keybinds_pad_word_ex(keys, 1, 1, 0));
+    keys[SDL_SCANCODE_W] = 0;
+    expect_word("release clears dual_analog suppression", 0xFFFFu,
+                psx_keybinds_pad_word_ex(keys, 1, 1, 0));
+    keys[SDL_SCANCODE_W] = 1;
+    expect_word("fresh ls_up works after release", (uint16_t)~(1u << 4),
+                psx_keybinds_pad_word_ex(keys, 1, 1, 0));
+    keys[SDL_SCANCODE_W] = 0;
+
     if (failures) {
         fprintf(stderr, "keyboard pad chord: %d failure(s)\n", failures);
         return 1;

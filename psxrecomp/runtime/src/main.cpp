@@ -6418,12 +6418,14 @@ static bool controller_source_pressed_h(SDL_GameController* h, const ControllerS
  * keybinds.ini map (psx_keybinds). Defaults reproduce the old hardcoded layout
  * (arrows=d-pad, X/S/Z/A=Cross/Circle/Square/Triangle, Q/W/E/R=L1/R1/L2/R2,
  * Return=Start, RShift=Select) plus T/Y=L3/R3 stick clicks. */
-static uint16_t pad_from_keyboard(int player) {
+static uint16_t pad_from_keyboard(int player, bool suppress_stick_axes = false) {
     /* Without input focus the keyboard reads as released: SDL's cached key
      * array can hold keys pressed while another application had focus. */
     if (!host_hotkey_input_focused()) return 0xFFFF;
     const Uint8* keys = SDL_GetKeyboardState(NULL);
-    return psx_keybinds_pad_word(keys, player);
+    const int da = (dual_analog_buttons && !suppress_stick_axes) ? 1 : 0;
+    const int dup = (da && dual_analog_duplicate_face) ? 1 : 0;
+    return psx_keybinds_pad_word_ex(keys, player, da, dup);
 }
 
 /* A left/right ANALOG-STICK axis source (LEFTX/LEFTY/RIGHTX/RIGHTY), as opposed
@@ -6516,7 +6518,7 @@ static void axes_to_pad_pair(int16_t vx, int16_t vy, uint8_t* obx, uint8_t* oby,
 /* Buttons for a player's selected device (0xFFFF = none pressed). `player` is
  * 1..5 — selects which keybinds.ini section drives a keyboard port. */
 static uint16_t pad_buttons_for(const PlayerInput& p, int player, bool suppress_stick_axes) {
-    if (p.kind == 1) return pad_from_keyboard(player);
+    if (p.kind == 1) return pad_from_keyboard(player, suppress_stick_axes);
     if (p.kind == 2)
         return controller_pad_buttons(controller_map_for(p), p.handle,
                                       suppress_stick_axes, p.deadzone,
@@ -7284,7 +7286,7 @@ static int capture_pad_slot_view(int s, PsxNetPad* out, bool guarded,
     /* kind==1 already consumed the binds inside pad_buttons_for — ANDing the
      * same word twice is idempotent, so this stays a plain source check. */
     if (src.keybinds)
-        btn &= pad_from_keyboard(player);
+        btn &= pad_from_keyboard(player, suppress_stick);
     if (src.all_pads)
         btn &= dev_all_controllers_buttons(suppress_stick);
 
