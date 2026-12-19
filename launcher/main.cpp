@@ -947,8 +947,8 @@ static void panel_display(int selected) {
         mod_controls(*feature, true);
     } else {
         combo_row("Internal resolution", &c.res, kResNames, 16,
-                  "Resolution the 3D scene is drawn at. Higher is sharper but needs a faster GPU. Above 4x requires OpenGL.");
-        note("Above 4x: OpenGL only.");
+                  "Resolution the 3D scene is drawn at. Higher is sharper but needs a faster GPU.");
+        note("All renderers support up to 12x, subject to memory and hardware limits.");
         check_row("Dynamic resolution", &c.dynres,
                   "Lowers the render resolution automatically when the game would otherwise run slowly.");
         if (c.dynres)

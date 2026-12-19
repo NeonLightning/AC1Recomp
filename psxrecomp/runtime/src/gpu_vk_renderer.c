@@ -1069,32 +1069,7 @@ static int create_sync(void) {
 /* The VRAM image: RGBA8, transfer src+dst (fills via clear, copies, present
  * blit) + color attachment (geometry, Phase 2). Created in UNDEFINED, cleared
  * to black. Each consumer requests its required layout. */
-static int create_vram_image(void) {
-    VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
-    ci.imageType = VK_IMAGE_TYPE_2D;
-    ci.format = VK_FORMAT_R8G8B8A8_UNORM;
-    ci.extent.width = VRAM_W * s_scale;
-    ci.extent.height = VRAM_H * s_scale;
-    ci.extent.depth = 1;
-    ci.mipLevels = 1; ci.arrayLayers = 1;
-    ci.samples = VK_SAMPLE_COUNT_1_BIT;
-    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (p_vkCreateImage(s_dev, &ci, NULL, &s_vram_img) != VK_SUCCESS)
-        return vk_die("vram image create failed");
-
-    VkMemoryRequirements req; p_vkGetImageMemoryRequirements(s_dev, s_vram_img, &req);
-    VkMemoryAllocateInfo mi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
-    mi.allocationSize = req.size;
-    mi.memoryTypeIndex = find_mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (mi.memoryTypeIndex == UINT32_MAX) return vk_die("no device-local memory");
-    if (p_vkAllocateMemory(s_dev, &mi, NULL, &s_vram_mem) != VK_SUCCESS)
-        return vk_die("vram memory alloc failed");
-    p_vkBindImageMemory(s_dev, s_vram_img, s_vram_mem, 0);
-
+static void clear_vram_image(void) {
     /* Clear to black and park in TRANSFER_SRC_OPTIMAL. */
     VkCommandBuffer cb = begin_oneshot();
     vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -1103,7 +1078,6 @@ static int create_vram_image(void) {
     p_vkCmdClearColorImage(cb, s_vram_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rng);
     vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     end_oneshot(cb);
-    return 1;
 }
 
 /* ---- geometry pipeline (Phase 2) --------------------------------------- */
@@ -1144,23 +1118,44 @@ static int make_image(VkFormat fmt, int w, int h, VkImageUsageFlags usage,
     ci.mipLevels = 1; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL; ci.usage = usage;
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (p_vkCreateImage(s_dev, &ci, NULL, img) != VK_SUCCESS) return vk_die("image create failed");
-    VkMemoryRequirements req; p_vkGetImageMemoryRequirements(s_dev, *img, &req);
+    /* Publish only complete images. Allocation failures may be retried. */
+    VkImage image;
+    VkDeviceMemory memory;
+    if (p_vkCreateImage(s_dev, &ci, NULL, &image) != VK_SUCCESS) return vk_die("image create failed");
+    VkMemoryRequirements req; p_vkGetImageMemoryRequirements(s_dev, image, &req);
     VkMemoryAllocateInfo mi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
     mi.allocationSize = req.size;
     mi.memoryTypeIndex = find_mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (mi.memoryTypeIndex == UINT32_MAX || p_vkAllocateMemory(s_dev, &mi, NULL, mem) != VK_SUCCESS)
+    if (mi.memoryTypeIndex == UINT32_MAX || p_vkAllocateMemory(s_dev, &mi, NULL, &memory) != VK_SUCCESS) {
+        p_vkDestroyImage(s_dev, image, NULL);
         return vk_die("image memory alloc failed");
-    p_vkBindImageMemory(s_dev, *img, *mem, 0);
+    }
+    if (p_vkBindImageMemory(s_dev, image, memory, 0) != VK_SUCCESS) goto fail;
     if (view) {
         VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-        vi.image = *img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = fmt;
+        vi.image = image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = fmt;
         vi.subresourceRange.aspectMask = aspect;
         vi.subresourceRange.levelCount = 1; vi.subresourceRange.layerCount = 1;
-        if (p_vkCreateImageView(s_dev, &vi, NULL, view) != VK_SUCCESS)
-            return vk_die("image view failed");
+        VkImageView created;
+        if (p_vkCreateImageView(s_dev, &vi, NULL, &created) != VK_SUCCESS) goto fail;
+        *view = created;
     }
+    *img = image;
+    *mem = memory;
     return 1;
+fail:
+    p_vkDestroyImage(s_dev, image, NULL);
+    p_vkFreeMemory(s_dev, memory, NULL);
+    return vk_die("image binding or view failed");
+}
+
+static void release_image(VkImage *img, VkDeviceMemory *mem, VkImageView *view) {
+    if (*view) p_vkDestroyImageView(s_dev, *view, NULL);
+    if (*img) p_vkDestroyImage(s_dev, *img, NULL);
+    if (*mem) p_vkFreeMemory(s_dev, *mem, NULL);
+    *view = VK_NULL_HANDLE;
+    *img = VK_NULL_HANDLE;
+    *mem = VK_NULL_HANDLE;
 }
 
 static VkFormat choose_ds_format(void) {
@@ -1189,32 +1184,58 @@ static int create_buffer_mapped(VkDeviceSize size, VkBuffer *buf, VkDeviceMemory
            p_vkMapMemory(s_dev, *mem, 0, size, 0, map) == VK_SUCCESS;
 }
 
+/* Reserve half the local heap for the rest of the system. Include the
+ * scratch copy, geometry replay and lazy widescreen color/depth pairs. */
+static int create_scaled_images(void) {
+    VkPhysicalDeviceProperties props;
+    p_vkGetPhysicalDeviceProperties(s_phys, &props);
+    const VkPhysicalDeviceLimits *l = &props.limits;
+    VkDeviceSize heap = 0;
+    for (uint32_t i = 0; i < s_memprops.memoryHeapCount; ++i) {
+        const VkMemoryHeap *h = &s_memprops.memoryHeaps[i];
+        if ((h->flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && h->size > heap) heap = h->size;
+    }
+    s_ds_format = choose_ds_format();
+    const int depth = s_ds_format == VK_FORMAT_D32_SFLOAT_S8_UINT ? 8 : 4;
+    const int bytes = 4 + (2 + VK_WIDE_MAX_SURF) * (4 + depth);
+    const int requested = s_scale;
+    for (int scale = requested; scale >= 1; --scale) {
+        const uint32_t w = VRAM_W * scale, h = VRAM_H * scale;
+        if (w > l->maxImageDimension2D || w > l->maxFramebufferWidth ||
+            h > l->maxFramebufferHeight || w > l->maxViewportDimensions[0] ||
+            h > l->maxViewportDimensions[1]) continue;
+        if (scale > 1 && heap && (VkDeviceSize)w * h * bytes > heap / 2) continue;
+        if (make_image(VK_FORMAT_R8G8B8A8_UNORM, w, h,
+                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                       VK_IMAGE_ASPECT_COLOR_BIT, &s_vram_img, &s_vram_mem, &s_vram_view) &&
+            make_image(s_ds_format, w, h,
+                       VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                       DS_ASPECT, &s_ds_img, &s_ds_mem, &s_ds_view) &&
+            make_image(VK_FORMAT_R8G8B8A8_UNORM, w, h,
+                       VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                       VK_IMAGE_ASPECT_COLOR_BIT, &s_scratch_img, &s_scratch_mem, &s_scratch_view)) {
+            s_scale = scale;
+            fprintf(stdout, "psxrecomp: vulkan: internal scale %dx (%dx requested), VRAM %ux%u\n",
+                    scale, requested, w, h);
+            clear_vram_image();
+            return 1;
+        }
+        release_image(&s_ds_img, &s_ds_mem, &s_ds_view);
+        release_image(&s_vram_img, &s_vram_mem, &s_vram_view);
+    }
+    return vk_die("no usable internal scale");
+}
+
 /* Build all render targets, samplers, descriptors, pipeline layouts and the
  * pack compute pipeline. Graphics pipelines are built lazily by get_pipeline. */
 static int create_render_targets(void) {
     int S = s_scale;
 
-    /* RGBA8 hr render-target view */
-    VkImageViewCreateInfo vv = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-    vv.image = s_vram_img; vv.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vv.format = VK_FORMAT_R8G8B8A8_UNORM;
-    vv.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    vv.subresourceRange.levelCount = 1; vv.subresourceRange.layerCount = 1;
-    if (p_vkCreateImageView(s_dev, &vv, NULL, &s_vram_view) != VK_SUCCESS)
-        return vk_die("vram image view failed");
-
-    /* Native raw mirror (sampled + storage), depth/stencil, scratch, upload. */
     if (!make_image(VK_FORMAT_R16_UINT, VRAM_W, VRAM_H,
                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                     VK_IMAGE_ASPECT_COLOR_BIT, &s_raw_img, &s_raw_mem, &s_raw_view)) return 0;
-    s_ds_format = choose_ds_format();
-    if (!make_image(s_ds_format, VRAM_W * S, VRAM_H * S,
-                    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, DS_ASPECT,
-                    &s_ds_img, &s_ds_mem, &s_ds_view)) return 0;
-    if (!make_image(VK_FORMAT_R8G8B8A8_UNORM, VRAM_W * S, VRAM_H * S,
-                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                    VK_IMAGE_ASPECT_COLOR_BIT, &s_scratch_img, &s_scratch_mem, &s_scratch_view)) return 0;
     if (!make_image(VK_FORMAT_R8G8B8A8_UNORM, VRAM_W, VRAM_H,
                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                     VK_IMAGE_ASPECT_COLOR_BIT, &s_up_img, &s_up_mem, &s_up_view)) return 0;
@@ -1567,7 +1588,7 @@ int vk_renderer_init_context(SDL_Window *win) {
 
     if (!create_swapchain()) return 0;
     if (!create_sync()) return 0;
-    if (!create_vram_image()) return 0;
+    if (!create_scaled_images()) return 0;
     if (!create_render_targets()) return 0;
 
     s_ctx_ok = 1;
@@ -2838,7 +2859,11 @@ static void ensure_cpu(void) {
  * backend's init calls sw_renderer_init). When Vulkan is active the SW mirror
  * is just the CPU readback target. */
 static void vkb_init(uint16_t *vram) { s_vram = vram; s_cpu_dirty = 0; sw_renderer_init(vram); }
-static void vkb_set_scale(int scale) { if (scale >= 1 && scale <= 4) s_scale = scale; }
+static void vkb_set_scale(int scale) {
+    /* The image sizes are immutable until the next context. */
+    if (!s_ctx_ok && scale >= 1)
+        s_scale = scale > GPU_MAX_INTERNAL_SCALE ? GPU_MAX_INTERNAL_SCALE : scale;
+}
 static int  vkb_scale(void) { return s_scale; }
 static void vkb_set_texture_filter(int b) { s_texfilter = b ? 1 : 0; }
 static int  vkb_texture_filter(void) { return s_texfilter; }
@@ -3056,13 +3081,21 @@ static int wide_surf_for(int base_x) {
         if (!make_image(s_ds_format, w, h,
                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                         DS_ASPECT, &s_wide_ds_img[i], &s_wide_ds_mem[i], &s_wide_ds_view[i]))
+        {
+            release_image(&s_wide_img[i], &s_wide_mem[i], &s_wide_view[i]);
             return -1;
+        }
         VkImageView views[2] = { s_wide_view[i], s_wide_ds_view[i] };
         VkFramebufferCreateInfo fi = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
         fi.renderPass = s_rpass; fi.attachmentCount = 2; fi.pAttachments = views;
         fi.width = (uint32_t)w; fi.height = (uint32_t)h; fi.layers = 1;
-        if (p_vkCreateFramebuffer(s_dev, &fi, NULL, &s_wide_fb[i]) != VK_SUCCESS)
+        VkFramebuffer fb;
+        if (p_vkCreateFramebuffer(s_dev, &fi, NULL, &fb) != VK_SUCCESS) {
+            release_image(&s_wide_ds_img[i], &s_wide_ds_mem[i], &s_wide_ds_view[i]);
+            release_image(&s_wide_img[i], &s_wide_mem[i], &s_wide_view[i]);
             return -1;
+        }
+        s_wide_fb[i] = fb;
         /* Clear + park in attachment layouts (mirrors the s_ds init chain). */
         VkCommandBuffer cb = begin_oneshot();
         s_wide_layout[i] = VK_IMAGE_LAYOUT_UNDEFINED;

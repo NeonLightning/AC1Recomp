@@ -36,11 +36,10 @@ void gr_display_mode_changed(void);
 void gr_set_scale(int scale);
 int  gr_scale(void);
 
-/* Compile-time ceiling for the OpenGL backend's internal-resolution scale. The
- * effective scale is decided at GL context init from the driver's size limits
- * and a memory budget (gl_scale_limits.h), so this is only an upper bound.
- * Software and Vulkan stay at SW_MAX_INTERNAL_SCALE (4). */
-#define GL_MAX_INTERNAL_SCALE 32
+/* Hardware backends apply device and memory limits at context creation. */
+#include "internal_resolution.h"
+#define GPU_MAX_INTERNAL_SCALE PSX_IR_RENDER_LIMIT
+#define GL_MAX_INTERNAL_SCALE GPU_MAX_INTERNAL_SCALE
 void gr_set_texture_filter(int bilinear);
 int  gr_texture_filter(void);
 

@@ -10,7 +10,7 @@ BUILD_DIR="${1:-build/appimage-setup}"
 VERSION="$(tr -d '[:space:]' <"${ROOT}/VERSION")"
 if [[ -n "${RELEASE_VERSION:-}" ]]; then VERSION="${RELEASE_VERSION}"; fi
 NAME="armored-core-recomp-${VERSION}-linux-x64-setup"
-OUTPUT="${2:-${ROOT}/dist/${NAME}.AppImage}"
+OUTPUT="${2:-${ROOT}/dist/AC1Recomp-${VERSION}-x86_64.AppImage}"
 JOBS="${BUILD_JOBS:-$(nproc)}"
 cd "${ROOT}"
 if [[ -e "$OUTPUT" || -L "$OUTPUT" || -e "$OUTPUT.sha256" || -L "$OUTPUT.sha256" ]]; then
@@ -148,12 +148,12 @@ cd "\$SOURCE"
 exec "\$SOURCE/ArmoredCoreLauncher" "\$@"
 EOF
 chmod 0755 "${TEMP}/AppRun"
-cat >"${TEMP}/armored-core-recomp.desktop" <<'EOF'
+cat >"${TEMP}/AC1Recomp.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=Armored Core Recomp
+Name=AC1Recomp
 Exec=AppRun
-Icon=armored-core-recomp
+Icon=AC1Recomp
 Categories=Game;
 Terminal=false
 EOF
@@ -165,7 +165,7 @@ mkdir -p "$(dirname "${OUTPUT}")"
   --exe-name AC1 \
   --payload-name "${NAME}" \
   --app-run "${TEMP}/AppRun" \
-  --desktop-file "${TEMP}/armored-core-recomp.desktop" \
+  --desktop-file "${TEMP}/AC1Recomp.desktop" \
   --icon "${ROOT}/assets/ac1.png" \
   --output "${OUTPUT}" \
   --jobs "${JOBS}"

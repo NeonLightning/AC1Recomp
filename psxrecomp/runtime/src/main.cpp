@@ -1524,7 +1524,7 @@ static bool          g_video_scale_applies = true;
 static bool          g_video_hidpi_window = false;
 
 static int video_scale_ceiling(void) {
-    return g_video_renderer == 1 ? GL_MAX_INTERNAL_SCALE : SW_MAX_INTERNAL_SCALE;
+    return PSX_IR_RENDER_LIMIT;
 }
 
 /* Session priority: environment override, a title mod's request
@@ -2753,7 +2753,7 @@ static int ensure_sw_sdl_present(void) {
         }
     }
     if (!sdl_pixel_buf) {
-        int tex_scale = netplay_cpu_auth_gpu() ? 1 : g_video_scale;
+        int tex_scale = (netplay_cpu_auth_gpu() || g_gl_active || g_vk_active) ? 1 : g_video_scale;
         if (tex_scale > SW_MAX_INTERNAL_SCALE) tex_scale = SW_MAX_INTERNAL_SCALE;
         if (!ensure_sdl_pixel_buf_capacity(
                 (size_t)640 * tex_scale * PSX_DISPLAY_PRESENT_MAX_HEIGHT *
@@ -10962,8 +10962,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
 
         /* The software wide readback can exceed the canonical 640px staging
          * width, especially on high-resolution and resized adaptive frames. */
-        const int staging_scale = std::max(1, std::min(
-            std::max(g_video_scale, gr_scale()), SW_MAX_INTERNAL_SCALE));
+        const int staging_scale = (g_gl_active || g_vk_active) ? 1 :
+            std::clamp(g_video_scale, 1, SW_MAX_INTERNAL_SCALE);
         const size_t staging_pixels = (size_t)present_w * std::max(h, present_h) *
                                       (size_t)staging_scale * staging_scale;
         if (!ensure_sdl_pixel_buf_capacity(staging_pixels)) return ep;
@@ -11102,13 +11102,13 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          * native path for those frames (the present filter still upscales).
          * SW-only netplay present: native scanout. Dual-raster FBO present
          * already returned above at GL SSAA. */
-        /* Under OpenGL the CPU-side display readout is native (the software
-         * mirror stays 1x; the internal resolution lives in the GL FBO), so
+        /* Under OpenGL and Vulkan the CPU-side display readout is native (the software
+         * mirror stays 1x; the internal resolution lives in the GPU image), so
          * this path presents at 1x. Treating that native image as S-scaled
          * showed a magnified top-left slice. */
         if (netplay_cpu_auth_gpu() && !netplay_gl_dual_quality())
             active_scale = 1;
-        else if (g_gl_active)
+        else if (g_gl_active || g_vk_active)
             active_scale = 1;
         else
             active_scale = (g_video_scale > 1 && !di.depth24) ? g_video_scale : 1;
@@ -18520,7 +18520,11 @@ std::atomic<int> g_ovl_restart_cold{0};
  * launcher would save it. A row answers its posted value until the session
  * ends, so a change that waits for the restart does not jump back. */
 struct OvlLookRow { const char* p; const char* f; const char* o; const char* const* values; int n; };
-const char* const kOvlIres[] = {"1x", "2x", "3x", "4x", "5x", "6x", "8x"};
+const auto kOvlIres = [] {
+    std::array<const char*, PSX_IR_RENDER_LIMIT> ids{};
+    for (int i = 0; i < PSX_IR_RENDER_LIMIT; ++i) ids[i] = k_psx_ir_presets[i].id;
+    return ids;
+}();
 const char* const kOvlOnOff[] = {"off", "on"};
 const char* const kOvlSmooth[] = {"default", "smooth", "sharp"};
 const char* const kOvlTexture[] = {"default", "nearest", "bilinear", "xbr"};
@@ -18530,7 +18534,7 @@ const char* const kOvlImage = "psx.enhancement.image-filtering";
 const char* const kOvlIresPkg = "psx.enhancement.internal-resolution";
 const OvlLookRow* ovl_look_row(int setting) {
     static const OvlLookRow rows[] = {
-        {kOvlIresPkg, "internal-resolution", "resolution", kOvlIres, 7},
+        {kOvlIresPkg, "internal-resolution", "resolution", kOvlIres.data(), PSX_IR_RENDER_LIMIT},
         {kOvlPgxp, "pgxp", nullptr, nullptr, 2},
         {kOvlCrt, "crt-filter", nullptr, nullptr, 2},
         {nullptr, nullptr, nullptr, nullptr, 3},  /* antialiasing: runtime */
@@ -18601,6 +18605,13 @@ int ovl_look_get(int setting, int* out) {
     if (!psx_mod_feature_selected(row->p, row->f)) { *out = 0; return 1; }
     char value[64];
     if (!psx_mod_option_value(row->p, row->f, row->o, value, sizeof value)) { *out = 0; return 1; }
+    if (setting == PSX_MENU_SESSION_INTERNAL_RESOLUTION) {
+        int ir = 0;
+        if (psx_ir_parse(value, &ir) && psx_ir_is_scale(ir)) {
+            *out = std::min(PSX_IR_SCALE_BASE - ir, PSX_IR_RENDER_LIMIT) - 1;
+            return 1;
+        }
+    }
     for (int i = 0; i < row->n; ++i)
         if (!std::strcmp(value, row->values[i])) { *out = i; return 1; }
     *out = 0;
@@ -22596,16 +22607,11 @@ session_reboot:
                           "(native, 720p, 1080p, 1440p, 4k, 5k, 8k, display, or lines)\n", e);
     }
     {
-        /* Per-backend ceiling. OpenGL allocates its hr surface at context init
-         * and clamps there to the driver's texture limits and a memory budget
-         * (gl_scale_limits.h), so only its compile-time bound applies here.
-         * Software keeps a CPU mirror of 1 MiB*S^2 and Vulkan accepts 1..4. */
-        const int ceiling = (g_video_renderer == 1) ? GL_MAX_INTERNAL_SCALE
-                                                    : SW_MAX_INTERNAL_SCALE;
+        const int ceiling = video_scale_ceiling();
         if (g_video_scale > ceiling) {
             std::fprintf(stdout, "psxrecomp: supersampling %dx clamped to %dx "
                          "(%s maximum)\n", g_video_scale, ceiling,
-                         g_video_renderer == 2 ? "vulkan" : "software");
+                         g_video_renderer == 2 ? "vulkan" : g_video_renderer == 1 ? "opengl" : "software");
             g_video_scale = ceiling;
         }
     }
@@ -23555,7 +23561,7 @@ session_reboot:
         /* The CPU present path only runs above 1x on the software backend
          * (<= SW_MAX_INTERNAL_SCALE); under OpenGL it is native (see
          * active_scale), so an 8K GL scale never sizes this buffer by S^2. */
-        int tex_scale = netplay_cpu_auth_gpu() ? 1 : g_video_scale;
+        int tex_scale = (netplay_cpu_auth_gpu() || g_gl_active || g_vk_active) ? 1 : g_video_scale;
         if (tex_scale > SW_MAX_INTERNAL_SCALE) tex_scale = SW_MAX_INTERNAL_SCALE;
         if (!ensure_sdl_pixel_buf_capacity(
                 (size_t)640 * tex_scale * PSX_DISPLAY_PRESENT_MAX_HEIGHT *

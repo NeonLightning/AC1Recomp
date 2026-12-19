@@ -1,12 +1,23 @@
 #!/usr/bin/env bash
 # Issue #3. Run on the finished setup AppImage with a private US AC1 image.
-# Requires bubblewrap on the test machine. No root, FUSE or network needed.
+# Requires squashfs-tools and bubblewrap on the test machine. No root, FUSE or network needed.
 set -euo pipefail
 if [[ $# != 2 ]]; then
     echo "Usage: $0 setup.AppImage path/to/ArmoredCore.chd" >&2
     exit 2
 fi
 image=$(realpath -e -- "$1")
+# Extraction changes ownership and can hide an inaccessible root on a
+# system-mounted AppImage. Check the stored modes before running as owner.
+offset=$("$image" --appimage-offset)
+unsquashfs -lln -offset "$offset" "$image" AppRun | awk '
+    $NF == "squashfs-root" && $1 == "drwxr-xr-x" { root = 1 }
+    $NF == "squashfs-root/AppRun" && $1 == "-rwxr-xr-x" { entry = 1 }
+    END { if (!root || !entry) {
+        print "AppImage root and AppRun must both have mode 0755" > "/dev/stderr"
+        exit 1
+    } }
+'
 disc=$(realpath -e -- "$2")
 work=$(mktemp -d "${TMPDIR:-/tmp}/ac1-offline.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT

@@ -74,7 +74,11 @@ if find "$PAYLOAD" -type f \( -iname '*.dll' -o -iname '*.exe' \) -print -quit |
   echo "Linux payload contains Windows binaries/cache" >&2; exit 1
 fi
 sh -n "$APP_RUN"
-APPDIR="$(mktemp -d "${TMPDIR:-/tmp}/psx-appimage.XXXXXXXX")"
+# Keep staging private without packaging mktemp's 0700 root directory.
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/psx-appimage.XXXXXXXX")"
+trap 'rm -rf -- "$WORK"' EXIT
+APPDIR="$WORK/AppDir"
+mkdir -m 0755 "$APPDIR"
 case "$(stat -f -c %T "$APPDIR")" in
   9p|drvfs|ntfs*) echo "AppDir must be on the native Linux filesystem: $APPDIR" >&2; exit 1;;
 esac

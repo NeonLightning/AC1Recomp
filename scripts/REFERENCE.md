@@ -178,7 +178,7 @@ Release builders need Vulkan C headers and `glslc` on PATH. Set `VULKAN_SDK` if 
 
 For the Linux first-run setup image run `scripts/build_appimage.sh`.
 
-The AppImage is written to `dist/armored-core-recomp-<version>-linux-x64-setup.AppImage`.
+The AppImage is written to `dist/AC1Recomp-<version>-x86_64.AppImage`.
 It is a first-run setup build: the complete source/SDK is embedded, but generated
 game C and disc content are not. On first launch, select a legal disc and use
 **Generate & rebuild**; the rebuilt executables are retained for later launches.
@@ -190,14 +190,14 @@ with OpenGL and curl development files. Both launchers unpack these tools to
 No system compiler or development packages are required for this AppImage.
 All three packages include the pinned libwebp source archive in the setup index. The Linux tarball still requires the host build dependencies.
 
-Before publishing, test the finished AppImage with a private US Armored Core
+Install `squashfs-tools` to verify the archive permissions. Before publishing, test the finished AppImage with a private US Armored Core
 disc. The test uses Bubblewrap on the build machine to disable networking
 and hide host development tools and headers. It checks all three setup hosts,
 builds AC1 and checks which compiler, Ninja, sysroot and OpenGL library were
 used. The temporary build is removed on exit.
 
 ```sh
-scripts/test_appimage_offline.sh dist/armored-core-recomp-$(cat VERSION)-linux-x64-setup.AppImage "/path/to/Armored Core.chd"
+scripts/test_appimage_offline.sh dist/AC1Recomp-$(cat VERSION)-x86_64.AppImage "/path/to/Armored Core.chd"
 ```
 
 Standalone game data lives below

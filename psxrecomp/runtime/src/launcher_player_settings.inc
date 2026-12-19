@@ -156,7 +156,7 @@ int player_settings_option(void* context,const char* package,const char* feature
                   id=="video.dynamic_resolution"?" Used while the Internal Resolution mod is enabled at Game default; a fixed choice there turns it off, and Auto or the mod's Dynamic resolution choice wins.":
                   id=="video.supersample"?" Used while the Internal Resolution mod is enabled and its matching option is Game default.":
                   id=="video.geometry_correction"||id=="video.perspective_texturing"?" Overrides the PGXP Precision mod's matching option.":
-                  spec->kind==PlayerKind::ResolutionFloor?" Use native,720p,1080p,4k,display,1x-32x or a fixed height. Used while the Internal Resolution mod is enabled and its Lowest resolution is Game default.":"");
+                  spec->kind==PlayerKind::ResolutionFloor?" Use native,720p,1080p,4k,display,1x-12x or a fixed height. Used while the Internal Resolution mod is enabled and its Lowest resolution is Game default.":"");
     if (spec->kind==PlayerKind::Boolean) out->type=RECOMP_MOD_OPTION_BOOLEAN;
     else if (spec->kind==PlayerKind::Integer) {
         out->type=RECOMP_MOD_OPTION_INTEGER;

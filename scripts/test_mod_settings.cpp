@@ -22,6 +22,14 @@ int main(int argc, char** argv) {
         f.enabled = f.dirty = opt->dirty = true;
     };
     assert(get("internal-resolution").option("resolution")->value == "4x");
+    int fixed = 0;
+    for (const auto& c : get("internal-resolution").option("resolution")->choices) {
+        if (!c.value.empty() && c.value.back() == 'x') {
+            ++fixed;
+            assert(c.value == std::to_string(fixed) + "x");
+        }
+    }
+    assert(fixed == 12);
     set("internal-resolution", "resolution", "12x");
     set("crt-filter", "screen_model", "trinitron");
     set("crt-filter", "scanlines", "on");
@@ -50,4 +58,11 @@ int main(int argc, char** argv) {
     std::ifstream file(path);
     std::string contents((std::istreambuf_iterator<char>(file)), {});
     assert(contents.find("keep-me") != std::string::npos);
+    // A legacy profile should display 12x without overwriting the saved choice.
+    file.close();
+    contents.replace(contents.find("12x"), 3, "32x");
+    std::ofstream(path) << contents;
+    mods = ModSettings::load(catalog, path);
+    assert(get("internal-resolution").option("resolution")->value == "12x");
+    assert(!get("internal-resolution").dirty);
 }

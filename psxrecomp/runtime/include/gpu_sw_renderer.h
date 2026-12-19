@@ -8,7 +8,8 @@ extern "C" {
 #endif
 
 /* Maximum internal-resolution supersampling factor (linear, per axis). */
-#define SW_MAX_INTERNAL_SCALE 4
+#include "internal_resolution.h"
+#define SW_MAX_INTERNAL_SCALE PSX_IR_RENDER_LIMIT
 
 /* Initialize software renderer */
 void sw_renderer_init(uint16_t* vram);

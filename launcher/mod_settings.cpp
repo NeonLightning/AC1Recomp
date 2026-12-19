@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "mod_settings.hpp"
+#include "../psxrecomp/runtime/include/internal_resolution.h"
 #include "../psxrecomp/recompiler/lib/toml11/toml.hpp"
 #include "../psxrecomp/runtime/include/atomic_file_write.h"
 #include <algorithm>
@@ -104,6 +105,22 @@ std::vector<ModFeature> load(const fs::path& catalog, const fs::path& path) {
         }
     } catch (const std::exception& err) {
         std::fprintf(stderr, "Cannot load mod settings: %s\n", err.what());
+    }
+    // Preserve old IDs in the catalog for compatibility, but never offer a
+    // scale beyond the renderer limit. Do not mark older profiles dirty.
+    for (auto& f : features) {
+        if (f.package_id != "psx.enhancement.internal-resolution") continue;
+        auto* opt = f.option("resolution");
+        if (!opt) continue;
+        auto exceeds_limit = [](const std::string& text) {
+            int ir = 0;
+            return psx_ir_parse(text.c_str(), &ir) && psx_ir_is_scale(ir) &&
+                   PSX_IR_SCALE_BASE - ir > PSX_IR_RENDER_LIMIT;
+        };
+        if (exceeds_limit(opt->value)) opt->value = k_psx_ir_presets[PSX_IR_RENDER_LIMIT - 1].id;
+        auto& choices = opt->choices;
+        choices.erase(std::remove_if(choices.begin(), choices.end(),
+            [&](const auto& choice) { return exceeds_limit(choice.value); }), choices.end());
     }
     return features;
 }

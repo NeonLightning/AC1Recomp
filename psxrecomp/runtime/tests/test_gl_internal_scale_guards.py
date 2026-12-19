@@ -8,8 +8,7 @@ byte-identical and keep a large scale from costing the GL backend:
     failure can drop the backend to software;
   - line quads, the area resolve and the half-texel inset change are all
     gated on a scale above 1;
-  - the dual-raster re-arm and the offline clamp no longer cap GL at the
-    software mirror's 4x.
+  - the three backends share the application ceiling.
 Also unit-tests the invariance runner's result parsing.
 """
 import pathlib
@@ -49,7 +48,13 @@ def body(src, signature):
 class GlScaleGuards(unittest.TestCase):
     def test_ceiling_is_shared(self):
         self.assertIsNone(re.search(r"#define\s+GL_MAX_INTERNAL_SCALE\s+4\b", GL))
-        self.assertRegex(RENDER_H, r"#define\s+GL_MAX_INTERNAL_SCALE\s+32\b")
+        include = ROOT / "runtime/include"
+        self.assertIn("#define PSX_IR_RENDER_LIMIT 12", (include / "internal_resolution.h").read_text())
+        self.assertIn("#define SW_MAX_INTERNAL_SCALE PSX_IR_RENDER_LIMIT", (include / "gpu_sw_renderer.h").read_text())
+        self.assertIn("#define GPU_MAX_INTERNAL_SCALE PSX_IR_RENDER_LIMIT", RENDER_H)
+        self.assertIn("#define GL_MAX_INTERNAL_SCALE GPU_MAX_INTERNAL_SCALE", RENDER_H)
+        vk = (ROOT / "runtime/src/gpu_vk_renderer.c").read_text()
+        self.assertIn("GPU_MAX_INTERNAL_SCALE", body(vk, "static void vkb_set_scale(int scale)"))
 
     def test_init_clamps_to_driver_limits(self):
         init = body(GL, "static int init_gpu_raster(void)")
@@ -111,9 +116,9 @@ class GlScaleGuards(unittest.TestCase):
         self.assertIn("#define FLATBATCH_MAXL (FLATBATCH_MAXV / 6)", GL)
         self.assertIn("static float s_fb[(FLATBATCH_MAXV + 2 * FLATBATCH_MAXL) * 6];", GL)
 
-    def test_main_does_not_cap_gl_at_software_limit(self):
+    def test_main_uses_shared_scale_limit(self):
         self.assertNotIn("if (want > SW_MAX_INTERNAL_SCALE) want = SW_MAX_INTERNAL_SCALE;", MAIN)
-        self.assertIn("(g_video_renderer == 1) ? GL_MAX_INTERNAL_SCALE", MAIN)
+        self.assertIn("return PSX_IR_RENDER_LIMIT;", body(MAIN, "static int video_scale_ceiling(void)"))
 
 
 class HiresWindowGuards(unittest.TestCase):

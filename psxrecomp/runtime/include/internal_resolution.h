@@ -35,7 +35,10 @@
 #define PSX_IR_DISPLAY  (-1)
 #define PSX_IR_AUTO     (-2)
 #define PSX_IR_DEFAULT_REF_LINES 240
+/* Retain older fixed IDs for saved configurations. All renderers and
+ * interactive selectors share the smaller runtime limit. */
 #define PSX_IR_MAX_SCALE 32
+#define PSX_IR_RENDER_LIMIT 12
 #define PSX_IR_SCALE_BASE (-100)
 #define PSX_IR_SCALE(scale) (PSX_IR_SCALE_BASE - (scale))
 /* Custom line counts accepted from config (a 16K panel is 8640 lines). */

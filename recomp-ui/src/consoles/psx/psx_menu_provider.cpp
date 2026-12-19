@@ -12,6 +12,8 @@
 #if defined(RUI_PSX_HAS_MENU_HOST)
 #include "psx_menu_host.h"
 #include "ac_menu_options.hpp"
+#include "internal_resolution.h"
+#include <array>
 #include "ac_vs.hpp"
 #include "sio.h"
 #include "recomp_launcher.h"
@@ -74,7 +76,11 @@ RecompRuntimeUiItem g_extra[] = {
 
 // Session rows: only when the runtime offers them (PsxMenuHost session_*).
 const char *const kPortChoices[] = {"Port 1", "Port 2"};
-const char *const kIresChoices[] = {"1x (Native)", "2x", "3x", "4x", "5x", "6x", "8x"};
+const auto kIresChoices = [] {
+    std::array<const char*, PSX_IR_RENDER_LIMIT> labels{};
+    for (int i = 0; i < PSX_IR_RENDER_LIMIT; ++i) labels[i] = k_psx_ir_presets[i].label;
+    return labels;
+}();
 const char *const kAaChoices[] = {"Off", "FXAA", "FXAA (high quality)"};
 const char *const kSmoothChoices[] = {"Game default", "Smooth", "Sharp"};
 const char *const kTextureChoices[] = {"Game default", "Nearest", "Bilinear", "xBR"};
@@ -92,8 +98,8 @@ const RecompRuntimeUiItem g_session_rows[] = {
      "Reset the console: the game starts again from its boot screen. Unsaved progress is lost.",
      RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, nullptr, 0, nullptr},
     {"graphics.internal_resolution", "Graphics", "Internal resolution",
-     "Render the 3D picture at a higher scale. Higher is sharper and uses more GPU.",
-     RECOMP_RUNTIME_UI_CHOICE, 0, 6, 1, kIresChoices, 7, nullptr},
+     "Choose 1x to 12x. High scales use more memory and can slow gameplay. Restart after changing Vulkan or Software resolution.",
+     RECOMP_RUNTIME_UI_CHOICE, 0, PSX_IR_RENDER_LIMIT - 1, 1, kIresChoices.data(), PSX_IR_RENDER_LIMIT, nullptr},
     {"graphics.pgxp", "Graphics", "PGXP precision",
      "Steadier 3D: polygons stop wobbling and textures stop warping. Applies with a quick restart.",
      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
