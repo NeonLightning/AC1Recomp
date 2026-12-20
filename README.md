@@ -4,27 +4,26 @@ Play **Armored Core**, **Project Phantasma**, and **Master of Arena** on Windows
 
 <a href="https://recomplauncher.com/game/ac1recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-## What’s new in 0.2.17
+## What’s new in 0.2.18
 
-- **Internal resolution** now goes up to **12×** in Software, OpenGL and Vulkan. Choose it under **Video** in the launcher or **Graphics** in the in-game menu. The default stays at **4×**. Higher settings can slow gameplay, especially in Software.
-- **Vulkan** checks GPU limits and can step down to a smaller scale when memory is tight. Older settings above 12× now use the new limit.
-- **Linux AppImage** fixes a permission error that prevented startup on some systems. Look for `AC1Recomp-0.2.17-x86_64.AppImage`.
+- The launcher follows your system’s light or dark theme on Windows and Linux. It defaults to dark when no preference is available.
+- Switch themes for the current session with the **Light mode** or **Dark mode** button in the top right.
 
-## Download AC1Recomp 0.2.17
+## Download AC1Recomp 0.2.18
 
 Bring your own US disc images. The launcher builds each game on your computer during setup. The downloads include no game data or voice patches.
 
 | Platform | Download | How to start |
 | --- | --- | --- |
-| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.17/armored-core-recomp-0.2.17-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
-| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.17/AC1Recomp-0.2.17-x86_64.AppImage) | Allow the file to run as a program, then open it. |
-| Linux with [build dependencies](scripts/REFERENCE.md#prerequisites) installed | [tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.17/armored-core-recomp-0.2.17-linux-x64.tar.gz) | Extract the archive and open `ArmoredCoreLauncher`. |
+| Windows | [ZIP](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.18/armored-core-recomp-0.2.18-windows-x64.zip) | Extract the ZIP and open `ArmoredCoreLauncher.exe`. |
+| Linux, including Bazzite and SteamOS | [AppImage](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.18/AC1Recomp-0.2.18-x86_64.AppImage) | Allow the file to run as a program, then open it. |
+| Linux with [build dependencies](scripts/REFERENCE.md#prerequisites) installed | [tar.gz](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.18/armored-core-recomp-0.2.18-linux-x64.tar.gz) | Extract the archive and open `ArmoredCoreLauncher`. |
 
 The Windows ZIP and Linux AppImage include the build tools for all three games. **Using Wine?** Open a terminal in the extracted ZIP folder and run `bash runtime/Launcher-Wine.sh`. This also helps prevent patch imports from hanging on NTFS drives.
 
-[Verify your download with SHA256SUMS](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.17/SHA256SUMS)
+[Verify your download with SHA256SUMS](https://github.com/NeonLightning/AC1Recomp/releases/download/0.2.18/SHA256SUMS)
 
-**AppImage updates** — Download the refreshed 0.2.17 AppImage once. Run it with `--check-for-update` to check for a newer build or `--update` to download a separate copy. The updater reads the matching `.zsync` file automatically. Normal startup works offline.
+**AppImage updates** — Run it with `--check-for-update` to check for a newer build or `--update` to download a separate copy. The updater reads the matching `.zsync` file automatically. Normal startup works offline.
 
 **Updating a ZIP or tarball?** [Back up your saves](#controls-and-saves) first. Extract the new archive into a fresh, writable folder. Keep `runtime` beside the launcher and leave `runtime/toolchain` in place on Windows.
 
@@ -54,6 +53,8 @@ Choose a game and run **Easy Setup** with your own disc images. After setup, pre
 RecompLauncher backs up the shared `saves` folder for all three games. Use the in-game memory card when moving between builds. Quick saves may require the same build.
 
 ## Controls and saves
+
+The launcher starts in your system’s light or dark theme. If your system reports no preference, it starts in dark mode. Use **Light mode** or **Dark mode** in the top right to switch for this session.
 
 Use the keyboard or any connected controller in the standalone launcher. The amber outline shows focus. The Play button uses a cyan outline.
 

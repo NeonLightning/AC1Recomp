@@ -263,11 +263,26 @@ static void init_fields() {
 static ImVec4 rgb(int hex, float a = 1.0f) {
     return ImVec4(((hex >> 16) & 255) / 255.0f, ((hex >> 8) & 255) / 255.0f, (hex & 255) / 255.0f, a);
 }
-static const ImVec4 kBg = rgb(0x000000), kBg2 = rgb(0x060708), kPanel = rgb(0x0B0D0F),
-                    kPanelHot = rgb(0x15181B), kControl = rgb(0x121518), kControlHot = rgb(0x322506),
-                    kBorder = rgb(0x38424D), kAmber = rgb(0xFF9E00), kAmberDim = rgb(0xBF7300),
-                    kCyan = rgb(0x00D1F2), kText = rgb(0xE0E7ED), kMuted = rgb(0x707D8A),
-                    kGood = rgb(0x00EB94), kBad = rgb(0xFF3814);
+// Shared by the hub and its embedded panels. Keep the bright action fill
+// separate from the darker amber used for text against light surfaces.
+static ImVec4 kBg, kBg2, kPanel, kPanelHot, kControl, kControlHot, kBorder,
+              kAmber, kAmberDim, kCyan, kText, kMuted, kGood, kBad;
+static void set_palette(bool light) {
+    kBg         = rgb(light ? 0xDEE6EC : 0x000000);
+    kBg2        = rgb(light ? 0xF4F7FA : 0x060708);
+    kPanel      = rgb(light ? 0xFAFCFD : 0x0B0D0F);
+    kPanelHot   = rgb(light ? 0xD2EBF2 : 0x15181B);
+    kControl    = rgb(light ? 0xEDF2F6 : 0x121518);
+    kControlHot = rgb(light ? 0xFFE5B2 : 0x322506);
+    kBorder     = rgb(light ? 0x879BAA : 0x38424D);
+    kAmber      = rgb(light ? 0x904600 : 0xFF9E00);
+    kAmberDim   = rgb(light ? 0x733500 : 0xBF7300);
+    kCyan       = rgb(light ? 0x00647B : 0x00D1F2);
+    kText       = rgb(light ? 0x172938 : 0xE0E7ED);
+    kMuted      = rgb(light ? 0x485D6D : 0x707D8A);
+    kGood       = rgb(light ? 0x006944 : 0x00EB94);
+    kBad        = rgb(light ? 0xAF2415 : 0xFF3814);
+}
 static ImU32 u32(const ImVec4& c) { return ImGui::ColorConvertFloat4ToU32(c); }
 
 static std::string trim(const std::string& s) {
@@ -1477,9 +1492,11 @@ static bool launch_game(int g, bool own_launcher) {
 #endif
 }
 
-static void apply_style() {
+static void apply_style(bool light) {
+    set_palette(light);
     ImGuiStyle& st = ImGui::GetStyle();
     st = ImGuiStyle();
+    if (light) ImGui::StyleColorsLight(&st);
     st.WindowRounding = st.ChildRounding = st.FrameRounding = st.GrabRounding = 0;
     st.PopupRounding = st.TabRounding = st.ScrollbarRounding = 0;
     st.FrameBorderSize = 1;
@@ -1507,7 +1524,7 @@ static void apply_style() {
     col[ImGuiCol_FrameBgActive] = kControlHot;
     col[ImGuiCol_Button] = kControl;
     col[ImGuiCol_ButtonHovered] = kControlHot;
-    col[ImGuiCol_ButtonActive] = kAmberDim;
+    col[ImGuiCol_ButtonActive] = light ? rgb(0xFFC563) : kAmberDim;
     col[ImGuiCol_Header] = kPanelHot;
     col[ImGuiCol_HeaderHovered] = kControlHot;
     col[ImGuiCol_HeaderActive] = kControlHot;
@@ -1653,7 +1670,12 @@ int main(int argc, char** argv) {
         io.Fonts->AddFontDefault();
         io.FontGlobalScale = g_ui * 1.25f;
     }
-    apply_style();
+    // A manual choice lasts until the hub closes. Keep the original dark
+    // palette when the desktop does not advertise a preference.
+    bool light = SDL_GetSystemTheme() == SDL_SYSTEM_THEME_LIGHT;
+    bool follow_system = true;
+    bool toggle_theme = false;
+    apply_style(light);
     ImGui_ImplSDL3_InitForOpenGL(win, gl);
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
     ImGui_ImplOpenGL3_Init("#version 330");
@@ -1770,6 +1792,14 @@ int main(int argc, char** argv) {
             }
             g_hot_capture = -1;
         }
+        // Apply between frames so pushed style colors and fonts stay balanced.
+        const bool desktop_light = SDL_GetSystemTheme() == SDL_SYSTEM_THEME_LIGHT;
+        if (toggle_theme || (follow_system && light != desktop_light)) {
+            light = toggle_theme ? !light : desktop_light;
+            follow_system = light == desktop_light;
+            toggle_theme = false;
+            apply_style(light);
+        }
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         const bool blocked = was_capturing || capturing_binding() ||
@@ -1824,22 +1854,56 @@ int main(int argc, char** argv) {
             }
             ImGui::SetCursorScreenPos(ImVec2(tx, p.y - 2 * g_ui));
             if (title) ImGui::PushFont(title);
+            const float right = tx + ImGui::GetContentRegionAvail().x;
+            const float toggle_width = 132 * g_ui;
+            const float left = right - toggle_width;
+            ImGui::PushClipRect(p, ImVec2(std::max(tx, left - 8 * g_ui), p.y + bh), true);
             ImGui::TextUnformatted(kGames[selected].title);
             if (title) ImGui::PopFont();
             ImGui::SetCursorScreenPos(ImVec2(tx, p.y + 28 * g_ui));
             ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
             ImGui::TextUnformatted("PLAYSTATION");
             const char* hints = "F1/F2 or LB/RB  Tabs     Esc or B  Games     F5 or Start  Focus Play";
-            const float hint_x = ImGui::GetWindowWidth() - ImGui::CalcTextSize(hints).x - ImGui::GetStyle().WindowPadding.x;
+            const float hint_x = left - ImGui::CalcTextSize(hints).x - ImGui::GetStyle().ItemSpacing.x;
             if (hint_x > tx + 160 * g_ui) {
                 ImGui::SameLine(hint_x);
                 ImGui::TextUnformatted(hints);
             }
             ImGui::PopStyleColor();
+            ImGui::PopClipRect();
+            ImGui::SetCursorScreenPos(ImVec2(left, p.y + (bh - ImGui::GetFrameHeight()) * .5f));
+            // Leave initial navigation on the game list. The stable ID keeps
+            // keyboard and controller focus on the button after switching.
+            const char* label = light ? "Dark mode###theme" : "Light mode###theme";
+            ImGui::PushItemFlag(ImGuiItemFlags_NoNav, initial_focus);
+            ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.72f, 0.5f));
+            toggle_theme = ImGui::Button(label, ImVec2(toggle_width, 0));
+            ImGui::PopStyleVar();
+            ImGui::PopItemFlag();
+            const ImVec2 center(left + 21 * g_ui, p.y + bh * .5f);
+            ImDrawList* draw = ImGui::GetWindowDrawList();
+            if (light) {
+                // Crescent, cut out with the actual button color.
+                const auto fill = ImGui::IsItemActive() ? ImGuiCol_ButtonActive :
+                                  ImGui::IsItemHovered() ? ImGuiCol_ButtonHovered : ImGuiCol_Button;
+                draw->AddCircleFilled(center, 8 * g_ui, u32(kCyan));
+                draw->AddCircleFilled({center.x + 4 * g_ui, center.y - 3 * g_ui}, 7 * g_ui,
+                                      ImGui::GetColorU32(fill));
+            } else {
+                draw->AddCircleFilled(center, 4 * g_ui, u32(kAmber));
+                for (int i = 0; i < 8; ++i) {
+                    const float x = std::cos(i * 0.78539816f) * g_ui;
+                    const float y = std::sin(i * 0.78539816f) * g_ui;
+                    draw->AddLine({center.x + 6*x, center.y + 6*y},
+                                  {center.x + 9*x, center.y + 9*y}, u32(kAmber), 1.6f * g_ui);
+                }
+            }
+            if (ImGui::IsItemHovered())
+                tooltip("Switch the launcher theme. Each launch starts with your system theme.");
             ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + bh + 10 * g_ui));
             const float w = ImGui::GetContentRegionAvail().x;
             const ImVec2 r = ImGui::GetCursorScreenPos();
-            ImGui::GetWindowDrawList()->AddLine(r, ImVec2(r.x + w, r.y), u32(rgb(0x00D1F2, 0.55f)), 2 * g_ui);
+            ImGui::GetWindowDrawList()->AddLine(r, ImVec2(r.x + w, r.y), u32(ImVec4(kCyan.x, kCyan.y, kCyan.z, 0.55f)), 2 * g_ui);
             ImGui::GetWindowDrawList()->AddLine(r, ImVec2(r.x + w * 0.45f, r.y), u32(kCyan), 2 * g_ui);
             ImGui::Dummy(ImVec2(0, 12 * g_ui));
         }
@@ -1972,7 +2036,7 @@ int main(int argc, char** argv) {
         {
             const ImVec2 r = ImGui::GetCursorScreenPos();
             ImGui::GetWindowDrawList()->AddLine(r, ImVec2(r.x + ImGui::GetContentRegionAvail().x, r.y),
-                                                u32(rgb(0x00D1F2, 0.55f)), 2 * g_ui);
+                                                u32(ImVec4(kCyan.x, kCyan.y, kCyan.z, 0.55f)), 2 * g_ui);
             ImGui::Dummy(ImVec2(0, 8 * g_ui));
             if (ImGui::Button("Quit")) running = false;
             ImGui::SameLine();
@@ -1997,9 +2061,9 @@ int main(int argc, char** argv) {
                 ImGui::GetWindowDrawList()->AddRect(ImVec2(b.x - i * 2 * g_ui, b.y - i * 2 * g_ui),
                                                     ImVec2(b.x + bw + i * 2 * g_ui, b.y + bh + i * 2 * g_ui),
                                                     u32(rgb(0xFF9E00, 0.22f / (float)i)), 0, 0, 2 * g_ui);
-            ImGui::PushStyleColor(ImGuiCol_Button, kAmber);
+            ImGui::PushStyleColor(ImGuiCol_Button, rgb(0xFF9E00));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, rgb(0xFFB333));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, kAmberDim);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, rgb(0xBF7300));
             ImGui::PushStyleColor(ImGuiCol_Text, rgb(0x000000));
             ImGui::BeginDisabled(linking || link_tab);
             const bool show_icon = !linking && !link_tab;
@@ -2024,8 +2088,8 @@ int main(int argc, char** argv) {
         }
         ImGui::End();
 
-        // CRT scanlines (the Armored Core theme turns them on).
-        {
+        // Keep the CRT overlay on the dark theme only.
+        if (!light) {
             ImDrawList* fg = ImGui::GetForegroundDrawList();
             const ImU32 sl = u32(ImVec4(0, 0, 0, 0.18f));
             const float step = std::max(2.0f, 3.0f * g_ui);
