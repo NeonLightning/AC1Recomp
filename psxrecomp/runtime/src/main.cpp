@@ -1162,8 +1162,11 @@ extern "C" void (*psx_input_step)(CPUState*,uint32_t);
 static void ac_input_step(CPUState* cpu, uint32_t pc) {
     const bool hl_on = ac_hard_lock_setting.load(std::memory_order_relaxed) == 1;
     if (sio1_link_active) return;
-    if (hl_on && g_psx_ram)
-        ac_hard_lock.step(pc, cpu->gpr, g_psx_ram, ac_hard_lock_input);
+    const bool hl_active = ac_hard_lock.profile &&
+                           (hl_on || ac_hard_lock.profile->has_replay ||
+                            ac_hard_lock.has_replay_log());
+    if (hl_active && g_psx_ram)
+        ac_hard_lock.step(pc, cpu->gpr, g_psx_ram, ac_hard_lock_input, hl_on);
     if (ac_native_analog && g_psx_ram) {
         if (!hl_on || !ac_hard_lock.is_locked()) {
             AcAnalog::adjust(*ac_native_analog, pc, cpu->gpr, g_psx_ram, ac_axes);
@@ -1176,23 +1179,27 @@ static void ac_input_step(CPUState* cpu, uint32_t pc) {
 }
 extern "C" uint8_t psx_input_sites[1024];
 static void ac_refresh_input_step(void) {
+    const bool hl_need = ac_hard_lock.profile &&
+                         (ac_hard_lock_setting.load(std::memory_order_relaxed) == 1 ||
+                          ac_hard_lock.profile->has_replay ||
+                          ac_hard_lock.has_replay_log());
     std::memset(psx_input_sites, 0, sizeof psx_input_sites);
-    auto include = [](uint32_t pc) { psx_input_sites[(pc >> 2) & 1023u] = 1; };
+    auto include = [](uint32_t pc) { if (pc) psx_input_sites[(pc >> 2) & 1023u] = 1; };
     if (ac_native_analog) {
         const auto& a = *ac_native_analog;
         for (auto pc : {a.turn, a.pitch, a.left, a.right, a.stepX, a.stepZ}) include(pc);
     }
-    if (ac_hard_lock_setting.load() == 1 && ac_hard_lock.profile) {
+    if (hl_need) {
+        // Every block leader AcHardLock::Session::step() reacts to.
         for (int i = 0; i < ac_hard_lock.profile->count; ++i) {
             const auto& l = *ac_hard_lock.profile->layouts[i];
             for (auto pc : {l.tick_pc, l.pitch_add_pc, l.turn_add_pc, l.pivot_l_pc,
-                            l.pivot_r_pc, l.cam3p_pc, l.cam1p_pc}) include(pc);
+                            l.pivot_r_pc, l.cam3p_pc, l.cam1p_pc,
+                            l.replay_init_pc, l.replay_record_pc, l.replay_play_pc,
+                            l.reticle_pre_pc, l.reticle_post_pc}) include(pc);
         }
     }
-    psx_input_step = (ac_native_analog ||
-                      ac_hard_lock_setting.load(std::memory_order_relaxed) == 1)
-                         ? ac_input_step
-                         : nullptr;
+    psx_input_step = (ac_native_analog || hl_need) ? ac_input_step : nullptr;
 }
 static int ac_input_slice(CPUState* cpu, uint32_t pc, uint32_t cycles, int effects) {
     if (psx_slice_block_impl(cpu, pc, cycles, effects)) return 1;
@@ -1213,8 +1220,9 @@ extern "C" void psx_frontend_on_savestate_notify(int is_load, int slot, int ok) 
         psx_savestate_menu_note_slots_changed();
     if (is_load && ok) {
         savestate_input_guard_arm();
-        ac_hard_lock.reset();
+        ac_hard_lock.reset(g_psx_ram);
         ac_hard_lock_input.reset();
+        ac_refresh_input_step();
     }
     if (slot == SAVESTATE_QUICK_SLOT) {
         snprintf(buf, sizeof(buf), "%s", is_load
@@ -9883,12 +9891,16 @@ static bool drain_host_events() {
         } else if (ev.type == SDL_MOUSEBUTTONDOWN) {
             latch_mouse_button_down(ev.button);
             if (ev.button.button == SDL_BUTTON_MIDDLE &&
+                host_hotkey_input_focused() &&
                 ac_hard_lock_setting.load(std::memory_order_relaxed) == 1 &&
+                !sio1_link_active && !psx_netplay_active() &&
                 !psx_host_ui_capture_active() && !savestate_input_guard_active()) {
                 ac_hard_lock_input.note_middle_click();
             }
         } else if (ev.type == SDL_MOUSEMOTION) {
-            if (ac_hard_lock_setting.load(std::memory_order_relaxed) == 1 &&
+            if (host_hotkey_input_focused() &&
+                ac_hard_lock_setting.load(std::memory_order_relaxed) == 1 &&
+                !sio1_link_active && !psx_netplay_active() &&
                 !psx_host_ui_capture_active() && !savestate_input_guard_active() &&
                 ac_hard_lock.is_locked()) {
                 ac_hard_lock_input.add_mouse_motion((float)ev.motion.xrel, (float)ev.motion.yrel);
@@ -18889,7 +18901,7 @@ void ovl_session_service(void) {
         ac_hard_lock_setting.store(hl_val);
         ac_hard_lock_user_pref = (hl_val != 0);
         if (!hl_val) {
-            ac_hard_lock.reset();
+            ac_hard_lock.reset_live(g_psx_ram);
             ac_hard_lock_input.reset();
         }
         ac_refresh_input_step();
@@ -20717,8 +20729,6 @@ int main(int argc, char** argv) {
             settings_has_hard_lock = true;
             settings_hard_lock = us.hard_lock;
         }
-        if (const char* env_hl = std::getenv("AC1_HARD_LOCK"); env_hl && env_hl[0] != '\0')
-            ac_hard_lock_user_pref = (env_hl[0] == '1' && env_hl[1] == '\0');
         if (us.has_language) resolved_language = us.language;
         {
             const int n = std::min(PSX_MAX_PLAYERS,
@@ -20749,6 +20759,8 @@ int main(int argc, char** argv) {
         if (us.has_frame_interpolation_fps)
             g_frame_interpolation_fps = us.frame_interpolation_fps;
     }
+    if (const char* env_hl = std::getenv("AC1_HARD_LOCK"); env_hl && env_hl[0] != '\0')
+        ac_hard_lock_user_pref = (env_hl[0] == '1' && env_hl[1] == '\0');
 
     /* lock_mode: the game supports exactly ONE pad type (e.g. X4 / Tomba 2 are
      * digital-only — X4's pre-DualShock libpad silently discards input from a
@@ -22972,6 +22984,7 @@ session_reboot:
     ac_camera_step = -1;
     ac_hard_lock_setting = -1;
     g_ovl_sess_hard_lock = -1;
+    ac_hard_lock.reset(g_psx_ram);
     ac_hard_lock = {};
     ac_hard_lock_input.reset();
     psx_input_step=nullptr;

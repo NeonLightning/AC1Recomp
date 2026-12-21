@@ -293,7 +293,7 @@ static void cheat_controls(int game) {
     ImGui::TextColored(kCyan, "Cheats");
     bool assist = g_common.hard_lock != 0;
     if (ImGui::Checkbox("Target Assist (all games)", &assist)) g_common.hard_lock = assist;
-    ImGui::TextWrapped("Independent of Enable cheats. Press R3 or middle mouse to lock or release. Flick the right stick or move the mouse to switch enemies. Pauses achievements.");
+    ImGui::TextWrapped("Independent of Enable cheats. Press R3 or middle mouse to lock or release. Flick the right stick or move the mouse to switch enemies, or pull back to cancel. Pauses achievements.");
     ImGui::Separator();
     ImGui::TextWrapped("%s only. Changes apply next launch.", kGames[game].title);
     ImGui::TextWrapped("Single player only. Active cheats pause RetroAchievements. Save to a separate slot to keep your original credits and parts.");
