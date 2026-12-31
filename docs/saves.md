@@ -10,7 +10,7 @@ In each standalone launcher check **System → Memory card folder**. A custom se
 
 | Installation | Save folder |
 | --- | --- |
-| Extracted ZIP or tarball | `saves/` beside the launcher in 0.4.2, or `runtime/saves/` in the original 0.4.1 release |
+| Extracted ZIP or tarball | `saves/` beside the launcher in 0.4.2 and later, or `runtime/saves/` in the original 0.4.1 release |
 | RecompLauncher | `recompdata/saves/` under its installation |
 | Standalone AppImage | `~/.config/ACRecomp/project-<version>-<build>/source/saves/` |
 | Standalone AppImage with reusable preview storage | `~/.config/ACRecomp/preview-data/saves/` |

@@ -93,6 +93,9 @@ typedef struct DuckTexturePixels {
  * a new pack can start by dumping. Recursive image scan; no game assets bundled.
  * PNG, JPEG and WebP payloads; unsupported options and invalid names are
  * diagnosed. Upstream config.yaml keys are root-level scalar options. */
+int duck_texture_pack_create_mods(const char* const* roots, size_t count,
+                                  const char* captures, DuckTexturePack** out,
+                                  char* error, size_t capacity);
 int duck_texture_pack_create(const char* root, DuckTexturePack** out_pack,
                              char* error, size_t error_capacity);
 void duck_texture_pack_destroy(DuckTexturePack* pack);

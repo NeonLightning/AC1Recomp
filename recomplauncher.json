@@ -642,31 +642,6 @@
       "in": "args"
     },
     {
-      "id": "mod_textures",
-      "label": "HD texture packs",
-      "group": "Video",
-      "in": "args",
-      "choices": [
-        {
-          "label": "Use game settings",
-          "args": []
-        },
-        {
-          "label": "On",
-          "args": [
-            "--mod-textures=on"
-          ]
-        },
-        {
-          "label": "Off",
-          "args": [
-            "--mod-textures=off"
-          ]
-        }
-      ],
-      "help": "Place artwork under replacements/<game>/textures."
-    },
-    {
       "id": "mod_bezel",
       "label": "Bezel artwork",
       "group": "Video",
@@ -702,25 +677,6 @@
         }
       ],
       "help": "Use 4:3 on a widescreen display with Vulkan or OpenGL."
-    },
-    {
-      "id": "movies",
-      "label": "Custom FMVs",
-      "group": "Video",
-      "in": "args",
-      "choices": [
-        {
-          "label": "Off",
-          "args": []
-        },
-        {
-          "label": "On",
-          "args": [
-            "--movies=on"
-          ]
-        }
-      ],
-      "help": "Replace videos in replacements/<game>/fmv. Turn off Skip movies for playback."
     },
     {
       "id": "fast_boot",
@@ -1671,7 +1627,7 @@
     },
     {
       "id": "replacements",
-      "label": "Open Replacements Folder",
+      "label": "Open Music and Dumps Folder",
       "open": "replacements"
     },
     {

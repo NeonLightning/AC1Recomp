@@ -23165,8 +23165,8 @@ session_reboot:
     ac_speed_override = 0;
     ac_floor_override = PSX_IR_UNSET;
     ac_fmv_override = -1;
-    const char* ac_video_dir = std::getenv("AC1_VIDEO_DIR");
-    ac_movies_on = ac_video_dir && *ac_video_dir;
+    // Local Mods owns movie selection. The live menu can suspend it for this session.
+    ac_movies_on = 1;
     ac_lock_30fps = ac_display_cap(exe_dir_from_argv(argv[0]));
     cdrom_init(disc_path_str.empty() ? NULL : disc_path_str.c_str());
 

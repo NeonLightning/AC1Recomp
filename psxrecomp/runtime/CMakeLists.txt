@@ -2432,6 +2432,22 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     set_tests_properties(autocompile_handle_inherit_test PROPERTIES
         SKIP_RETURN_CODE 77 TIMEOUT 120)
 
+    # Mapped combat and mission requests use a fake child interpreter on
+    # Windows. Other platforms report a CTest skip, as for handle inheritance.
+    add_executable(autocompile_mission_win_test tests/test_autocompile_mission_win.c)
+    if(WIN32)
+        target_sources(autocompile_mission_win_test PRIVATE
+            src/autocompile.c src/host_span_ring.c)
+        target_include_directories(autocompile_mission_win_test PRIVATE include)
+        target_compile_definitions(autocompile_mission_win_test PRIVATE
+            _WIN32_WINNT=0x0601 PSX_OVERLAY_FLAVOR=2)
+    endif()
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/mission-worker-test")
+    add_test(NAME autocompile_mission_win_test COMMAND autocompile_mission_win_test
+             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/mission-worker-test")
+    set_tests_properties(autocompile_mission_win_test PROPERTIES
+        SKIP_RETURN_CODE 77 TIMEOUT 120)
+
     # Always-on wall-time frame/span rings (host_span_ring.h): the hitch-attribution
     # rings every runtime stall probe reads.
     add_executable(host_span_ring_test

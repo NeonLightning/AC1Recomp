@@ -16,6 +16,9 @@
 #include "mod_disc_read_session.h"
 #include "mod_packages.h"
 #include "mod_plugins.h"
+#ifdef AC1_MEDIA_MODS
+#include "ac_media.h"
+#endif
 #include "mod_netplay.h"
 #include "mod_immediate.h"
 #include "psx_netplay.h"
@@ -128,6 +131,9 @@ struct RuntimeMods {
     uint32_t extent_start = 0;
     bool activating = false;
     ModPackageManager manager;
+#ifdef AC1_MEDIA_MODS
+    std::string media_disc, media_captures;
+#endif
     ModResolution plan;
     ModResolution validation;
     std::map<uint32_t, std::vector<size_t>> raw_disc_index;
@@ -1819,7 +1825,6 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
             {"AC1_RL_CDSPEED", "psx.enhancement.cd-speed", "cd-speed", "multiplier"},
             {"AC1_RL_FILTER", "psx.enhancement.image-filtering", "image-filtering", "smoothing"},
             {"AC1_RL_POST", "psx.enhancement.post-processing", "post-processing", "antialiasing"},
-            {"AC1_RL_TEXTURES", "psx.enhancement.hd-textures", "hd-textures", nullptr},
             {"AC1_RL_BEZEL", "psx.presentation.bezel", "bezel", nullptr},
             {"AC1_RL_AUDIO", "psx.enhancement.enhanced-audio", "enhanced-audio", nullptr},
             {"AC1_RL_LOADING", "psx.enhancement.fast-loading", "fast-loading", nullptr},
@@ -1869,6 +1874,11 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
      * the title package id. Keep owner files outside the build-owned bundled
      * tree, and give the launcher a useful Open folder action on first use. */
     const auto* ac_folder = AcPacks::name(game_id, ac_rerelease);
+#ifdef AC1_MEDIA_MODS
+    s.media_disc = ac_folder ? ac_folder : "";
+    s.media_captures = ac_folder ? psx_path::utf8(AcPacks::dumps(
+        AcPacks::media(root.parent_path()) / ac_folder)) : "";
+#endif
     std::string texture_game_id = game_id;
     for (char& c : texture_game_id)
         if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_')
@@ -1898,6 +1908,9 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
                 std::fprintf(stderr, "psxrecomp: texture pack folder: %s\n", directory_error.c_str());
                 continue;
             }
+#ifdef AC1_MEDIA_MODS
+            if (ac_folder && package->origin == ModPackageOrigin::Bundled) continue;
+#endif
             const auto pack = s.manager.feature_resource_path(package->id, plugin.feature_id, "pack");
             if (!ec) std::filesystem::create_directories(AcPacks::replacements(pack), ec);
             if (!ec) std::filesystem::create_directories(AcPacks::dumps(pack), ec);
@@ -3582,6 +3595,9 @@ extern "C" void mod_runtime_activate_plugins(void) {
     }
     func_override_install();
     s.activating = true;
+#ifdef AC1_MEDIA_MODS
+    ac_media_begin(s.media_disc.c_str(), s.media_captures.c_str());
+#endif
     psx_mod_immediate_begin_activation();
     for (const ModResolution::Plugin& plugin : s.plan.plugins) {
         HostLaunchTimingScope plugin_timing(HOST_LAUNCH_PLUGIN_CALLBACK,
@@ -3594,6 +3610,9 @@ extern "C" void mod_runtime_activate_plugins(void) {
     }
     psx_mod_immediate_end_activation();
     s.activating = false;
+#ifdef AC1_MEDIA_MODS
+    ac_media_finish();
+#endif
     build_function_entry_hooks(s);
     timing.success();
 }
@@ -3837,6 +3856,14 @@ extern "C" int psx_mod_current_option_value(const char* option_id,
 
 extern "C" int psx_mod_set_hd_texture_pack(const char* resource_id,
                                            int replacements_enabled, int dump_enabled) {
+#ifdef AC1_MEDIA_MODS
+    // Retain the player's saved capture option. Only installed packs provide
+    // replacement artwork in AC1Recomp, regardless of old folder preferences.
+    if (!PSXRecompV4::state().media_disc.empty()) {
+        ac_media_capture(dump_enabled);
+        return 1;
+    }
+#endif
     char root[4096] = "";
     char error[512] = "";
     if (!psx_mod_current_resource_path(resource_id, root, sizeof(root))) {

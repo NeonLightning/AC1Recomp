@@ -176,8 +176,8 @@ foreach(game_target psx-armored-core psx-project-phantasma psx-master-of-arena)
     # A user-built player provides the model hook. Setup hosts never render
     # a game and the standalone framework has no dependency on AC layouts.
     if(NOT PSXRECOMP_FORCE_SETUP_HOST)
-        target_sources(${game_target} PRIVATE launcher/model_mod_loader.cpp)
-        target_compile_definitions(${game_target} PRIVATE AC1_MODEL_MODS=1)
+        target_sources(${game_target} PRIVATE launcher/model_mod_loader.cpp launcher/media_mod_loader.cpp)
+        target_compile_definitions(${game_target} PRIVATE AC1_MODEL_MODS=1 AC1_MEDIA_MODS=1)
     endif()
     get_target_property(game_defs ${game_target} COMPILE_DEFINITIONS)
     if("PSX_HAVE_VULKAN=1" IN_LIST game_defs)

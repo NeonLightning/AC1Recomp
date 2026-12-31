@@ -6,6 +6,8 @@
 #include <string.h>
 #include "../psxrecomp/runtime/include/gpu_fmv_hd.h"
 #define PSX_SDL3 1
+#define AC1_MEDIA_MODS 1
+extern void register_test_movie(const char* root);
 #include "../psxrecomp/runtime/src/ac_movies.h"
 
 static int movies_enabled = 1;
@@ -20,7 +22,8 @@ int main(int argc, char **argv) {
     assert(SDL_Init(0));
     FmvHdImage image;
     FmvHdTimeline t={.stream_lba=157932};
-    assert(getenv("AC1_VIDEO_DIR"));
+    assert(getenv("AC1_TEST_MOVIE_MOD"));
+    register_test_movie(getenv("AC1_TEST_MOVIE_MOD"));
     movies_enabled = 0;
     assert(!ac_movie_lookup(t,&image));
     movies_enabled = 1;

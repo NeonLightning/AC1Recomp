@@ -50,8 +50,7 @@ static void live_init() {
     if (g_gl_active || g_vk_active) {
         live_setting(Mipmap).value = g_video_texture_lod != 0;
         live_setting(Anisotropy).value = std::clamp(g_video_aniso, 1, 16);
-        const auto* root = std::getenv("AC1_VIDEO_ROOT");
-        if (ac_movies_on || (root && *root)) live_setting(Movies).value = ac_movies_on.load();
+        live_setting(Movies).value = ac_movies_on.load();
     }
     for (int id = Soundtrack; id <= Originals; ++id)
         live_setting(id).value = ac_music_menu_option(id, -1);

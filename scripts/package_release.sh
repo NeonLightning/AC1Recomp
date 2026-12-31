@@ -96,7 +96,12 @@ OpenBIOS is included. Game code is generated locally. Keep runtime/ beside
 all four programs. Back up saves/, mods/, replacements/ and your imported
 runtime/undub/ patches before updating. Extract updates separately.
 Use runtime/features/ for built-in settings and mods/installed/ for local
-add-ons. See runtime/README.md for more details.
+add-ons. Open Game > Local Mods to browse GameBanana or install one mod
+ZIP offline. RecompLauncher users can install its GameBanana plugin.
+Movie and texture packs use Local Mods. Run setup once if upgrading from
+an older runtime. Movies need FFmpeg. Music stays in Audio. Video keeps
+the dump controls. See runtime/docs/replacements.md for folder names.
+See runtime/README.md for more details.
 
 Link VS (experimental) supports Armored Core US 1.0 and 1.1. On both PCs,
 start the game with OpenGL or Vulkan. Choose VS Mode (Link), then VS Start.

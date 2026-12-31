@@ -23,9 +23,9 @@ Check **System → Memory card folder**, the enabled card slots and the BIOS sub
 
 ## A model mod is missing
 
-Rebuild each game once after updating to 0.4.2. Open **Game → Local Mods** in the launcher, choose **Open Mods Folder** and check that each mod has its own folder with `manifest.toml` beside the GLBs. Choose **Refresh**, enable one replacement per part, save and restart. Test in AC Test, a mission or Arena. The garage shows the equipped part. Ordinary arms and arms with built-in weapons have separate packs.
+Rebuild each game once after updating to 0.4.3. Open **Game → Local Mods** in the launcher, choose **Open Mods Folder** and check that each mod has its own folder with `manifest.toml` beside the GLBs. Choose **Refresh**, enable one replacement per part, save and restart. Test in AC Test, a mission or Arena. The garage shows the equipped part. Ordinary arms and arms with built-in weapons have separate packs.
 
-Look for `Player model loaded`, `Player model rejected` or `Player model conflict` in `runtime/logs/unity-game.log`. The standalone AppImage keeps the log under `~/.config/ACRecomp/project-0.4.2-<build>/source/` or your configured XDG config directory. RecompLauncher uses `recompdata/`.
+Look for `Player model loaded`, `Player model rejected` or `Player model conflict` in `runtime/logs/unity-game.log`. The standalone AppImage keeps the log under `~/.config/ACRecomp/project-0.4.3-<build>/source/` or your configured XDG config directory. RecompLauncher uses `recompdata/`.
 
 ## Black screen or stutter
 

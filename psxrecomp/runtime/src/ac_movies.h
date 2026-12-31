@@ -1,7 +1,8 @@
 /* Optional local video replacement for OpenGL and Vulkan 24-bit scanouts. FFmpeg only
  * supplies pictures. The PSX still drives the clock, audio and transitions. */
 #pragma once
-#if defined(PSX_SDL3)
+#if defined(PSX_SDL3) && defined(AC1_MEDIA_MODS)
+#include "ac_media.h"
 typedef struct AcMovieFrame {
     uint8_t *data;
     int w, h;
@@ -117,7 +118,7 @@ static void ac_movie_stop(void) {
     for (int i=0;i<3;++i) free(ac_movie.ring[i].data);
     memset(&ac_movie,0,sizeof ac_movie);
 }
-static void ac_movie_start(const char *dir,FmvHdTimeline t) {
+static void ac_movie_start(FmvHdTimeline t) {
     ac_movie.active=1;
     ac_movie.lba=t.stream_lba;
     ac_movie.generation=t.stream_generation;
@@ -127,49 +128,17 @@ static void ac_movie_start(const char *dir,FmvHdTimeline t) {
     // reinterpret already queued frames or jump the movie clock.
     ac_movie.fps=ac_movie_output_fps();
     ac_movie.shown=-1;
-    const char *ext[]={"mp4","webm"};
-    // AC1 Undub moves the STR directory forward by 855 sectors. Prefer
-    // exact filenames, then try the corresponding unmodified disc dump.
-    int fallback = -1;
-    switch (t.stream_lba) {
-    case 131897: case 138204: case 144810: case 151868: case 156836:
-    case 158787: case 168548: case 177257: case 193475:
-        fallback = t.stream_lba - 855;
-        break;
-    }
-    for (int attempt=0;attempt<(fallback < 0 ? 2 : 4);++attempt) {
-        int i=attempt%2;
-        int lba=attempt<2 ? t.stream_lba : fallback;
-        int len=snprintf(ac_movie.path,sizeof ac_movie.path,"%s/%d.%s",dir,lba,ext[i]);
-        if (len<0 || (size_t)len>=sizeof ac_movie.path) return;
-        SDL_PathInfo info;
-        if (!SDL_GetPathInfo(ac_movie.path,&info) || info.type!=SDL_PATHTYPE_FILE) continue;
-        ac_movie.format=i?"matroska":"mov";
-        ac_movie.worker=SDL_CreateThread(ac_movie_worker,"ac-movie",NULL);
-        break;
-    }
-    char path[4096];
-    int n=snprintf(path,sizeof path,"%s/movies.log",dir);
-    if (n>0 && (size_t)n<sizeof path) {
-        SDL_IOStream *out=SDL_IOFromFile(path,"ab");
-        if (out) {
-            char line[128];
-            int count=snprintf(line,sizeof line,"%d.mp4 or %d.webm  %s\n",t.stream_lba,t.stream_lba,
-                               ac_movie.worker?"decoder started":"original");
-            SDL_WriteIO(out,line,(size_t)count);
-            SDL_CloseIO(out);
-        }
-    }
+    const int format = ac_media_movie(t.stream_lba, ac_movie.path, sizeof ac_movie.path);
+    if (!format) return;
+    ac_movie.format = format == 1 ? "mov" : "matroska";
+    ac_movie.worker = SDL_CreateThread(ac_movie_worker, "ac-movie", NULL);
 }
 static int ac_movie_lookup(FmvHdTimeline t,FmvHdImage *out) {
     extern int ac_menu_movies_enabled(void);
-    const char *dir=getenv("AC1_VIDEO_DIR");
-    if (!dir || !*dir) dir=getenv("AC1_VIDEO_ROOT");
-    if (!ac_menu_movies_enabled()) { ac_movie_stop(); return 0; }
-    if (!dir || !*dir || t.stream_lba<0) { ac_movie_stop(); return 0; }
+    if (!ac_menu_movies_enabled() || t.stream_lba<0) { ac_movie_stop(); return 0; }
     if (ac_movie.active && (t.stream_lba!=ac_movie.lba || t.stream_generation!=ac_movie.generation ||
         t.epoch!=ac_movie.epoch || t.cycle<ac_movie.origin)) ac_movie_stop();
-    if (!ac_movie.active) ac_movie_start(dir,t);
+    if (!ac_movie.active) ac_movie_start(t);
     if (!ac_movie.worker) return 0;
     const int wanted = (int)((t.cycle-ac_movie.origin)/(33868800/ac_movie.fps));
     for (int i=0;i<2;++i) {

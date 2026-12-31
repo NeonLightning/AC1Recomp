@@ -19,7 +19,7 @@ Under **Assets**, choose a package by its filename ending. The AppImage’s `.zs
 
 Keep `runtime/` beside the launcher and allow room for disc tracks, generated files and cache. For updates, [back up your saves](saves.md) and extract to a fresh folder. If your AppImage came from the Unity test repository, download the [main AC1Recomp AppImage](https://github.com/NeonLightning/AC1Recomp/releases) once to switch update feeds.
 
-To verify the 0.4.2 AppImage, put its matching checksum beside the file and run `sha256sum -c AC1Recomp-0.4.2-x86_64.AppImage.sha256`. For a tarball, substitute its checksum filename. In PowerShell, run `Get-FileHash .\armored-core-recomp-0.4.2-windows-x64.zip -Algorithm SHA256` and compare the result with the supplied checksum. Adjust the version to match your download.
+To verify the 0.4.3 AppImage, put its matching checksum beside the file and run `sha256sum -c AC1Recomp-0.4.3-x86_64.AppImage.sha256`. For a tarball, substitute its checksum filename. In PowerShell, run `Get-FileHash .\armored-core-recomp-0.4.3-windows-x64.zip -Algorithm SHA256` and compare the result with the supplied checksum. Adjust the version to match your download.
 
 ## Set up a game
 
@@ -33,17 +33,22 @@ For Master of Arena, keep both disc paths configured. At the disc prompt, press 
 
 Choose a game, supply its disc images under **Easy Setup**, then press **Play**. All three titles share one `recompdata/` folder. Built-in options appear under **Video**, **Audio**, **Controls**, **System** and **Cheats**. **Use game settings** leaves the saved preference in effect.
 
-For [GameBanana mods](https://gamebanana.com/games/26866), install the GameBanana plugin in **Settings → Plugins**. Listings depend on game approval and file scanning. You can also install ZIPs manually.
+For [GameBanana mods](https://gamebanana.com/games/26866), open **Settings → Plugins → Get Plugins** in the desktop app and install GameBanana. Use RecompLauncher's Mods page to install, update or remove downloads. If the catalog is unavailable, use **Open Mods Folder** and extract one mod per folder. For example, put `head.glb` beside `mods/installed/Solstice/manifest.toml`.
 
-**Local mods require AC1Recomp 0.4.2 or later.** Download the [optional mod source and packages](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.2/AC1Recomp-0.4.2-mod-source.zip) and extract the outer archive first. Pick a ZIP under `packages/`. GameBanana browsing depends on approval of the AC1 game page.
-
-Choose **Open Mods Folder**. Extract each ZIP into a separate folder there. For example, `Solstice-1.0.0.zip` is the helmet. Place `head.glb` beside `mods/installed/Solstice/manifest.toml`. The launcher skips unopened ZIPs and extra nested folders. Select **Settings → Mods → Local Mods menu → Show before Play** and then press **Play**. Tick **Solstice helmet** to use the head. **Save & Play** applies the changes and starts the game. **Play directly** skips this window. Removing a package leaves its preferences intact. If you reinstall a disabled mod, enable it again here.
+Select **Settings → Mods → Local Mods menu → Show before Play** to configure installed mods for your game. **Save & Play** applies the settings and starts the game. **Play directly** skips this window. Removing a mod keeps its settings for later.
 
 ### Standalone launcher
 
-For an extracted package, install the add-on under `mods/installed/` beside the launcher. For the standalone AppImage, launch it once and use **Open Mods Folder**. The usual location is `~/.config/ACRecomp/project-0.4.2-<build>/source/mods/installed/`. If you set `XDG_CONFIG_HOME`, use that folder in place of `~/.config`.
+Select the game in the main launcher or open its individual launcher, then choose **Game → Local Mods**. Choose one of two installation methods.
 
-Choose the game in the main launcher or open its individual launcher. Under **Game → Local Mods**, choose **Open Mods Folder** to install a package and **Refresh** to rescan. Choose **Save & Close** to return to the launcher. **Cancel** or **Esc** discards unsaved mod changes.
+- **GameBanana → Files → Install** downloads the ZIP you pick from the Armored Core hub. Check **View mod page** for compatibility first. Only files with a clean scan are available. Opening the launcher or Local Mods does not contact the store.
+- **Install ZIP** works offline. Select a single mod such as `Solstice-1.0.0.zip`. If you downloaded the [example collection](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.3/AC1Recomp-0.4.3-mod-source.zip), unpack it first and pick a ZIP from `packages/`.
+
+For [movie and texture packs](replacements.md), run setup once for games built with an older version. Keep original disc conversions local.
+
+Installing adds files immediately. Review the mod's settings and choose **Save & Close**. **Cancel** or **Esc** discards unsaved edits and keeps installed files. To remove or replace a mod, move its folder out of `mods/installed/` before installing another copy. Save any edits before installing or refreshing.
+
+For a manual install choose **Open Mods Folder**, extract one mod per folder and choose **Refresh**. The stable AppImage uses `~/.config/ACRecomp/project-0.4.3-<build>/source/mods/installed/`. If you tested the preview, use the original ZIPs or copy your mod folders from `~/.config/ACRecomp/preview-data/mods/installed/`. If you set `XDG_CONFIG_HOME`, use that folder in place of `~/.config`.
 
 You can also open the same editor directly from a terminal in the launcher's folder.
 
@@ -51,7 +56,7 @@ You can also open the same editor directly from a terminal in the launcher's fol
 | --- | --- |
 | Linux tarball | `./ArmoredCoreLauncher --edit-local-mods armored-core` |
 | Windows ZIP (PowerShell) | `.\ArmoredCoreLauncher.exe --edit-local-mods armored-core` |
-| Linux AppImage | `./AC1Recomp-0.4.2-x86_64.AppImage --edit-local-mods armored-core` |
+| Linux AppImage | `./AC1Recomp-0.4.3-x86_64.AppImage --edit-local-mods armored-core` |
 
 For the other games, replace `armored-core` with `project-phantasma` or `master-of-arena`. The examples archive contains **Hangar Clock**, the **Solstice** helmet and nine body and weapon packs. Extract only the ZIPs you want. A new sample is enabled by default. Your choices apply to all supported titles in that installation. To inspect the models offline, open `Solstice.html` in a browser. See [making HUD and model mods](modding.md).
 
@@ -67,14 +72,14 @@ In the new layout, the launcher and three games sit beside `recomplauncher.json`
 | --- | --- |
 | `runtime/` | Tools, generated games, settings, built-in features and imported Undub indexes |
 | `saves/` | Shared memory cards and savestates |
-| `mods/` | Local add-ons |
-| `replacements/` | [Textures, movies, music and dumps](replacements.md) |
+| `mods/` | Installed HUD, model, movie and texture packs |
+| `replacements/` | [Music and original captures](replacements.md) |
 
 Start in a fresh folder. Copy saved progress and any personal media into their new locations. Import your Undub patches under **System → General & Undub**.
 
 ## Mission cache
 
-**Already installed the original 0.4.2 download?** The updated 0.4.2 packages add Windows preloading and use a new compiler cache. [Back up your saves](saves.md), install the updated package and run setup again for each game. Your first setup rebuilds the matching modules. Later runs reuse them.
+On an upgrade, [back up your saves](saves.md) and run setup once per game. The first setup rebuilds the matching modules. Later runs reuse them.
 
 In the Windows or Linux launcher, choose **Mission cache** before **Generate & rebuild**. **Combat focused** is the default. The custom loading screen tracks work for the current mission or arena. A first visit can take longer if a module is missing.
 

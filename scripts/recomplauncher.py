@@ -261,7 +261,7 @@ def main():
     for folder in ('runtime/cache', 'runtime/logs', 'runtime/undub', 'saves', 'mods/installed'):
         (profile / folder).mkdir(parents=True, exist_ok=True)
     for pack in MEDIA:
-        for kind in ('fmv', 'textures', 'music'):
+        for kind in ('dump/fmv', 'dump/textures', 'music'):
             (profile / 'replacements' / pack / kind).mkdir(parents=True, exist_ok=True)
     os.environ.update(RETCOMM_TOOLCHAIN_CACHE=str(data / 'toolchain'),
                       XDG_CACHE_HOME=str(data / 'cache'), PYTHONDONTWRITEBYTECODE='1',
@@ -344,9 +344,10 @@ def main():
         if result:
             return 0 if result == 2 else result
     pack = replacement_folder(profile, args.title, meta, cue)
+    # Accept older managed profiles without re-enabling loose media lookup.
+    os.environ.pop('AC1_RL_MOVIES', None)
     if args.movies:
-        os.environ['AC1_VIDEO_DIR'] = str(pack / 'fmv') if args.movies == 'on' else ''
-        os.environ['AC1_VIDEO_ROOT'] = str(pack / 'fmv')
+        os.environ['AC1_RL_MOVIES'] = args.movies
     if args.undub:
         os.environ['AC1_UNDUB'] = str(data / 'undub') if args.undub == 'on' else ''
     if args.music:

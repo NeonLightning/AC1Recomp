@@ -79,7 +79,7 @@ struct CommonSettings {
     int dynres_min = 0;  // same index scale as res
     int fullscreen = 0;  // 0 off, 1 borderless, 2 exclusive
     int aspect = 1;      // 0 4:3, 1 16:9, 2 21:9
-    int mipmap = 0, anisotropy = 1, movies = 0, native_analog = 0, hard_lock = 0, camera_step = 0;
+    int mipmap = 0, anisotropy = 1, native_analog = 0, hard_lock = 0, camera_step = 0;
     int texfilter = 1;   // 0 nearest, 1 bilinear, 2 xbr
     int aa = 0;
     int fmv = 0;  // 0 nearest, 1 bilinear, 2 sharp, 3 bicubic
@@ -261,7 +261,7 @@ static void init_fields() {
         {"window", &c.window, 0, 4}, {"renderer", &c.renderer, 0, 2}, {"res", &c.res, 0, 15},
         {"dynres", &c.dynres, 0, 1}, {"dynres_min", &c.dynres_min, 0, 15}, {"fullscreen", &c.fullscreen, 0, 2}, {"aspect", &c.aspect, 0, 2},
         {"mipmap", &c.mipmap, 0, 1}, {"anisotropy", &c.anisotropy, 1, 16},
-        {"movies", &c.movies, 0, 1}, {"native_analog", &c.native_analog, 0, 1},
+        {"native_analog", &c.native_analog, 0, 1},
         {"hard_lock", &c.hard_lock, 0, 1}, {"camera_step", &c.camera_step, 0, 4},
         {"texfilter", &c.texfilter, 0, 2}, {"aa", &c.aa, 0, 1}, {"fmv", &c.fmv, 0, 3},
         {"geometry", &c.geometry, 0, 1}, {"persp", &c.persp, 0, 1}, {"screen", &c.screen, 0, 3},
@@ -1924,18 +1924,7 @@ static bool launch_game(int g, bool own_launcher) {
     const bool analog = g_common.dual && g_common.native_analog;
     const bool hard_lock = g_common.hard_lock != 0;
     const auto pack = game_pack_folder(g);
-    const auto videos = pack / "fmv";
     const auto soundtrack = (pack / "music").u8string();
-    const bool movies = g_common.movies && g_common.renderer!=0 && !g_common.skipfmv;
-    if (movies) {
-        std::error_code ec;
-        fs::create_directories(videos,ec);
-        if (!ec && !fs::exists(videos/"README.txt",ec)) {
-            std::ofstream(videos/"README.txt") <<
-                "Place local MP4 or WebM files here. Name each after the movie's starting sector (see movies.log).\n"
-                "Requires FFmpeg. Keep the original audio and duration in mind. Restart to pick up changes.\n";
-        }
-    }
     const auto choice = std::string(profile.serial) + ":" + std::to_string(mask);
 #ifdef _WIN32
     if (_putenv_s("AC1_MISSION_CACHE",g_common.mission_cache == 3 ? "combat" :
@@ -1943,9 +1932,7 @@ static bool launch_game(int g, bool own_launcher) {
         _putenv_s("AC1_LOCK_30FPS",g_common.lock_30fps?"1":"0") ||
         _putenv_s("AC1_CAMERA_STEP",camera.c_str()) ||
         _putenv_s("AC1_NATIVE_ANALOG",analog?"1":"0") ||
-        _putenv_s("AC1_VIDEO_ROOT", videos.u8string().c_str()) ||
-        _putenv_s("AC1_HARD_LOCK",hard_lock?"1":"0") ||
-        _putenv_s("AC1_VIDEO_DIR",movies?videos.u8string().c_str():"")) return false;
+        _putenv_s("AC1_HARD_LOCK",hard_lock?"1":"0")) return false;
     if (_putenv_s("AC1_MUSIC_DIR", soundtrack.c_str()) != 0) return false;
     if (_putenv_s("AC1_MUSIC", music.c_str()) != 0) return false;
     if (_putenv_s("AC1_UNDUB", undub.c_str()) != 0) return false;
@@ -1956,9 +1943,7 @@ static bool launch_game(int g, bool own_launcher) {
     if (setenv("AC1_LOCK_30FPS",g_common.lock_30fps?"1":"0",1) ||
         setenv("AC1_CAMERA_STEP",camera.c_str(),1) ||
         setenv("AC1_NATIVE_ANALOG",analog?"1":"0",1) ||
-        setenv("AC1_VIDEO_ROOT",videos.u8string().c_str(),1) ||
-        setenv("AC1_HARD_LOCK",hard_lock?"1":"0",1) ||
-        setenv("AC1_VIDEO_DIR",movies?videos.u8string().c_str():"",1)) return false;
+        setenv("AC1_HARD_LOCK",hard_lock?"1":"0",1)) return false;
     if (setenv("AC1_MUSIC_DIR", soundtrack.c_str(), 1) != 0) return false;
     if (setenv("AC1_MUSIC", music.c_str(), 1) != 0) return false;
     if (setenv("AC1_UNDUB", undub.c_str(), 1) != 0) return false;
@@ -2119,7 +2104,7 @@ static void load_launcher_settings(int argc, char** argv, int selected) {
     g_root = find_root();
     for (const auto* serial : {"SCUS-94182", "SLUS-01323", "SLUS-00670", "SLUS-01030"}) {
         const auto pack = AcPacks::media(g_exe_dir) / AcPacks::name(serial);
-        for (const auto* subdir : {"dump/fmv", "dump/textures", "dump/music", "fmv", "textures"}) {
+        for (const auto* subdir : {"dump/fmv", "dump/textures", "dump/music"}) {
             std::error_code ec;
             fs::create_directories(pack / subdir, ec);
             if (ec) std::fprintf(stderr, "Could not create %s: %s\n",
@@ -2293,10 +2278,17 @@ int main(int argc, char** argv) {
     bool initial_focus = true;
     bool running = true;
     LocalModMenu local_mods;
-    local_mods.can_play = local_editor && managed && *managed;
+    local_mods.managed = managed && *managed;
+    local_mods.can_play = local_editor && local_mods.managed;
     local_mods.runtime = local_mods.can_play ? g_root / "runtime" : g_exe_dir;
-    bool editing_mods = local_editor, focus_mods_button = false;
-    if (editing_mods) local_mods.load(selected);
+    bool editing_mods = local_editor;
+    ModEntry mod_return = ModEntry::None;
+    auto open_local_mods = [&] {
+        local_mods.store.message.clear();
+        local_mods.load(selected);
+        editing_mods = true;
+    };
+    if (editing_mods) open_local_mods();
     auto local_result = LocalModMenu::Result::Cancel;
     refresh_pads();
     while (running && g_launch < 0) {
@@ -2469,13 +2461,13 @@ int main(int argc, char** argv) {
                          ImGuiWindowFlags_NoBackground);
 
         if (editing_mods) {
-            local_result = back || !running ? LocalModMenu::Result::Cancel : local_mods.draw(selected);
+            const bool cancel = !running || (back && !local_mods.store.back());
+            local_result = cancel ? LocalModMenu::Result::Cancel : local_mods.draw(selected);
             if (local_result != LocalModMenu::Result::Editing) {
                 if (local_editor) running = false;
                 else {
                     editing_mods = false;
-                    focus_mods_button = true;
-                    first_tab = 0;
+                    first_tab = active_tab;
                 }
             }
             ImGui::End();
@@ -2603,14 +2595,7 @@ int main(int argc, char** argv) {
                 if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + mod_width <=
                     ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x)
                     ImGui::SameLine();
-                if (ImGui::Button("Local Mods")) {
-                    local_mods.load(selected);
-                    editing_mods = true;
-                }
-                if (focus_mods_button) {
-                    focus_menu_item();
-                    focus_mods_button = false;
-                }
+                if (mod_entry_button("Local Mods", ModEntry::Game, mod_return)) open_local_mods();
                 if (ImGui::IsItemHovered())
                     tooltip("Open the mods folder and configure installed add-ons for this game.");
                 ImGui::EndDisabled();
@@ -2634,14 +2619,18 @@ int main(int argc, char** argv) {
                         two_panels(panel_filtering, panel_effects);
                         ImGui::EndTabItem();
                     }
-                    if (ImGui::BeginTabItem("Textures & Bezels")) {
+                    auto media_tab = [&](const char* label, ModEntry entry) {
+                        return ImGui::BeginTabItem(label, nullptr, mod_return == entry
+                            ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None);
+                    };
+                    if (media_tab("Textures & Bezels", ModEntry::Textures)) {
                         enter_menu_panel(down);
-                        two_panels([&] { texture_controls(selected); }, bezel_controls);
+                        two_panels([&] { if (texture_controls(selected, mod_return)) open_local_mods(); }, bezel_controls);
                         ImGui::EndTabItem();
                     }
-                    if (ImGui::BeginTabItem("Custom FMVs")) {
+                    if (media_tab("Custom FMVs", ModEntry::Movies)) {
                         enter_menu_panel(down);
-                        two_panels([&] { fmv_controls(selected); }, [&] { fmv_dump_controls(selected); });
+                        two_panels([&] { if (fmv_controls(selected, mod_return)) open_local_mods(); }, [&] { fmv_dump_controls(selected); });
                         ImGui::EndTabItem();
                     }
                     ImGui::EndTabBar();
@@ -2846,6 +2835,7 @@ int main(int argc, char** argv) {
     SDL_DestroyWindow(win);
     music_stop();
     if (undub_import) SDL_DestroyProcess(undub_import);
+    local_mods.store.close();
     if (fmv_dump) SDL_DestroyProcess(fmv_dump);
     SDL_Quit();
 

@@ -20,6 +20,10 @@ MISSION_INPUTS = ('scripts/precompile_cache.py', 'scripts/ac1_overlay_plan.json'
 # Setup programs do not render a game. Check the downstream player sources
 # explicitly, including the separate copy generated for the opening path.
 MOD_SOURCES = ('CMakeLists.txt', 'launcher/hud_mod_loader.cpp', 'launcher/model_mod_loader.cpp',
+              'launcher/media_mod_loader.cpp', 'psxrecomp/runtime/include/ac_media.h',
+              'psxrecomp/runtime/src/ac_movies.h', 'psxrecomp/runtime/src/mod_runtime.cpp',
+              'psxrecomp/runtime/src/gpu_hd_textures.cpp', 'psxrecomp/runtime/include/gpu_hd_textures.h',
+              'psxrecomp/runtime/src/duckstation_texture_pack.cpp', 'psxrecomp/runtime/include/duckstation_texture_pack.h',
               'launcher/model_head.hpp', 'launcher/model_glb.hpp', 'launcher/model_parts.hpp',
               'launcher/model_fx.hpp', 'psxrecomp/runtime/include/ac_model.h',
               'psxrecomp/runtime/src/main.cpp', 'psxrecomp/runtime/src/gte.cpp',
@@ -155,7 +159,10 @@ def export(dest, public):
                                   'scripts/test_model_head.cpp','scripts/test_model_glb.cpp',
                                   'scripts/model_test_rig.hpp', 'scripts/test_model_fx.cpp',
                                   'scripts/test_model_parts.cpp', 'scripts/test_player_models.py',
-                                  'scripts/test_bundled_tools.py'}:
+                                  'scripts/test_bundled_tools.py', 'scripts/test_gamebanana.py',
+                                  'scripts/test_mod_compatibility.py', 'scripts/test_mod_compatibility.cpp',
+                                  'scripts/test_media_mods.py', 'scripts/test_media_mods.cpp',
+                                  'scripts/test_ac_movies.sh', 'scripts/test_ac_movies.c'}:
             continue
         if rel.startswith('.github/') and not (public and rel=='.github/workflows/release.yml'):
             continue
@@ -269,7 +276,7 @@ def check_archive(path):
         for item in ['README.txt','recomplauncher.json','scripts/recomplauncher.py','setup-files.json',
                      *MISSION_INPUTS, *MOD_INPUTS,
                      'scripts/undub.py','scripts/dump_fmvs.py','psxrecomp/runtime/src/undub.hpp',
-                     'launcher/native_analog.hpp','launcher/hard_lock.hpp','psxrecomp/runtime/src/ac_movies.h',
+                     'launcher/native_analog.hpp','launcher/hard_lock.hpp',
                      'psxrecomp/runtime/src/ac_pack_paths.hpp',
                      'psxrecomp/runtime/src/frame-skip.h',
                      'psxrecomp/runtime/src/ac_live_menu.inc','psxrecomp/runtime/include/ac_menu_options.hpp','psxrecomp/runtime/include/ac_state_compat.h',
@@ -283,6 +290,7 @@ def check_archive(path):
                      'psxrecomp/third_party/music/stb_vorbis.c',
                      'launcher/link_vs.inc', 'psxrecomp/runtime/include/link_pad.hpp',
                      'psxrecomp/runtime/include/mod_semver.hpp',
+                     'launcher/gamebanana.inc', 'scripts/gamebanana.py', 'scripts/pack_media.py',
                      'launcher/mod_panel.inc', 'launcher/mod_settings.cpp', 'launcher/mod_settings.hpp',
                      'launcher/ra/client.cpp', 'launcher/ra/CMakeLists.txt', 'launcher/ra/rcheevos/LICENSE',
                      'launcher/ra/panel.inc', 'launcher/ra/runtime.inc',

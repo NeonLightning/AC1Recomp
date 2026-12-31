@@ -381,14 +381,39 @@ static void pack_folder(const char* label, const fs::path& path) {
     ImGui::TextWrapped("%s", path.lexically_relative(AcPacks::user_dir(g_exe_dir)).generic_u8string().c_str());
 }
 
-static void texture_controls(int game) {
+// The editor temporarily replaces both tab bars. Retain the entry point
+// until ImGui has submitted that button again, including on a delayed tab switch.
+enum class ModEntry { None, Game, Textures, Movies };
+
+static bool mod_entry_button(const char* label, ModEntry entry, ModEntry& return_to) {
+    const bool opened = ImGui::Button(label);
+    if (return_to == entry) {
+        focus_menu_item();
+        return_to = ModEntry::None;
+    }
+    if (opened) return_to = entry;
+    return opened;
+}
+
+static bool texture_controls(int game, ModEntry& return_to) {
     heading("HD", "TEXTURES");
-    feature_controls("hd-textures");
+    note("Install and enable HD texture packs in Local Mods. Vulkan and OpenGL use the same packs.");
+    if (mod_entry_button("Manage texture mods", ModEntry::Textures, return_to)) return true;
     ImGui::Spacing();
-    note("Use the default folders below or select a custom pack. PNG, JPEG and WebP are supported.");
-    const auto pack = game_pack_folder(game);
-    pack_folder("Open textures", AcPacks::replacements(pack));
-    pack_folder("Open captures", AcPacks::dumps(pack));
+    if (auto* f = find_feature("hd-textures")) {
+        if (auto* opt = f->option("dump")) {
+            int dump = f->enabled && opt->value == "true";
+            const int before = dump;
+            check_row("Dump textures", &dump, "Save original textures while playing. Exit the game to finish writing PNG files.");
+            if (dump != before) {
+                opt->value = dump ? "true" : "false";
+                f->enabled = dump != 0;
+                opt->dirty = f->dirty = true;
+            }
+        }
+    }
+    pack_folder("Open captures", AcPacks::dumps(game_pack_folder(game)));
+    return false;
 }
 
 static void bezel_controls() {
@@ -403,14 +428,11 @@ static fs::path dump_log;
 static int dumping_game = -1;
 static std::string dump_message[kGameCount];
 
-static void fmv_controls(int game) {
-    const auto pack = game_pack_folder(game);
-    const auto replacements = pack / "fmv";
-    heading("FMV", "CUSTOM MOVIES");
-    check_row("Custom FMVs", &g_common.movies,
-              "Play local MP4 and WebM files using the game's original audio, timing and skip controls.");
+static bool fmv_controls(int game, ModEntry& return_to) {
+    heading("FMV", "MOVIE MODS");
     ImGui::TextWrapped("%s", kGames[game].title);
-    note("Name each MP4 or WebM after the starting sector listed in movies.log. Playback uses FFmpeg and the original game audio.");
+    note("Enable video packs in Local Mods. FFmpeg supplies the picture. The game keeps its audio, timing and skip controls.");
+    if (mod_entry_button("Manage movie mods", ModEntry::Movies, return_to)) return true;
     if (g_common.renderer == 0 || g_common.skipfmv) {
         ImGui::TextColored(kAmber, "Playback unavailable");
         if (ImGui::Button(g_common.renderer == 0 ? "Use Vulkan and disable Skip FMVs" : "Disable Skip FMVs")) {
@@ -418,7 +440,7 @@ static void fmv_controls(int game) {
             g_common.skipfmv = 0;
         }
     }
-    pack_folder("Open FMV folder", replacements);
+    return false;
 }
 
 static void fmv_dump_controls(int game) {
@@ -469,6 +491,8 @@ static void fmv_dump_controls(int game) {
     } else if (!message.empty()) ImGui::TextWrapped("%s", message.c_str());
 }
 
+#include "gamebanana.inc"
+
 // The hub, individual launchers and RecompLauncher's optional pre-play
 // editor all operate on the same installed folders and feature state.
 struct LocalModMenu {
@@ -476,7 +500,8 @@ struct LocalModMenu {
     std::vector<ModFeature> items;
     bool failed = false;
     fs::path runtime;
-    bool can_play = false;
+    GameBanana store;
+    bool managed = false, can_play = false;
     fs::path folder() const { return AcPacks::user_dir(runtime) / "mods/installed"; }
     fs::path state() const { return runtime / "features/state.toml"; }
 
@@ -486,14 +511,34 @@ struct LocalModMenu {
     }
 
     Result draw(int game) {
-        heading("MOD", "LOCAL MODS");
+        if (store.poll()) load(game);
+        const bool browsing = store.screen != GameBanana::Screen::Local;
+        heading("MOD", browsing ? "GAMEBANANA" : "LOCAL MODS");
         ImGui::TextUnformatted(kGames[game].title);
-        note("Extract each local mod to its own folder under mods/installed. The folder should contain manifest.toml.");
+        const auto serial = AcCheats::profiles[game].serial;
+        if (browsing) {
+            store.browse(folder(), serial);
+            return Result::Editing;
+        }
+        if (managed) note("Use RecompLauncher to add, update or remove GameBanana mods.");
+        else note("Install model, HUD, movie or texture mods from GameBanana or a ZIP. Files stay in mods/installed.");
+        store.status();
+        const bool busy = store.process != nullptr;
+        ImGui::BeginDisabled(busy);
         folder_button("Open Mods Folder", folder());
         ImGui::SameLine();
         const bool dirty = std::any_of(items.begin(), items.end(), [](const auto& f) { return f.dirty; });
         ImGui::BeginDisabled(dirty);
-        if (ImGui::Button("Refresh")) load(game);
+        if (ImGui::Button("Refresh")) {
+            store.message.clear();
+            load(game);
+        }
+        if (!managed) {
+            if (ImGui::GetContentRegionAvail().x > 525 * g_ui) ImGui::SameLine();
+            if (ImGui::Button("GameBanana")) store.catalog(1);
+            ImGui::SameLine();
+            if (ImGui::Button("Install ZIP...")) store.local(folder(), serial);
+        }
         ImGui::EndDisabled();
         if (dirty) {
             ImGui::SameLine();
@@ -511,12 +556,14 @@ struct LocalModMenu {
         }
         ImGui::EndChild();
         if (failed) ImGui::TextColored(kBad, "Could not save local mods. Check the runtime folder.");
-        else note("Changes apply only when you save. Esc cancels.");
-        if (ImGui::Button("Cancel")) return Result::Cancel;
+        else note("Save to apply settings. Esc discards edits and keeps installed files.");
+        const bool cancel = ImGui::Button("Cancel");
         ImGui::SameLine();
         const bool close = ImGui::Button("Save & Close");
         if (can_play) ImGui::SameLine();
         const bool play = can_play && ImGui::Button("Save & Play");
+        ImGui::EndDisabled();
+        if (cancel) return Result::Cancel;
         if (close || play) {
             if (ModSettings::save(state(), items)) return play ? Result::Play : Result::Saved;
             failed = true;

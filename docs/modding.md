@@ -1,6 +1,55 @@
 # Making a local mod
 
-AC1Recomp 0.4.2 supports [head](#replace-the-player-head) and [body replacements](#replace-other-ac-parts) and HUD labels as installed mods. If upgrading from 0.4.1, run setup once per game. Open **Game → Local Mods** in a standalone launcher or follow the [RecompLauncher instructions](setup.md#recomplauncher).
+AC1Recomp 0.4.3 supports [head](#replace-the-player-head) and [body replacements](#replace-other-ac-parts), HUD labels, movies and HD textures. When upgrading, run setup once per game. Open **Game → Local Mods** in a standalone launcher or follow the [RecompLauncher instructions](setup.md#recomplauncher).
+
+## Package a mod for GameBanana
+
+Put `manifest.toml`, your data files and a README at the ZIP root. Use a unique lowercase package ID, a three-part version and the format 11 declarative manifest from one of the examples. Target the supported games, or use `*` for a HUD that works everywhere. Give each release a new version. Upload individual ZIPs to the [Armored Core hub](https://gamebanana.com/games/26866) so the player can choose which parts to install.
+
+The standalone launcher accepts one mod at the root or in a single wrapper folder. For model and HUD packs use standard ZIP compression, up to 32 MiB compressed, 64 MiB expanded and 256 entries. Include only the manifest, GLBs, JSON, text or Markdown notes, and optional JPEG or PNG images. Scripts, native libraries and symbolic links are unsupported. Test the same ZIP with **Game → Local Mods → Install ZIP** before publishing. [Installation and updates](setup.md#standalone-launcher)
+
+## Movie and texture mods
+
+Version 0.4.3 adds two host-only hooks for media packs. Keep movie and texture packs separate from HUD and model ZIPs. Use format 11, `resolver = "declarative"`, `save_compatibility = "shared"` and one enabled feature. Set `netplay = "host_only"` in the plugin. The manifest targets a title, and the files select a [disc folder](replacements.md#capture-your-own-files).
+
+| Manifest target | Disc folder names |
+| --- | --- |
+| `SCUS-94182` | `armored-core-1.0`, `armored-core-1.1` |
+| `SLUS-00670` | `project-phantasma` |
+| `SLUS-01030` | `master-of-arena` for both discs |
+
+- **`ac.fmv.v1`** reads `fmv.json` at the package root and numeric MP4 or WebM filenames under `fmv/`. Map each starting sector to its filename. Multiple slots may share a video. Keep the source duration and aspect ratio. Use up to 256 slots per disc and a 64 KiB index. This example uses one video for two disc revisions.
+
+```json
+{
+  "format": 1,
+  "movies": {
+    "armored-core-1.0": {"157932": "157932.mp4"},
+    "armored-core-1.1": {"157932": "157932.mp4"}
+  }
+}
+```
+
+- **`ac.textures.v1`** reads PNG, JPEG and WebP images directly inside `textures/<disc>/`. Keep the complete `texpage-` or `texupload-` name from the dump. Preserve transparent pixels and use integer scale factors. The player combines up to 64 matching directories. Conflicting keys keep the original artwork. Captures always go outside the mod.
+
+The standalone media installer accepts a standard ZIP up to 1.5 GiB, 2 GiB expanded and 32,768 entries. Use only the required media, manifest, index for movies, and optional plain text or Markdown notes. Keep individual textures under 64 MiB. Test enable, disable, conflicts, missing entries and every targeted disc. Share only original or authorized material on GameBanana. Keep disc dumps and upscales of them local.
+
+### Pack an existing folder
+
+From the source checkout or packaged `runtime/` folder, use Python 3.11 or later. The installed tools also include Python. Point the builder at the folder containing the edited files. It writes a new ZIP and leaves its inputs alone.
+
+```sh
+python3 scripts/pack_media.py fmv armored-core-1.0 ./movies ./intro.zip --id local.intro --name "My intro"
+python3 scripts/pack_media.py textures project-phantasma ./art ./garage.zip --id local.garage --name "Garage art"
+```
+
+Use `--author` and `--version` to set the credit and version. For a cross-revision pack, unpack the ZIP, add the matching disc table or image folder, and zip its contents again. Keep separate packs for material that differs. The original files are never needed by the installer.
+
+## Keep existing mods working
+
+Keep the package, feature and option IDs stable across releases. Keep previously published hook versions working when adding a new hook. The launcher supports both `mods/installed/<folder>/manifest.toml` and `mods/installed/<id>/<version>/manifest.toml`. If the player has pinned a version, keep that selection. User choices stay in `runtime/features/state.toml`.
+
+Before changing the loader or shipping a build, run `python3 -B scripts/test_mod_compatibility.py --archives /path/to/mod-zips` against the eleven unmodified [0.4.2 ZIPs](https://github.com/NeonLightning/AC1Recomp/releases/tag/0.4.2). The check verifies release hashes, both layouts, title selection, saved choices, HUD output and model parsing. Run `scripts/test_gamebanana.py` and `scripts/test_media_mods.py` with Python for installer and media changes.
 
 ## Try a change without rebuilding
 

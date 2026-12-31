@@ -7,6 +7,13 @@
 #include <fstream>
 #include <iostream>
 
+// The fixture has no GL thread. Verify the mode request and exercise the
+// real mod index, image decoder, preload, reload and lookup code below.
+static bool hd_active;
+extern "C" void gl_renderer_set_hd_texture_mode(int enabled) { hd_active = enabled != 0; }
+extern "C" void gl_renderer_clear_hd_texture_cache() {}
+extern "C" void gl_renderer_render_thread_sync(const char*) {}
+
 namespace {
 FILE* open_texture(const std::filesystem::path& path) {
 #ifdef _WIN32
@@ -152,6 +159,42 @@ int main(int argc,char** argv) {
     assert(batch.acceptedCount==2 && transfers==4);
     Window::clear();
     session.reset();
+    // Two installed packages can supply different images. Dump output must
+    // stay separate from their read-only roots, including after a reload.
+    const auto a = root / "first", b = root / "second", c = root / "conflict";
+    for (const auto& dir : {a,b,c}) fs::create_directory(dir);
+    fs::copy_file(path, a / path.filename());
+    fs::copy_file(other, b / other.filename());
+    fs::copy_file(path, c / path.filename());
+    const auto one = psx_path::utf8(a), two = psx_path::utf8(b), three = psx_path::utf8(c);
+    const auto captures = psx_path::utf8(root / "captures");
+    const char* mods[] = {one.c_str(),two.c_str(),three.c_str()};
+    assert(gpu_hd_textures_configure_mods(mods,2,captures.c_str(),1,error,sizeof error));
+    assert(hd_active && session->dump && session->replacements && fs::is_directory(root / "captures"));
+    assert(!fs::exists(a / "dumps") && !fs::exists(a / "replacements"));
+    auto counts = [](size_t total, size_t ambiguous) {
+        DuckTexturePackInfo info{};
+        duck_texture_pack_get_info(session->duck, &info);
+        assert(info.replacement_count == total && info.ambiguous_count == ambiguous);
+    };
+    counts(2,0);
+    assert(gpu_hd_textures_reload(error,sizeof error));
+    counts(2,0);
+    // Reproduce the same partial overwrite used by the reference draw.
+    vram[1024]=0x3210;
+    duck_texture_pack_track_upload(session->duck,0,0,4,16,vram.data(),vram.size());
+    vram[1024]=0;
+    duck_texture_pack_invalidate(session->duck,0,1,1,1);
+    assert(gpu_hd_textures_acquire_draw(0,0,400,box,0,0,&drawn));
+    assert(!std::memcmp(opaque.data(),drawn.rgba,opaque.size()));
+    gpu_hd_textures_release_image(&drawn);
+    assert(gpu_hd_textures_configure_mods(mods,3,captures.c_str(),0,error,sizeof error));
+    counts(2,1);
+    assert(gpu_hd_textures_configure_mods(nullptr,0,captures.c_str(),1,error,sizeof error));
+    assert(session->dump && !session->replacements);
+    counts(0,0);
+    gpu_hd_textures_shutdown();
+    assert(!hd_active);
     gpu_hd_textures_bind_vram(nullptr);
     std::cout<<"HD warm, alias, retry, first draw, source/palette mismatch, cancellation and window coordinates passed\n";
 }

@@ -4,16 +4,15 @@ Play **Armored Core**, **Project Phantasma** and **Master of Arena** on Windows 
 
 AC1Recomp recompiles each game on your computer from your own US PlayStation disc image. The download includes the launcher, Unity player, OpenBIOS and offline compiler. You can set up and play without installing the Unity Editor or a separate compiler. Disc images and generated game code stay on your machine.
 
-[Download 0.4.2](https://github.com/NeonLightning/AC1Recomp/releases/tag/0.4.2) · [Installation](docs/setup.md) · [Import saves](docs/saves.md) · [Troubleshooting](docs/troubleshooting.md)
+[Download 0.4.3](https://github.com/NeonLightning/AC1Recomp/releases/tag/0.4.3) · [Installation](docs/setup.md) · [Import saves](docs/saves.md) · [Troubleshooting](docs/troubleshooting.md)
 
 <a href="https://recomplauncher.com/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-## What’s new in 0.4.2
+## What’s new in 0.4.3
 
-- **Game → Local Mods** lets you install HUD and model packs. The [optional examples](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.2/AC1Recomp-0.4.2-mod-source.zip) include Hangar Clock, ten Solstice packs and an offline model viewer.
-- **Built-in settings** now live in the same tabs in the main launcher and the individual game launchers. Find Undub and 8 MB RAM in **System**, texture packs and movies in **Video**, and Target Assist in **Controls**.
-- **Mission cache** now works on Windows and Linux. **Combat focused** prepares common combat and opening movie code during setup. The custom loading screen shows any remaining work for a supported mission or arena.
-- **Updating from 0.4.1?** [Back up your saves](docs/saves.md), install in a fresh folder, and run setup once per game. After that, you can change mods without rebuilding.
+- **Browse mods in the launcher.** Open **Game → Local Mods → GameBanana** to browse the [Armored Core hub](https://gamebanana.com/games/26866). Choose **Install ZIP** to use a local download offline.
+- **Manage movies and HD textures per game.** Open the matching page under **Video**. Esc, Cancel and Save & Close take you back to the same button. The original game supplies movie audio. Custom music stays under **Audio**.
+- **Upgrading?** [Back up your saves](docs/saves.md) and run setup once per game. The [movie and texture guide](docs/replacements.md) explains how to package your existing replacements. Your Hangar Clock and Solstice packs still work.
 
 ## What you can do
 
@@ -96,11 +95,13 @@ Project Phantasma has its own patch. Master of Arena uses one patch per disc. [U
 
 <a id="original-movie-scaling"></a>
 
-Open **Video** for resolution, PGXP, filters, CRT effects, bezels, HD textures and custom FMVs. Choose **Audio** for music replacements. **System** includes 8 MB RAM, CD speed and rewind. **Cheats** lists the effects for the selected game. Target Assist lives under **Controls → Scheme**.
+Open **Video** for resolution, PGXP, filters, CRT effects, bezels and the movie and texture dump tools. Choose **Audio** for music replacements. **System** includes 8 MB RAM, CD speed and rewind. **Cheats** lists the effects for the selected game. Target Assist lives under **Controls → Scheme**.
 
 Open **Game → Local Mods** to manage installed add-ons. Try **Hangar Clock** for a HUD timer or mix the ten **Solstice** packs to change the head, core, ordinary or weapon arms, legs, boosters and weapons on your AC. Each pack works on its own in single-player combat. Your equipment, stats and saves stay the same.
 
-Find community mods on [GameBanana](https://gamebanana.com/games/26866) or install a local ZIP. Keep user files in `saves/`, `replacements/` and `mods/`. The launcher stores built-in features and settings under `runtime/`. See [installing local mods](docs/setup.md#recomplauncher), [making HUD and model mods](docs/modding.md), [replacement folders](docs/replacements.md) and [movie scaling](docs/video.md#original-movie-scaling).
+The [optional example collection](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.3/AC1Recomp-0.4.3-mod-source.zip) includes eleven packs and an offline model viewer. Unpack the collection first, then choose individual ZIPs from `packages/`.
+
+In the standalone launcher, choose **GameBanana → Files → Install** or **Install ZIP** for an offline copy. In RecompLauncher, use its [GameBanana](https://gamebanana.com/games/26866) plugin. Keep user files in `saves/`, `replacements/` and `mods/`. The launcher stores built-in features and settings under `runtime/`. See [installing local mods](docs/setup.md#recomplauncher), [making mods](docs/modding.md), [replacement folders](docs/replacements.md) and [movie scaling](docs/video.md#original-movie-scaling).
 
 ## Achievements and multiplayer
 

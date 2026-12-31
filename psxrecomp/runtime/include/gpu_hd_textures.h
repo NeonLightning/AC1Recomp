@@ -14,6 +14,11 @@ extern "C" {
  * Empty root with both options off clears the current session. */
 int gpu_hd_textures_configure(const char* root, int replacements_enabled,
                              int dump_enabled, char* error, size_t capacity);
+/* Data-only mods supply read-only image directories. Capture always writes
+ * to a separate user directory, even when no artwork is installed. */
+int gpu_hd_textures_configure_mods(const char* const* roots, size_t count,
+                                   const char* captures, int dump_enabled,
+                                   char* error, size_t capacity);
 /* Installer-only scan; never changes the active renderer session or user files.
  * Checks declared target and every replacement image; not full-game coverage. */
 int gpu_hd_textures_validate_install(const char* input, const char* game_id,

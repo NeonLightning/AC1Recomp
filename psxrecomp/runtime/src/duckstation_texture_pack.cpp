@@ -877,6 +877,48 @@ uint64_t duck_texture_hash_rect(const uint16_t* vram, size_t count, uint16_t x, 
     return XXH3_64bits_digest(&state);
 }
 
+// Mod roots are flat, read-only directories of named images. Never follow
+// links or load a package's config.yaml, path aliases or external files.
+int duck_texture_pack_create_mods(const char* const* roots, size_t count,
+                                  const char* captures, DuckTexturePack** out,
+                                  char* error, size_t capacity) {
+    if (out) *out = nullptr;
+    if (!out || count > 64 || (count && !roots) || !captures || !*captures) {
+        error_text(error, capacity, "invalid texture mod roots"); return 0;
+    }
+    try {
+        auto p = std::make_unique<DuckTexturePack>();
+        // Keep the untouched portion of partial uploads matchable. This is
+        // bounded independently of any config supplied by a package.
+        p->config.max_vram_write_splits = 2;
+        p->dumps = fs::u8path(captures);
+        p->root = captures;
+        size_t scanned = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (!roots[i] || !*roots[i]) throw std::runtime_error("missing texture mod root");
+            p->replacements = fs::u8path(roots[i]);
+            if (!fs::is_directory(fs::symlink_status(p->replacements)))
+                throw std::runtime_error("invalid texture mod directory");
+            if (!i) p->root = roots[i];
+            std::vector<fs::path> images;
+            for (const auto& file : fs::directory_iterator(p->replacements)) {
+                if (++scanned > kMaxEntries) throw std::runtime_error("texture mod scan limit exceeded");
+                if (fs::is_regular_file(file.symlink_status()) && image_extension(file.path()))
+                    images.push_back(file.path());
+            }
+            std::sort(images.begin(), images.end());
+            for (const auto& path : images) {
+                DuckTextureKey key{};
+                if (duck_texture_parse_name(psx_path::utf8(path.filename()).c_str(), &key))
+                    add_entry(*p, key, path);
+                else note(*p, "invalid texture mod filename");
+            }
+        }
+        *out = p.release(); return 1;
+    } catch (const std::exception& e) { error_text(error, capacity, e.what()); return 0; }
+      catch (...) { error_text(error, capacity, "texture mod allocation failed"); return 0; }
+}
+
 int duck_texture_pack_create(const char* root, DuckTexturePack** out, char* error, size_t capacity) {
     if (out) *out = nullptr;
     if (!out || !root || !root[0]) { error_text(error, capacity, "texture pack root is unset"); return 0; }

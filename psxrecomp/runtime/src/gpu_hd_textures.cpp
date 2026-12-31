@@ -40,7 +40,8 @@ struct Composition {
     uint64_t ready_mask = 0;
 };
 struct Session {
-    std::string root;
+    std::string root, captures;
+    std::vector<std::string> mod_roots;
     HdTexturePack* beetle = nullptr;
     DuckTexturePack* duck = nullptr;
     bool replacements = false;
@@ -286,8 +287,9 @@ void dump_query(const HdTextureDrawQuery& query, int semi) {
 }
 }
 
-extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
-                                          int dump, char* error, size_t capacity) {
+static int configure(const char* root, int replacements, int dump,
+                     const char* const* roots, size_t count, const char* captures,
+                     char* error, size_t capacity) {
     if (error && capacity) error[0] = 0;
     if ((!root || !root[0]) && !replacements && !dump) {
         gpu_hd_textures_shutdown(); return 1;
@@ -296,20 +298,34 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
     try {
         auto next = std::make_unique<Session>();
         next->root = root; next->replacements = replacements != 0; next->dump = dump != 0;
-        const bool beetle = is_beetle_root(std::filesystem::u8path(root));
-        if (beetle) {
-            if (!hd_texture_pack_create(root, &next->beetle, error, capacity)) return 0;
+        if (captures) {
+            if (!duck_texture_pack_create_mods(roots, count, captures, &next->duck, error, capacity))
+                return 0;
+            next->captures = captures;
+            for (size_t i = 0; i < count; ++i) next->mod_roots.emplace_back(roots[i]);
+            if (dump) std::filesystem::create_directories(std::filesystem::u8path(captures));
+            DuckTexturePackInfo info{};
+            duck_texture_pack_get_info(next->duck, &info);
+            next->replacements = info.replacement_count > info.ambiguous_count;
+            if (!next->replacements && !dump) {
+                fail(error, capacity, "No usable texture mod images."); return 0;
+            }
         } else {
-            char ignored[256]{};
-            hd_texture_pack_create(root, &next->beetle, ignored, sizeof(ignored));
+            const bool beetle = is_beetle_root(std::filesystem::u8path(root));
+            if (beetle) {
+                if (!hd_texture_pack_create(root, &next->beetle, error, capacity)) return 0;
+            } else {
+                char ignored[256]{};
+                hd_texture_pack_create(root, &next->beetle, ignored, sizeof(ignored));
+            }
+            if (!next->beetle) {
+                auto directory = std::filesystem::u8path(root);
+                directory = AcPacks::root(directory);
+                std::filesystem::create_directories(AcPacks::replacements(directory));
+                std::filesystem::create_directories(AcPacks::dumps(directory));
+            }
+            if (!duck_texture_pack_create(root, &next->duck, error, capacity)) return 0;
         }
-        if (!next->beetle) {
-            auto directory = std::filesystem::u8path(root);
-            directory = AcPacks::root(directory);
-            std::filesystem::create_directories(AcPacks::replacements(directory));
-            std::filesystem::create_directories(AcPacks::dumps(directory));
-        }
-        if (!duck_texture_pack_create(root, &next->duck, error, capacity)) return 0;
         if (next->replacements) {
             /* Replacements decoded and resident before the game draws, within
              * kPreloadMaxBytes; the rest stays on the budgeted async path. */
@@ -389,6 +405,18 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
         fail(error, capacity, exception.what()); return 0;
     }
 }
+extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
+                                          int dump, char* error, size_t capacity) {
+    return configure(root, replacements, dump, nullptr, 0, nullptr, error, capacity);
+}
+extern "C" int gpu_hd_textures_configure_mods(const char* const* roots, size_t count,
+                                               const char* captures, int dump,
+                                               char* error, size_t capacity) {
+    if (!captures || !*captures || count > 64 || (count && !roots)) {
+        fail(error, capacity, "Invalid texture mod roots."); return 0;
+    }
+    return configure(count ? roots[0] : captures, count != 0, dump, roots, count, captures, error, capacity);
+}
 extern "C" void gpu_hd_textures_shutdown(void) {
     gl_renderer_set_hd_texture_mode(0);
     gl_renderer_clear_hd_texture_cache();
@@ -396,6 +424,13 @@ extern "C" void gpu_hd_textures_shutdown(void) {
 }
 extern "C" int gpu_hd_textures_reload(char* error, size_t capacity) {
     if (!session) { fail(error, capacity, "No texture-pack session is active."); return 0; }
+    if (!session->captures.empty()) {
+        const auto captures = session->captures;
+        std::vector<const char*> roots;
+        for (const auto& folder : session->mod_roots) roots.push_back(folder.c_str());
+        return gpu_hd_textures_configure_mods(roots.data(), roots.size(), captures.c_str(),
+                                              session->dump, error, capacity);
+    }
     const std::string root = session->root;
     return gpu_hd_textures_configure(root.c_str(), session->replacements, session->dump, error, capacity);
 }

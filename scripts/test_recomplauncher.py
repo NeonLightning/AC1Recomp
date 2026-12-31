@@ -189,7 +189,7 @@ class ManagedLaunch(unittest.TestCase):
         self.assertEqual(settings['local_mod_menu']['choices'][0]['args'], [])
         self.assertEqual(settings['local_mod_menu']['choices'][1]['args'], ['--mods-menu'])
         for group, names in {
-                'Video': ('mod_resolution','mod_filter','mod_pgxp','mod_post','mod_crt','mod_textures','mod_bezel','movies'),
+                'Video': ('mod_resolution','mod_filter','mod_pgxp','mod_post','mod_crt','mod_bezel'),
                 'System': ('undub','mod_ram','mod_cdspeed','mod_rewind','mod_loading'),
                 'Audio': ('mod_audio','music'), 'Controls': ('target_assist',),
                 'Cheats': ('cheat_ap','cheat_time','cheat_parts')}.items():
@@ -201,7 +201,7 @@ class ManagedLaunch(unittest.TestCase):
         self.assertEqual({f.name for f in self.profile.iterdir()}, {'saves','mods','runtime','replacements'})
         self.assertEqual({f.name for f in (self.profile/'mods').iterdir()}, {'installed'})
         for pack in adapter.MEDIA:
-            for kind in ('textures','fmv','music'):
+            for kind in ('dump/textures','dump/fmv','music'):
                 self.assertTrue((self.profile/'replacements'/pack/kind).is_dir())
 
     def test_editor_is_optional_and_cancel_does_not_play(self):
@@ -232,7 +232,9 @@ class ManagedLaunch(unittest.TestCase):
                 self.assertEqual(child.call_count,2)
                 self.assertIn('--no-launcher',child.call_args.args[0])
                 pack = self.profile/'replacements'/('armored-core-1.1' if revision else 'armored-core-1.0')
-                self.assertEqual(os.environ['AC1_VIDEO_DIR'],str(pack/'fmv'))
+                self.assertEqual(os.environ['AC1_RL_MOVIES'],'on')
+                self.assertFalse((pack/'fmv').exists())
+                self.assertFalse((pack/'textures').exists())
                 self.assertEqual(os.environ['AC1_MUSIC_DIR'],str(pack/'music'))
                 self.assertEqual(os.environ['AC1_UNDUB'],str(self.data/'undub'))
                 self.assertEqual(os.environ['AC1_RL_RESOLUTION'],'12x')
