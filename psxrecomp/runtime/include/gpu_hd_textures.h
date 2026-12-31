@@ -98,6 +98,13 @@ int gpu_hd_textures_acquire_draw(uint16_t texpage, uint16_t clut_x,
                                 uint32_t texture_window, int semitransparent,
                                 GpuHdTextureImage* image);
 void gpu_hd_textures_release_image(GpuHdTextureImage* image);
+/* The callback checks only the current renderer's immutable GPU images.
+ * On a hit, consume the draw immediately on that thread. rgba may be NULL. */
+typedef int (*GpuHdTextureCached)(uint64_t key, uint64_t generation,
+                                  uint32_t* width, uint32_t* height);
+int gpu_hd_textures_acquire_cached_draw(uint16_t texpage, uint16_t clut_x,
+    uint16_t clut_y, const int limits[4], uint32_t texture_window,
+    int semitransparent, GpuHdTextureImage* image, GpuHdTextureCached cached);
 /* Renderer-thread variant: rgba may be NULL when the GL cache already owns
  * this immutable image. CPU callers use acquire_draw above. */
 int gpu_hd_textures_acquire_gl_draw(uint16_t texpage, uint16_t clut_x,

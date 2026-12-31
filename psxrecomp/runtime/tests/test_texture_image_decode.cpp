@@ -6,6 +6,8 @@
 #include "texture_image_decode.h"
 
 #include <cstdio>
+#include <cstring>
+#include <vector>
 #include <fstream>
 #include <iterator>
 
@@ -29,15 +31,16 @@ int main(int argc, char** argv) {
         check(texture_image_probe(bytes.data(), bytes.size(), 16, probe, error), "bounded probe succeeds");
         check(probe.width == 4 && probe.height == 1, "PNG/WebP dimensions");
         check(texture_image_decode(bytes.data(), bytes.size(), 16, image, error), "PNG/WebP decode succeeds");
-        check(image.rgba == std::vector<uint8_t>(expected, expected + sizeof(expected)), "raw RGBA including alpha retained");
-        check(!texture_image_decode(bytes.data(), bytes.size(), 15, image, error) && image.rgba.empty() && !error.empty(), "budget failure clears output");
+        check(image.rgba && image.byte_size() == sizeof(expected) &&
+              std::memcmp(image.rgba.get(), expected, sizeof(expected)) == 0, "raw RGBA including alpha retained");
+        check(!texture_image_decode(bytes.data(), bytes.size(), 15, image, error) && !image.rgba && !image.byte_size() && !error.empty(), "budget failure clears output");
         check(!texture_image_decode(bytes.data(), bytes.size() / 2, 16, image, error), "truncated payload rejected");
     }
     for (const char* name : {"opaque.jpg", "progressive.jpg", "opaque-lossy.webp"}) {
         const auto bytes = read(name);
         check(texture_image_decode(bytes.data(), bytes.size(), 1024, image, error), "lossy image decode succeeds");
-        check(image.width == 16 && image.height == 16 && image.rgba.size() == 1024, "lossy image dimensions");
-        for (size_t i = 0; i + 3 < image.rgba.size(); i += 4) {
+        check(image.width == 16 && image.height == 16 && image.byte_size() == 1024, "lossy image dimensions");
+        for (size_t i = 0; i + 3 < image.byte_size(); i += 4) {
             check(image.rgba[i] >= 26 && image.rgba[i] <= 34 && image.rgba[i+1] >= 76 &&
                   image.rgba[i+1] <= 84 && image.rgba[i+2] >= 116 && image.rgba[i+2] <= 124 &&
                   image.rgba[i+3] == 255, "lossy RGB tolerance and opaque alpha");

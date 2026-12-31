@@ -19,6 +19,98 @@ sys.path[:0] = [str(ROOT), str(ROOT / 'tools')]
 import psxrecomp_cli as cli  # noqa: E402
 
 
+class OverlayCompilerTest(unittest.TestCase):
+    def test_bundled_clang_beats_host_gcc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clang = Path(tmp) / 'bin' / 'clang'
+            clang.parent.mkdir()
+            clang.touch()
+            with mock.patch.object(cli.sys, 'platform', 'linux'), \
+                 mock.patch.dict(os.environ, {'RETCOMM_TOOLCHAIN_DIR': tmp}), \
+                 mock.patch.object(cli.shutil, 'which') as host_which:
+                self.assertEqual(cli.overlay_compiler(Path('/unused')), clang)
+                host_which.assert_not_called()
+
+    def test_local_clang_sdk_beats_host_gcc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clang = root / 'overlay_toolchain/clang-sdk/bin/clang'
+            clang.parent.mkdir(parents=True)
+            clang.touch()
+            with mock.patch.object(cli.sys, 'platform', 'linux'), \
+                 mock.patch.dict(os.environ, {}, clear=True), \
+                 mock.patch.object(cli.shutil, 'which') as host_which:
+                self.assertEqual(cli.overlay_compiler(root, root), clang)
+                host_which.assert_not_called()
+
+    def test_host_compiler_remains_the_fallback(self):
+        with mock.patch.object(cli.sys, 'platform', 'linux'), \
+             mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(cli.shutil, 'which',
+                               side_effect=lambda name: '/usr/bin/gcc' if name == 'gcc' else None):
+            self.assertEqual(cli.overlay_compiler(Path('/unused')), Path('/usr/bin/gcc'))
+
+
+class OverlayPrewarmTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.exe_dir = self.root / 'build-release'
+        self.toolkit = self.exe_dir / 'overlay_toolchain'
+        self.config = self.root / 'game.toml'
+        self.config.write_text(
+            '[game]\nid = "SCUS-94182"\n'
+            '[prepare_disc]\nboot_exe = "SCUS_941.82"\n'
+            '[recompiler]\nout_dir = "generated"\n')
+        marker = self.root / 'generated/SCUS_941.82_dispatch.c'
+        marker.parent.mkdir()
+        marker.write_text('void psx_cps_mark_game(void) {}\n')
+        for rel in ('python/bin/python3', 'compile_overlays.py', 'psxrecomp-game',
+                    'tcc/tcc', 'include/overlay_api.h', 'clang-sdk/bin/clang'):
+            path = self.toolkit / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        (self.toolkit / 'compiler.txt').write_text('clang-sdk/bin/clang\n')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_prewarm_uses_stable_paths_flavor_cps_and_two_jobs(self):
+        stable = self.root / 'xdg'
+        captures = stable / 'captures/SCUS-94182/overlay_captures.json'
+        captures.parent.mkdir(parents=True)
+        captures.write_text('[{"load_addr":"0x80100000"}]')
+        proc = mock.Mock()
+        proc.stdout = ['compiled\n']
+        proc.wait.return_value = 0
+        with mock.patch.dict(os.environ, {
+                'PSX_OVERLAY_CACHE_DIR': str(stable / 'cache'),
+                'PSX_OVERLAY_CAPTURE_ROOT': str(stable / 'captures')}, clear=True), \
+             mock.patch.object(cli.subprocess, 'Popen', return_value=proc) as popen:
+            self.assertTrue(cli.prewarm_overlay_cache(
+                self.root, self.exe_dir, self.config, cli.load_sections(self.config),
+                self.toolkit, 2, mock.Mock()))
+        cmd = popen.call_args.args[0]
+        self.assertEqual(cmd[cmd.index('--jobs') + 1], '2')
+        self.assertEqual(cmd[cmd.index('--flavor') + 1], '2')
+        self.assertEqual(cmd[cmd.index('--compiler') + 1], 'gcc')
+        self.assertEqual(cmd[cmd.index('--captures') + 1], str(captures))
+        self.assertEqual(cmd[cmd.index('--out-dir') + 1], str(stable / 'cache'))
+        self.assertEqual(cmd[cmd.index('--gcc') + 1],
+                         str(self.toolkit / 'clang-sdk/bin/clang'))
+        self.assertIn('--cps', cmd)
+        self.assertEqual(popen.call_args.kwargs['env']['PSX_OVERLAY_CAPTURES'],
+                         str(captures))
+
+    def test_empty_capture_store_skips_compiler(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(cli.subprocess, 'Popen') as popen:
+            self.assertTrue(cli.prewarm_overlay_cache(
+                self.root, self.exe_dir, self.config, cli.load_sections(self.config),
+                self.toolkit, 0, mock.Mock()))
+        popen.assert_not_called()
+
+
 class ClampFutureMtimesTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -92,7 +184,8 @@ class RebuildConfigureFlagsTest(unittest.TestCase):
              mock.patch.object(cli, '_cmake_build'), \
              mock.patch.object(cli, 'run_pgo_train'), \
              mock.patch.object(cli, '_resolve_runtime_exe', return_value=(exe, '')), \
-             mock.patch.object(cli, 'stage_overlay_toolchain_for_product'):
+             mock.patch.object(cli, 'stage_overlay_toolchain_for_product'), \
+             mock.patch.object(cli, 'prewarm_overlay_cache'):
             self.assertEqual(cli.cmd_rebuild(args, mock.Mock()), cli.EXIT_OK)
 
     @staticmethod

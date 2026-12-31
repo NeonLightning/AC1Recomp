@@ -250,7 +250,7 @@ jobs:
             export PSXRECOMP_RUNTIME_BIN_DIR=/mingw64/bin
             bash scripts/build_windows.sh
           else
-            bash scripts/build_release.sh
+            bash scripts/build_linux_packages.sh both
           fi
 
       - name: Verify setup-only archive before upload
@@ -261,13 +261,28 @@ jobs:
           archive="armored-core-recomp-${RELEASE_VERSION}-${{ matrix.artifact }}.$ext"
           python3 scripts/setup_release.py archive "dist/$archive"
           (cd dist && sha256sum -c "$archive.sha256")
+          if [[ "${{ matrix.artifact }}" == linux-x64 ]]; then
+            image="AC1Recomp-${RELEASE_VERSION}-x86_64.AppImage"
+            (cd dist && sha256sum -c "$image.sha256" "$image.zsync.sha256")
+          fi
 
-      - name: Upload artifact
+      - name: Upload platform archive
         uses: actions/upload-artifact@v4
         with:
           name: armored-core-${{ matrix.artifact }}
           path: |
             dist/armored-core-recomp-${{ needs.prepare.outputs.version }}-${{ matrix.artifact }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload AppImage and update index
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: armored-core-appimage
+          path: |
+            dist/AC1Recomp-${{ needs.prepare.outputs.version }}-x86_64.AppImage
+            dist/AC1Recomp-${{ needs.prepare.outputs.version }}-x86_64.AppImage.zsync
           if-no-files-found: error
           retention-days: 30
 
@@ -292,7 +307,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          find artifacts -type f \( -name 'armored-core-recomp-*.zip' -o -name 'armored-core-recomp-*.tar.gz' \) -exec cp -v {} dist/ \;
+          find artifacts -type f \( -name 'armored-core-recomp-*.zip' -o -name 'armored-core-recomp-*.tar.gz' \
+            -o -name 'AC1Recomp-*-x86_64.AppImage' -o -name 'AC1Recomp-*-x86_64.AppImage.zsync' \) \
+            -exec cp -v {} dist/ \;
           ls -la dist/
 
       - name: Ensure release tag exists
@@ -318,6 +335,8 @@ jobs:
           files: |
             dist/armored-core-recomp-*.zip
             dist/armored-core-recomp-*.tar.gz
+            dist/AC1Recomp-*-x86_64.AppImage
+            dist/AC1Recomp-*-x86_64.AppImage.zsync
           generate_release_notes: true
           fail_on_unmatched_files: true
           target_commitish: ${{ github.sha }}

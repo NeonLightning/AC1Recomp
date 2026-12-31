@@ -39,6 +39,11 @@ static void apply_extra_player_settings(const PSXRecompV4::UserSettings& prefs,
         if (id=="audio.buffer_ms") { audio_buffer=std::stoi(value); }
         if (id=="controller.anti_deadzone") { controller_anti_deadzone=std::stoi(value); }
         if (id=="controller.experimental_jogcon_force_feedback_invert") { g_jogcon_ffb_invert=value=="true"; }
+        if (id=="controller.mouse_aim") g_player_mouse_aim=value=="true";
+        if (id=="controller.mouse_aim_sensitivity") g_player_mouse_aim_sensitivity=std::stoi(value);
+        if (id=="controller.mouse_left_action") g_player_mouse_left_action=std::stoi(value);
+        if (id=="controller.mouse_right_action") g_player_mouse_right_action=std::stoi(value);
+        if (id=="controller.mouse_middle_action") g_player_mouse_middle_action=std::stoi(value);
         if (id=="controller.select_shortcuts") { g_title_select_shortcuts=g_player_title_select_allowed && (value=="true"); }
     }
 }
@@ -74,6 +79,11 @@ static std::map<std::string,std::string> player_settings_baseline(bool fast_boot
     values["audio.buffer_ms"]=player_setting_text(audio_buffer);
     values["controller.anti_deadzone"]=player_setting_text(controller_anti_deadzone);
     values["controller.experimental_jogcon_force_feedback_invert"]=player_setting_flag(g_jogcon_ffb_invert!=0);
+    values["controller.mouse_aim"]=player_setting_flag(g_player_mouse_aim);
+    values["controller.mouse_aim_sensitivity"]=player_setting_text(g_player_mouse_aim_sensitivity);
+    values["controller.mouse_left_action"]=player_setting_text(g_player_mouse_left_action);
+    values["controller.mouse_right_action"]=player_setting_text(g_player_mouse_right_action);
+    values["controller.mouse_middle_action"]=player_setting_text(g_player_mouse_middle_action);
     values["controller.select_shortcuts"]=player_setting_flag(g_title_select_shortcuts!=0);
     if (const char* id=psx_ir_id_for(g_video_dynres_min)) values["video.dynamic_resolution_min"]=id;
     values["video.fast_boot"]=player_setting_flag(fast_boot);

@@ -1,4 +1,5 @@
 #include "hd_texture_pack.h"
+#include "texture_image_decode.h"
 #include "texture_pack_preload.hpp"
 
 #ifndef HD_TEXTURE_PACK_DISABLE_PNG_DECODE
@@ -478,11 +479,7 @@ struct EntryRecord {
     bool ambiguous = false;
 };
 
-struct DecodedImage {
-    std::vector<uint8_t> rgba;
-    uint32_t width = 0;
-    uint32_t height = 0;
-};
+using DecodedImage = DecodedTextureImage;
 
 enum class DecodeState { Queued, Loading, Ready, Failed };
 
@@ -578,7 +575,7 @@ void decode_worker(DecodeCache* cache) {
             int width = 0;
             int height = 0;
             int components = 0;
-            std::unique_ptr<stbi_uc, void (*)(void*)> loaded(
+            DecodedImage::Pixels loaded(
                 encoded.empty() ? nullptr : stbi_load_from_memory(
                     encoded.data(), static_cast<int>(encoded.size()),
                     &width, &height, &components, 4),
@@ -590,7 +587,7 @@ void decode_worker(DecodeCache* cache) {
                 decoded = std::make_shared<DecodedImage>();
                 decoded->width = static_cast<uint32_t>(width);
                 decoded->height = static_cast<uint32_t>(height);
-                decoded->rgba.assign(loaded.get(), loaded.get() + bytes);
+                decoded->rgba = std::move(loaded);
             }
         } catch (...) {
             decoded.reset();
@@ -1489,9 +1486,15 @@ int hd_texture_pack_preload(HdTexturePack* pack, size_t max_bytes, unsigned max_
             if (length <= 0 || static_cast<uint64_t>(length) > kMaxPngFileBytes ||
                 static_cast<uint64_t>(length) > static_cast<uint64_t>(std::numeric_limits<int>::max()))
                 return;
-            std::vector<uint8_t> encoded(static_cast<size_t>(length));
-            input.seekg(0);
-            if (!input.read(reinterpret_cast<char*>(encoded.data()), length)) return;
+            std::vector<uint8_t> encoded;
+            const auto read_status = tp::read_candidate(input, size_t(length), budget, per_image, encoded,
+                [per_image](const std::vector<uint8_t>& header) -> size_t {
+                    int w = 0, h = 0, channels = 0;
+                    if (!stbi_info_from_memory(header.data(), int(header.size()), &w, &h, &channels) ||
+                        w <= 0 || h <= 0 || uint64_t(w) * h > per_image / 4) return 0;
+                    return size_t(w) * h * 4;
+                });
+            if (read_status != tp::kPending) { status[k] = read_status; return; }
             int width = 0, height = 0, components = 0;
             if (!stbi_info_from_memory(encoded.data(), static_cast<int>(encoded.size()),
                                        &width, &height, &components) ||
@@ -1506,7 +1509,7 @@ int hd_texture_pack_preload(HdTexturePack* pack, size_t max_bytes, unsigned max_
                 ~Reservation() { if (!keep) b.release(n); }
             } reservation{budget, need};
             int lw = 0, lh = 0, lc = 0;
-            std::unique_ptr<stbi_uc, void (*)(void*)> loaded(
+            DecodedImage::Pixels loaded(
                 stbi_load_from_memory(encoded.data(), static_cast<int>(encoded.size()),
                                       &lw, &lh, &lc, 4),
                 stbi_image_free);
@@ -1514,7 +1517,7 @@ int hd_texture_pack_preload(HdTexturePack* pack, size_t max_bytes, unsigned max_
             auto image = std::make_shared<DecodedImage>();
             image->width = static_cast<uint32_t>(width);
             image->height = static_cast<uint32_t>(height);
-            image->rgba.assign(loaded.get(), loaded.get() + need);
+            image->rgba = std::move(loaded);
             images[k] = std::move(image);
             reservation.keep = true;
             status[k] = tp::kLoaded;
@@ -1534,7 +1537,7 @@ int hd_texture_pack_preload(HdTexturePack* pack, size_t max_bytes, unsigned max_
             DecodeItem item;
             /* Prepare throwing metadata before touching an existing entry. */
             item.path = work_items[k].second;
-            item.bytes = images[k]->rgba.size();
+            item.bytes = images[k]->byte_size();
             item.image = std::move(images[k]);
             item.state = DecodeState::Ready; item.pinned = true;
             item.last_used = ++pack->decode.tick;
@@ -1611,7 +1614,7 @@ int hd_texture_pack_acquire_decoded(HdTexturePack* pack,
     PixelLease* lease = new (std::nothrow) PixelLease{found->second.image};
     if (!lease) return HD_TEXTURE_LOOKUP_ERROR;
     found->second.last_used = ++pack->decode.tick;
-    out_pixels->rgba = lease->image->rgba.data();
+    out_pixels->rgba = lease->image->rgba.get();
     out_pixels->width = lease->image->width;
     out_pixels->height = lease->image->height;
     out_pixels->stride = lease->image->width * 4;

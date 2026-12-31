@@ -335,6 +335,16 @@ static void psx_save_context_to_tcb(CPUState* cpu, uint32_t tcb, uint32_t resume
     debug_server_log_thread_event(1, cpu, tcb, tcb, resume_pc);
 }
 
+#if defined(AC1_FMV_WINDOW) && defined(PSX_COMBAT_WAIT) && defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_COSIM) && !defined(PSX_OBSERVATION_TIME)
+#ifdef PSX_MASTER_WAIT
+#include "ac_moa_boot_wait.h"
+#define AC_MOA_BOOT_WAIT 1
+#else
+#include "ac_pp_story_wait.h"
+#define AC_PP_STORY_WAIT 1
+#endif
+#endif
+
 /* Critical fast paths omit guest exception entry, but the kernel's saved
  * context is observable when a thread block is reused. Capture the incoming
  * context, then apply the kernel's saved IEp/IM2 and SYS01 result changes.
@@ -345,6 +355,11 @@ static void psx_save_critical_context(CPUState* cpu, uint32_t resume_pc,
     if (!cpu->read_word || !cpu->write_word) return;
     uint32_t tcb = psx_current_tcb_ptr(cpu);
     if (!tcb || !psx_is_valid_tcb(cpu, tcb)) return;
+#ifdef AC_MOA_BOOT_WAIT
+    if (func==1 && cpu->gpr[31]==0x800589ecu) moa_boot_poll(cpu,tcb);
+#elif defined(AC_PP_STORY_WAIT)
+    if (func==1 && cpu->gpr[31]==0x8004f870u) pp_story_poll(cpu,tcb);
+#endif
     uint32_t incoming_sr = cpu->cop0[12];
     const uint32_t saved_enable_bits = (1u << 2) | (1u << 10); /* IEp, IM2 */
     psx_save_context_to_tcb(cpu, tcb, resume_pc);
@@ -763,6 +778,9 @@ static int g_sched_restore_edge_check = 0;
 
 void psx_scheduler_resume_at(uint32_t resume_pc)
 {
+#if defined(AC_MOA_BOOT_WAIT) || defined(AC_PP_STORY_WAIT)
+    ac_queue_poll_reset();
+#endif
     if (!psx_is_dispatchable(resume_pc)) {
         char b[96];
         snprintf(b, sizeof(b),
@@ -799,6 +817,9 @@ static int g_sched_resume_armed = 0;
 
 int psx_scheduler_arm_resume(uint32_t resume_pc)
 {
+#if defined(AC_MOA_BOOT_WAIT) || defined(AC_PP_STORY_WAIT)
+    ac_queue_poll_reset();
+#endif
     if (!psx_is_dispatchable(resume_pc)) return 0;
     g_sched_escape.target_tcb = 0;
     g_sched_escape.resume_pc  = resume_pc;

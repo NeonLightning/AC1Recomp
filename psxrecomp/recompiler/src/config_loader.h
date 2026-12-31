@@ -1674,6 +1674,7 @@ struct UserSettings {
     bool has_present_thread   = false; bool present_thread   = false;
     bool has_frame_generation = false; bool frame_generation = false;
     bool has_vsync             = false; int  vsync             = 1;
+    bool has_dynamic_frame_skip = false; bool dynamic_frame_skip = false;
     bool has_frame_interpolation = false; bool frame_interpolation = false;
     bool has_frame_interpolation_fps = false; int frame_interpolation_fps = 0;
     // [launcher] — when true, boot straight into the game and skip the GUI

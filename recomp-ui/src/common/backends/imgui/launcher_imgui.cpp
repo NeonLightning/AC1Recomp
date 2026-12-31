@@ -1711,14 +1711,13 @@ void eyebrow_tracked(const char* s) {
     const bool is_ac = th.scanlines != 0 && th.radius_sm == 0.0f;
 
     const LauncherTexture* icon = nullptr;
-    const char* tag = nullptr;
-    if (strstr(s, "DISPLAY")) { icon = &g_icon_display; tag = "DISP"; }
-    else if (strstr(s, "GRAPHIC")) { icon = &g_icon_graphics; tag = "GFX"; }
-    else if (strstr(s, "AUDIO")) { icon = &g_icon_audio; tag = "AUD"; }
-    else if (strstr(s, "INPUT") || strstr(s, "CONTROLLER") || strstr(s, "PLAYER")) { icon = &g_icon_input; tag = "INP"; }
-    else if (strstr(s, "SYSTEM") || strstr(s, "ASSIST")) { icon = &g_icon_system; tag = "SYS"; }
-    else if (strstr(s, "SAVE")) { icon = &g_icon_saves; tag = "SAV"; }
-    else if (strstr(s, "HOTKEY")) { icon = &g_icon_hotkeys; tag = "KEY"; }
+    if (strstr(s, "DISPLAY")) icon = &g_icon_display;
+    else if (strstr(s, "GRAPHIC")) icon = &g_icon_graphics;
+    else if (strstr(s, "AUDIO")) icon = &g_icon_audio;
+    else if (strstr(s, "INPUT") || strstr(s, "CONTROLLER") || strstr(s, "PLAYER")) icon = &g_icon_input;
+    else if (strstr(s, "SYSTEM") || strstr(s, "ASSIST")) icon = &g_icon_system;
+    else if (strstr(s, "SAVE")) icon = &g_icon_saves;
+    else if (strstr(s, "HOTKEY")) icon = &g_icon_hotkeys;
 
     float icon_sz = px(24.0f);
     if (icon && icon->id) {
@@ -1730,17 +1729,6 @@ void eyebrow_tracked(const char* s) {
         float iy = p.y + (h - dh) * 0.5f;
         dl->AddImage(tid(*icon), ImVec2(p.x, iy), ImVec2(p.x + dw, iy + dh));
         p.x += dw + px(8.0f);
-    } else if (is_ac && tag) {
-        // Procedural Armored Core tactical placeholder icon
-        dl->AddRect(ImVec2(p.x, p.y + px(1.0f)), ImVec2(p.x + icon_sz, p.y + icon_sz + px(1.0f)),
-                    imcol(th.accent2), 0.0f, 0, px(1.0f));
-        dl->AddRectFilled(ImVec2(p.x + px(2.0f), p.y + px(3.0f)),
-                          ImVec2(p.x + icon_sz - px(2.0f), p.y + icon_sz - px(1.0f)),
-                          imcol(th.panel));
-        ImVec2 ts = ImGui::CalcTextSize(tag);
-        dl->AddText(ImVec2(p.x + (icon_sz - ts.x) * 0.5f, p.y + (icon_sz - ts.y) * 0.5f + px(1.0f)),
-                    imcol(th.accent), tag);
-        p.x += icon_sz + px(8.0f);
     } else {
         // accent tick (secondary accent — section headings read in the theme's
         // heading color, distinct from the primary CTA on dual-accent themes)
@@ -1749,28 +1737,14 @@ void eyebrow_tracked(const char* s) {
         p.x += px(10.0f);
     }
 
-    float x = p.x;
-    ImU32 c = imcol(th.accent2);
-    if (is_ac) {
-        dl->AddText(ImVec2(x, p.y), imcol(th.accent), "// ");
-        x += ImGui::CalcTextSize("// ").x;
-    }
-    char buf[2] = {0,0};
-    for (const char* q = s; *q; ++q) {
-        buf[0] = *q;
-        dl->AddText(ImVec2(x, p.y), c, buf);
-        x += ImGui::CalcTextSize(buf).x + px(is_ac ? 1.5f : 2.2f);
-    }
-    if (is_ac) {
-        dl->AddText(ImVec2(x, p.y), imcol(th.accent), " //");
-        x += ImGui::CalcTextSize(" //").x;
-    }
-    ImGui::Dummy(ImVec2(x - p.x, h));
+    // Render the complete UTF-8 label so translated headings stay intact.
+    dl->AddText(p, imcol(th.accent2), s);
+    ImGui::Dummy(ImVec2(ImGui::CalcTextSize(s).x, h));
 
     if (is_ac) {
         // Armored Core tactical telemetry underline with amber tick
         float avail_w = ImGui::GetContentRegionAvail().x;
-        dl->AddLine(ImVec2(p.x, p.y + h + px(3.0f)), ImVec2(p.x + avail_w, p.y + h + px(3.0f)),
+        dl->AddLine(ImVec2(p.x, p.y + h + px(3.0f)), ImVec2(ImGui::GetCursorScreenPos().x + avail_w, p.y + h + px(3.0f)),
                     imcol(th.border), px(1.0f));
         dl->AddRectFilled(ImVec2(p.x, p.y + h + px(2.0f)), ImVec2(p.x + px(18.0f), p.y + h + px(4.0f)),
                           imcol(th.accent));
@@ -2240,9 +2214,105 @@ void draw_verdict_block(LauncherModel* m, const LauncherTheme& th, float availw)
     }
 }
 
+static void mod_note_error(LauncherModel* m);
+
+static const char* ac_renderer_name(const char* name) {
+    return name && !strcmp(name, "OpenGL (Recommended)") ? "OpenGL" : name;
+}
+
+// Only offer multipliers that the active Internal Resolution provider advertises.
+// Preserve an existing preset verbatim until the user explicitly changes it.
+static std::string ac_scale_label(const char* value) {
+    for (int scale = 1; scale <= 12; ++scale) {
+        const std::string key = std::to_string(scale) + "x";
+        if (key == value)
+            return scale == 1 ? "Native (240p)" : key + " (" + std::to_string(scale * 240) + "p)";
+    }
+    return {};
+}
+
+static void ac_resolution_row(LauncherModel*, const LauncherTheme&, float);
+
+static void ac_quick_settings(LauncherModel* m, const LauncherTheme& th) {
+    ImGui::PushID("quick_display");
+    eyebrow("DISPLAY");
+    const float width = px(185);
+    if (launcher_model_renderer_offered(m)) {
+        row_label_right("Renderer", th, width);
+        ImGui::SetNextItemWidth(width);
+        if (ImGui::BeginCombo("##renderer", ac_renderer_name(launcher_model_renderer_label(m)))) {
+            for (int i = 0; i < launcher_model_renderer_count(m); ++i) {
+                const char* label = ac_renderer_name(launcher_model_renderer_label_at(m, i));
+                if (label && *label && ImGui::Selectable(label, m->s.renderer == i))
+                    launcher_model_set_renderer(m, i);
+            }
+            ImGui::EndCombo();
+        }
+    }
+    row_label_right("Window mode", th, width);
+    const char* modes[] = {"Windowed", "Borderless", "Exclusive"};
+    int mode = m->s.fullscreen;
+    ImGui::SetNextItemWidth(width);
+    if (ImGui::Combo("##mode", &mode, modes, 3))
+        launcher_model_set_fullscreen(m, mode);
+
+    ac_resolution_row(m, th, width);
+    ImGui::Spacing();
+    ImGui::Separator();
+    eyebrow("DISC");
+    ImGui::PopID();
+}
+
+static void ac_resolution_row(LauncherModel* m, const LauncherTheme& th, float width) {
+    const auto* mods = m->mods;
+    if (!mods || !mods->feature_count || !mods->feature_get || !mods->feature_enable ||
+        !mods->feature_option_get || !mods->feature_choice_get || !mods->feature_set_option) return;
+    const int count = mods->feature_count(mods->ctx);
+    for (int i = 0; i < count; ++i) {
+        RecompLauncherCModFeature f{};
+        if (!mods->feature_get(mods->ctx, i, &f) ||
+            strcmp(f.package_id, "psx.enhancement.internal-resolution") ||
+            strcmp(f.id, "internal-resolution") || !launcher_mod_feature_listed(mods, &f)) continue;
+        for (int j = 0; j < f.option_count; ++j) {
+            RecompLauncherCModOption opt{};
+            if (!mods->feature_option_get(mods->ctx, f.package_id, f.id, j, &opt) ||
+                strcmp(opt.id, "resolution")) continue;
+            row_label_right("Resolution", th, width);
+            ImGui::SetNextItemWidth(width);
+            auto preview = ac_scale_label(opt.value);
+            if (!f.enabled) preview = "Disabled";
+            ImGui::BeginDisabled(f.enabled && opt.disabled);
+            if (ImGui::BeginCombo("##scale", preview.empty() ? opt.value : preview.c_str(), ImGuiComboFlags_HeightLarge)) {
+                for (int k = 0; k < opt.choice_count; ++k) {
+                    RecompLauncherCModChoice choice{};
+                    if (!mods->feature_choice_get(mods->ctx, f.package_id, f.id, opt.id, k, &choice)) continue;
+                    auto label = ac_scale_label(choice.value);
+                    if (label.empty()) continue;
+                    bool selected = f.enabled && !strcmp(choice.value, opt.value);
+                    if (ImGui::Selectable(label.c_str(), selected)) {
+                        bool ok = f.enabled || mods->feature_enable(mods->ctx, f.package_id, f.id, 1);
+                        if (ok && !mods->feature_set_option(mods->ctx, f.package_id, f.id, opt.id, choice.value)) {
+                            if (!f.enabled) mods->feature_enable(mods->ctx, f.package_id, f.id, 0);
+                            ok = false;
+                        }
+                        if (!ok) mod_note_error(m);
+                        else m->mod_status[0] = 0;
+                        break;
+                    }
+                    if (selected) ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::EndDisabled();
+            break;
+        }
+        break;
+    }
+    if (m->mod_status[0]) ImGui::TextWrapped("%s", m->mod_status);
+}
+
 void draw_game_panel(LauncherModel* m, const LauncherTheme& th, bool fill_h = false) {
     if (!begin_panel("game", 0, fill_h)) { end_panel(); return; }
-    // No "GAME" eyebrow: the box art itself tells the user this is the game.
     const float availw = ImGui::GetContentRegionAvail().x;
 
     // Verify module: verify.mode==1 systems (PSX) render a disc-verdict block
@@ -2253,7 +2323,9 @@ void draw_game_panel(LauncherModel* m, const LauncherTheme& th, bool fill_h = fa
     // Box art on top (centered), everything else BELOW it. Height is derived
     // from the space actually left after the metadata + button, so the art is
     // as large as it can be WITHOUT pushing the last row out of the card.
-    {
+    if (disc_verdict && !g_boxart.id && !m->in_session) {
+        ac_quick_settings(m, th);
+    } else {
         // Reserve space for everything under the art: verified line + 2 meta rows
         // + Change ROM, plus the SAVES block when this game has battery SRAM.
         float reserve = px(198.0f);
@@ -2311,7 +2383,11 @@ void draw_game_panel(LauncherModel* m, const LauncherTheme& th, bool fill_h = fa
         // beside it, which reads as a bug.
         if (!disc_verdict && m->region[0])
             kv_row("Region", m->region, th, false, false);
-        kv_row("File",   m->rom_file, th, false, false);
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TextColored(col(th.text_muted), "%s", ui_text("File"));
+        ImGui::TableNextColumn();
+        ImGui::TextWrapped("%s", m->rom_file);
         ImGui::EndTable();
     }
     ImGui::Dummy(ImVec2(0, px(12)));
@@ -4125,10 +4201,10 @@ void draw_display_controls(LauncherModel* m, const LauncherTheme& th) {
         row_label_right("Renderer", th, px(SETTINGS_CTRL_W));
         ImGui::SetNextItemWidth(px(SETTINGS_CTRL_W));
         if (ImGui::BeginCombo("##renderer",
-                              ui_text(launcher_model_renderer_label(m)))) {
+                              ui_text(ac_renderer_name(launcher_model_renderer_label(m))))) {
             const int n = launcher_model_renderer_count(m);
             for (int i = 0; i < n; ++i) {
-                const char* lbl = launcher_model_renderer_label_at(m, i);
+                const char* lbl = ac_renderer_name(launcher_model_renderer_label_at(m, i));
                 if (!lbl || !lbl[0]) continue;
                 if (ImGui::Selectable(ui_text(lbl), m->s.renderer == i))
                     launcher_model_set_renderer(m, i);
@@ -4153,6 +4229,9 @@ void draw_display_controls(LauncherModel* m, const LauncherTheme& th) {
             ImGui::TextColored(col(th.text_muted), "%s", ui_text(note));
     }
 
+    if (!m->in_session && m->profile && m->profile->verify.mode == 1 &&
+        !launcher_model_internal_resolution_offered(m) && !m->has_supersampling)
+        ac_resolution_row(m, th, px(SETTINGS_CTRL_W));
     if (launcher_model_internal_resolution_offered(m)) {
         /* The host's own resolution vocabulary (PSX: Native / 720p / 1080p /
          * 1440p / 4K / 5K / 8K / Match display, plus any legacy Nx entry it
@@ -4522,10 +4601,9 @@ void draw_audio_controls(LauncherModel* m, const LauncherTheme& th) {
     // volume stepper, which stretches its value field to reach it -- so the
     // column is flush on both sides.
     const float cb = ImGui::GetFrameHeight();   // a checkbox is square
-    // Sample rate: hidden for consoles whose runtime has no audio-frequency
-    // setting (SystemProfile.hide_audio_freq — NES has Volume only).
+    // PSX ignores the sample rate preference. Enhanced Audio lives under Mods.
     const SystemProfile* audio_prof = (const SystemProfile*)m->profile;
-    if (!audio_prof || !audio_prof->hide_audio_freq) {
+    if (!audio_prof || (!audio_prof->hide_audio_freq && audio_prof->verify.mode != 1)) {
         row_label_right("Sample rate", th, px(SETTINGS_CTRL_W));
         if (ImGui::Button(ui_text(launcher_model_freq_label(m)),
                           ImVec2(px(SETTINGS_CTRL_W), px(30))))
@@ -4850,6 +4928,18 @@ void draw_system_controls(LauncherModel* m, const LauncherTheme& th) {
             ImGui::SetTooltip(
                 "Instrument → play intro (~3 min) → rebuild with PGO. "
                 "Uses existing generated C (no setup wizard).");
+        }
+    }
+
+    if (is_psx && m->invalidate_build_cb) {
+        ImGui::Dummy(ImVec2(0, px(8)));
+        if (m->setup_preparing) ImGui::BeginDisabled();
+        if (ImGui::Button(ui_text("Invalidate Build Cache"), ImVec2(0, btn_h)))
+            launcher_model_request_build_invalidation(m);
+        if (m->setup_preparing) {
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("A build job is already running.");
         }
     }
     ImGui::PopStyleVar();
@@ -11918,8 +12008,18 @@ struct ModFeatureListItem {
 
 static bool mod_feature_less(const ModFeatureListItem& lhs,
                              const ModFeatureListItem& rhs) {
+    auto priority = [](const char* group) {
+        if (!strcmp(group, "Visual")) return 0;
+        if (!strcmp(group, "Display")) return 1;
+        return !strcmp(group, "Advanced") ? 3 : 2;
+    };
+    const int order = priority(lhs.feature.group) - priority(rhs.feature.group);
+    if (order) return order < 0;
     const int group = std::strcmp(lhs.feature.group, rhs.feature.group);
     if (group != 0) return group < 0;
+    const bool left_scale = !strcmp(lhs.feature.id, "internal-resolution");
+    const bool right_scale = !strcmp(rhs.feature.id, "internal-resolution");
+    if (left_scale != right_scale) return left_scale;
     const int name = std::strcmp(lhs.feature.name, rhs.feature.name);
     if (name != 0) return name < 0;
     const int package = std::strcmp(lhs.feature.package_id, rhs.feature.package_id);
@@ -11953,6 +12053,8 @@ static void draw_mod_feature_option(LauncherModel* m,
         ImGui::TextUnformatted(option.label);
         ImGui::SameLine(px(260));
         ImGui::SetNextItemWidth(px(230));
+        const bool scale = !strcmp(feature.package_id, "psx.enhancement.internal-resolution") &&
+                           !strcmp(feature.id, "internal-resolution") && !strcmp(option.id, "resolution");
         char preview[128];
         std::snprintf(preview, sizeof(preview), "%s", option.value);
         for (int choice_index = 0; choice_index < option.choice_count;
@@ -11968,7 +12070,9 @@ static void draw_mod_feature_option(LauncherModel* m,
                 break;
             }
         }
-        if (ImGui::BeginCombo("##choice", preview)) {
+        const auto scale_preview = scale ? ac_scale_label(option.value) : std::string{};
+        if (ImGui::BeginCombo("##choice", scale_preview.empty() ? preview : scale_preview.c_str(),
+                              scale ? ImGuiComboFlags_HeightLarge : 0)) {
             for (int choice_index = 0; choice_index < option.choice_count;
                  ++choice_index) {
                 RecompLauncherCModChoice choice{};
@@ -11980,7 +12084,9 @@ static void draw_mod_feature_option(LauncherModel* m,
                 }
                 const bool selected =
                     std::strcmp(choice.value, option.value) == 0;
-                if (ImGui::Selectable(choice.label, selected)) {
+                const auto scale_name = scale ? ac_scale_label(choice.value) : std::string{};
+                if (scale && scale_name.empty()) continue;
+                if (ImGui::Selectable(scale ? scale_name.c_str() : choice.label, selected)) {
                     std::snprintf(next, sizeof(next), "%s", choice.value);
                     changed = true;
                 }
@@ -12206,14 +12312,13 @@ static void draw_mod_features(LauncherModel* m, const LauncherTheme& th) {
     }
     ImGui::Spacing();
 
-    if (feature_count <= 0) m->mod_selected = 0;
+    if (feature_count <= 0) m->mod_selected = -1;
     else if (m->mod_selected >= feature_count)
         m->mod_selected = feature_count - 1;
 
     std::vector<ModFeatureListItem> visible_features;
     visible_features.reserve(feature_count > 0 ? (size_t)feature_count : 0);
-    int listed_count = 0;
-    int first_listed = -1;
+
     bool selected_listed = false;
     for (int index = 0; index < feature_count; ++index) {
         ModFeatureListItem item{};
@@ -12222,10 +12327,9 @@ static void draw_mod_features(LauncherModel* m, const LauncherTheme& th) {
             !launcher_mod_feature_listed(mods, &item.feature)) {
             continue;
         }
-        ++listed_count;
-        if (first_listed < 0) first_listed = index;
-        if (index == m->mod_selected) selected_listed = true;
+
         if (!mod_feature_text_matches(m->mod_search, item.feature)) continue;
+        if (index == m->mod_selected) selected_listed = true;
         visible_features.push_back(item);
     }
     std::stable_sort(visible_features.begin(), visible_features.end(),
@@ -12233,9 +12337,8 @@ static void draw_mod_features(LauncherModel* m, const LauncherTheme& th) {
     /* The selection starts at index 0 and is an index into the whole catalog,
      * hidden features included, so it can land on one the player must never
      * see. Move it to the first row the list actually shows. */
-    if (!selected_listed && listed_count > 0) {
-        m->mod_selected = visible_features.empty()
-            ? first_listed : visible_features.front().index;
+    if (!selected_listed && !visible_features.empty()) {
+        m->mod_selected = visible_features.front().index;
     }
 
     const float list_w = px(330);
@@ -12298,16 +12401,9 @@ static void draw_mod_features(LauncherModel* m, const LauncherTheme& th) {
                         ImGui::SameLine();
                     }
 
-                    char label[320];
-                    std::snprintf(label, sizeof(label), "%s\n%s%s%s",
-                                  feature.name,
-                                  feature.package_name[0] ? feature.package_name
-                                                          : feature.package_id,
-                                  feature.package_version[0] ? "  " : "",
-                                  feature.package_version);
-                    if (ImGui::Selectable(
-                            label, m->mod_selected == item.index, 0,
-                            ImVec2(0, px(44)))) {
+                    // Package name and version are already in the detail pane.
+                    if (ImGui::Selectable(feature.name, m->mod_selected == item.index, 0,
+                                          ImVec2(0, ImGui::GetFrameHeight()))) {
                         m->mod_selected = item.index;
                     }
                     ImGui::PopID();
@@ -12320,7 +12416,7 @@ static void draw_mod_features(LauncherModel* m, const LauncherTheme& th) {
         if (visible_features.empty()) {
             ImGui::TextColored(col(th.text_muted),
                                "%s",
-                               listed_count ? ui_text("No matching features.")
+                               feature_count ? ui_text("No matching features.")
                                             : ui_text("No mod features installed."));
         }
     }
@@ -12330,7 +12426,7 @@ static void draw_mod_features(LauncherModel* m, const LauncherTheme& th) {
     if (ImGui::BeginChild("##mod_feature_detail", ImVec2(0, 0),
                           ImGuiChildFlags_Borders)) {
         RecompLauncherCModFeature feature{};
-        if (listed_count > 0 &&
+        if (!visible_features.empty() &&
             mods->feature_get(mods->ctx, m->mod_selected, &feature) &&
             launcher_mod_feature_listed(mods, &feature)) {
             ImGui::TextColored(col(th.accent2), "%s", feature.name);
@@ -13302,6 +13398,17 @@ void draw_setup_wizard_modal(LauncherModel* m, const LauncherTheme& th) {
 
     /* ---- Page 0: portable toolchain ------------------------------------ */
     if (m->setup_needs_toolchain && m->setup_page == 0) {
+        if (!m->setup_tc_ready && !m->ensure_toolchain_with_progress_cb) {
+            ImGui::TextColored(col(th.warn), "Build tools unavailable");
+            ImGui::PushTextWrapPos(wrap_x);
+            ImGui::TextUnformatted("Restore the complete package, including its build tools, "
+                                   "then open the launcher again.");
+            ImGui::PopTextWrapPos();
+            if (ImGui::Button("Quit", ImVec2(px(100), px(34))))
+                m->action = LNG_ACTION_QUIT;
+            ImGui::EndPopup();
+            return;
+        }
         const bool want_update =
             m->setup_tc_ready && m->setup_tc_update_available &&
             !m->setup_tc_update_skipped;
@@ -13746,6 +13853,55 @@ void draw_setup_wizard_modal(LauncherModel* m, const LauncherTheme& th) {
                          "written next to the game.");
         ImGui::TextColored(col(th.text_muted), "%s", prep_note);
         ImGui::PopTextWrapPos();
+#if defined(__linux__) || defined(_WIN32)
+        const bool pp_cache=m->game_name && !strcmp(m->game_name,"Armored Core: Project Phantasma");
+        const bool moa_cache=m->game_name && !strcmp(m->game_name,"Armored Core: Master of Arena");
+        if (plat==SETUP_PLAT_PSX && m->game_name && (pp_cache || moa_cache || !strcmp(m->game_name,"AC1"))) {
+            const char* cache_mode=std::getenv("AC1_MISSION_CACHE");
+            int mode=!cache_mode || !std::strcmp(cache_mode,"combat") ? 3 :
+                     !std::strcmp(cache_mode,"full") ? 1 :
+                     !std::strcmp(cache_mode,"load") ? 2 : 0;
+            // Keep all choices in the setup modal's navigation scope.
+            ImGui::TextUnformatted(moa_cache ? "Mission cache (both Master of Arena discs)" :
+                                   pp_cache ? "Mission cache (A.C. Test, missions and Arena)" :
+                                   "Mission cache (US 1.0 missions and US 1.1 pilot test)");
+            const float gap=ImGui::GetStyle().ItemSpacing.x;
+            float remaining=ImGui::GetContentRegionAvail().x;
+            const auto choice=[&](const char* label,int value,bool first) {
+                const float width=ImGui::GetFrameHeight()+ImGui::GetStyle().ItemInnerSpacing.x+
+                                  ImGui::CalcTextSize(label,nullptr,true).x;
+                if (!first && remaining>=width+gap) {
+                    ImGui::SameLine(0,gap);
+                    remaining-=gap;
+                } else remaining=ImGui::GetContentRegionAvail().x;
+                remaining-=width;
+                return ImGui::RadioButton(label,&mode,value);
+            };
+            bool changed=choice("Combat focused##ac1_cache",3,true);
+            changed|=choice("Quick setup##ac1_cache",0,false);
+            changed|=choice("Build on load##ac1_cache",2,false);
+            changed|=choice("Full setup##ac1_cache",1,false);
+            if (changed) {
+                const char* value=mode==3 ? "combat" : mode==2 ? "load" : mode==1 ? "full" : "quick";
+#ifdef _WIN32
+                _putenv_s("AC1_MISSION_CACHE",value);
+#else
+                setenv("AC1_MISSION_CACHE",value,1);
+#endif
+            }
+            ImGui::PushTextWrapPos(wrap_x);
+            ImGui::TextColored(col(th.text_muted),"%s",mode==3 && moa_cache ?
+                "Prepare shared combat code from Disc 1 for missions and both Arena discs." :
+                mode==3 ? "Prepare common combat code during setup. Reuse it across missions and build missing code on load." :
+                mode==2 ? "Build missing code during mission loading. First visits can take several minutes." :
+                mode==1 && moa_cache ? "Prepare all mapped Master of Arena modules from Disc 1 for both discs." :
+                mode==1 && pp_cache ? "Prepare all mapped Project Phantasma combat modules during setup." :
+                mode==1 ? "Build the pilot test at setup for either US disc, plus all US 1.0 missions." :
+                "Preload map data and reuse cached code on the supported routes.");
+            ImGui::PopTextWrapPos();
+            ImGui::Spacing();
+        }
+#endif
         const char* prep_lbl = (m->prepare_disc_label && m->prepare_disc_label[0])
                                    ? m->prepare_disc_label
                                    : ((m->rebuild_after_prepare &&
@@ -14046,6 +14202,33 @@ void draw_pgo_confirm_modal(LauncherModel* m, const LauncherTheme& th) {
     ImGui::EndPopup();
 }
 
+void draw_build_invalidation_confirm_modal(LauncherModel* m, const LauncherTheme& th) {
+    if (m->build_invalidation_confirm_open)
+        ImGui::OpenPopup("Invalidate Build Cache?");
+    ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal("Invalidate Build Cache?", nullptr,
+                                ImGuiWindowFlags_AlwaysAutoResize))
+        return;
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + px(460));
+    ImGui::TextWrapped(
+        "This deletes generated game C and compiled overlay caches, then "
+        "starts Generate & rebuild when the disc and build tools are ready.");
+    ImGui::Dummy(ImVec2(0, px(8)));
+    ImGui::TextColored(col(th.text_muted),
+                       "Disc images, saves, settings and the portable compiler "
+                       "are preserved.");
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, px(12)));
+    if (ImGui::Button("Invalidate & rebuild", ImVec2(px(180), px(32))))
+        launcher_model_build_invalidation_accept(m);
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(px(100), px(32))))
+        launcher_model_build_invalidation_cancel(m);
+    if (!m->build_invalidation_confirm_open) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 void draw_fmv_timing_confirm_modal(LauncherModel* m, const LauncherTheme& th) {
     if (m->fmv_timing_confirm_open)
         ImGui::OpenPopup("Apply FMV Timing Opt?");
@@ -14214,7 +14397,8 @@ void draw_ui(LauncherModel* m, const LauncherTheme& th, int logical_w, int logic
     }
     ImGui::BeginGroup();
         ImGui::SetWindowFontScale(1.55f);
-        ImGui::TextUnformatted(m->game_name ? m->game_name : "(null)");
+        const char* title = m->game_name ? m->game_name : "PlayStation";
+        ImGui::TextUnformatted(!strcmp(title, "AC1") ? "Armored Core" : title);
         ImGui::SetWindowFontScale(1.0f);
         // Platform lockup: the wordmark image when a host supplied one
         // (SystemProfile.wordmark_image), else the plain platform text.
@@ -14223,7 +14407,12 @@ void draw_ui(LauncherModel* m, const LauncherTheme& th, int logical_w, int logic
             image_fit(g_wordmark, 240, 20);
         } else if (m->platform && m->platform[0]) {
             ImGui::PushStyleColor(ImGuiCol_Text, col(th.text_muted));
-            ImGui::TextUnformatted(m->platform);
+            if (m->profile && m->profile->verify.mode == 1) {
+                const char* section = m->view == LNG_VIEW_SETTINGS ? "Settings" :
+                                      m->view == LNG_VIEW_MODS ? "Mods" :
+                                      m->view == LNG_VIEW_DASHBOARD ? "Game setup" : "";
+                ImGui::Text("%s%s%s", m->platform, *section ? "   /   " : "", section);
+            } else ImGui::TextUnformatted(m->platform);
             ImGui::PopStyleColor();
         }
     ImGui::EndGroup();
@@ -14244,8 +14433,10 @@ void draw_ui(LauncherModel* m, const LauncherTheme& th, int logical_w, int logic
                 launcher_model_set_view(m, LNG_VIEW_SETTINGS);
             if (m->mods) {
                 ImGui::SameLine(0, gap);
-                if (ImGui::Button(ui_text("Mods"), ImVec2(w, px(34))))
+                if (ImGui::Button(ui_text("Mods"), ImVec2(w, px(34)))) {
+                    m->mod_selected = -1; // Select the first visible feature after sorting.
                     launcher_model_set_view(m, LNG_VIEW_MODS);
+                }
             }
             if (m->has_assist_tools) {
                 ImGui::SameLine(0, gap);
@@ -14348,6 +14539,7 @@ void draw_ui(LauncherModel* m, const LauncherTheme& th, int logical_w, int logic
     draw_bios_confirm_modal(m, th);
     draw_bios_play_modal(m, th);
     draw_pgo_confirm_modal(m, th);
+    draw_build_invalidation_confirm_modal(m, th);
     draw_fmv_timing_confirm_modal(m, th);
     draw_standalone_builtin_rom_picker(m, th);
     draw_skip_modal(m);
@@ -14911,7 +15103,7 @@ extern "C" LngAction launcher_backend_run(LauncherPlatform* p,
                 }
             }
         }
-        std::fprintf(stderr, "[rui] failed to load icon '%s'\n", base);
+        // Category artwork is optional. The heading has a vector fallback.
         return {0, 0, 0};
     };
     g_icon_display  = load_category_icon("icon_display");

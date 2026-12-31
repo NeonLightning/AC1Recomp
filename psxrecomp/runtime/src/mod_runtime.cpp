@@ -138,6 +138,9 @@ struct RuntimeMods {
     std::string error;
     std::string exe_sha256;
     std::string disc_sha256;
+    // Preparation can change disc_sha256 without installing a new plan.
+    std::string overlay_disc_sha256;
+    uint64_t overlay_generation = 0;
     std::filesystem::path disc_path;
     std::filesystem::path effective_disc_path;
     uint32_t entry_phys = 0;
@@ -230,6 +233,24 @@ bool offline_disc_independent(const RuntimeMods& s) {
 
 bool catalog_files(RuntimeMods&, std::map<std::filesystem::path, std::string>&);
 
+// The launcher's preparation ticket must cover bundled and installed
+// packages, without traversing the player's (potentially large) media packs.
+template<class Visit>
+bool visit_catalog_files(const ModPackageManager& manager, Visit visit) {
+    size_t entries = 0;
+    auto scan = [&](const std::filesystem::path& root) {
+        std::error_code ec;
+        if (!std::filesystem::exists(root, ec)) return !ec;
+        for (std::filesystem::recursive_directory_iterator it(root, ec), end;
+             !ec && it != end; it.increment(ec)) {
+            if (++entries > 4096 || !visit(*it)) return false;
+        }
+        return !ec;
+    };
+    return scan(manager.root()) &&
+           (manager.root() == manager.feature_root() || scan(manager.feature_root()));
+}
+
 bool dependency_files(RuntimeMods& s, const std::filesystem::path& disc,
                       std::map<std::filesystem::path, std::string>& files,
                       bool disc_independent = false) {
@@ -244,13 +265,9 @@ bool dependency_files(RuntimeMods& s, const std::filesystem::path& disc,
     };
     if (!add(disc) || !add(resolve_disc_path(disc).data)) return false;
     std::error_code ec;
-    size_t entries = 0;
-    for (std::filesystem::recursive_directory_iterator it(s.manager.root(), ec), end;
-         !ec && it != end; it.increment(ec)) {
-        if (++entries > 4096) return false;
-        if (it->is_regular_file(ec) && !add(it->path())) return false;
-    }
-    if (ec) return false;
+    if (!visit_catalog_files(s.manager, [&](const auto& entry) {
+        return entry.is_regular_file(ec) ? add(entry.path()) : !ec;
+    })) return false;
     for (const auto& [id, versions] : s.manager.packages()) {
         (void)versions;
         const auto* package = s.manager.selected_package(id);
@@ -268,7 +285,7 @@ bool dependency_files(RuntimeMods& s, const std::filesystem::path& disc,
 
 bool record_selection_file(RuntimeMods& s,
                            std::map<std::filesystem::path, std::string>& files) {
-    const auto path = s.manager.root() / "state.toml";
+    const auto path = s.manager.state_path();
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) {
         files.erase(path);
@@ -282,21 +299,16 @@ bool record_selection_file(RuntimeMods& s,
 
 bool catalog_files(RuntimeMods& s, std::map<std::filesystem::path, std::string>& files) {
     files.clear();
-    std::error_code ec;
-    if (!std::filesystem::exists(s.manager.root(), ec)) return !ec;
-    size_t entries = 0;
-    for (std::filesystem::recursive_directory_iterator it(s.manager.root(), ec), end;
-         !ec && it != end; it.increment(ec)) {
-        if (++entries > 4096) return false;
-        if (it->path().filename() != "manifest.toml") continue;
+    return visit_catalog_files(s.manager, [&](const auto& entry) {
+        if (entry.path().filename() != "manifest.toml") return true;
         std::string stamp;
-        if (!host_file_identity(it->path(), stamp)) {
-            if (!sha256_file(it->path(), stamp, nullptr)) return false;
+        if (!host_file_identity(entry.path(), stamp)) {
+            if (!sha256_file(entry.path(), stamp, nullptr)) return false;
             stamp = "sha256:" + stamp;
         }
-        files[it->path()] = std::move(stamp);
-    }
-    return !ec && record_selection_file(s, files);
+        files[entry.path()] = std::move(stamp);
+        return true;
+    }) && record_selection_file(s, files);
 }
 
 bool prepared_ticket_matches(const std::filesystem::path& disc) {
@@ -543,12 +555,19 @@ void build_disc_index(RuntimeMods& s) {
     s.user_disc_index.clear();
     s.raw_overlay_index.clear();
     s.user_overlay_index.clear();
+    s.overlay_disc_sha256.clear();
     for (size_t i = 0; i < s.plan.writes.size(); ++i) {
         const ModResolution::Write& write = s.plan.writes[i];
         if (write.target == ModPatchTarget::DiscRaw)
             s.raw_disc_index[(uint32_t)(write.location / 2352)].push_back(i);
         else if (write.target == ModPatchTarget::DiscUser)
             s.user_disc_index[(uint32_t)(write.location / 2048)].push_back(i);
+    }
+    // Keep the counter across resets so an older open drive cannot inherit
+    // a different plan's authorization. Zero is never a valid mount token.
+    if (!s.plan.overlays.empty()) {
+        ++s.overlay_generation;
+        s.overlay_disc_sha256 = s.disc_sha256;
     }
     for (size_t i = 0; i < s.plan.overlays.size(); ++i) {
         const ModResolution::Overlay& overlay = s.plan.overlays[i];
@@ -951,7 +970,7 @@ bool materialize_derived_disc(RuntimeMods& s, const ModResolution& plan,
             *error = derived.package_id + ": derived-disc patch checksum failed";
         return false;
     }
-    const std::filesystem::path cache_root = s.manager.root() / "cache";
+    const std::filesystem::path cache_root = s.manager.feature_root() / "cache";
     const std::filesystem::path cached = cache_root / (plan.fingerprint + ".bin");
     if (valid_cached_disc(cached, derived)) {
         out = cached;
@@ -968,9 +987,9 @@ bool materialize_derived_disc(RuntimeMods& s, const ModResolution& plan,
         override_tool && override_tool[0]
             ? std::filesystem::path(override_tool)
 #if defined(_WIN32)
-            : s.manager.root().parent_path() / "xdelta3.exe";
+            : s.manager.feature_root().parent_path() / "xdelta3.exe";
 #else
-            : s.manager.root().parent_path() / "xdelta3";
+            : s.manager.feature_root().parent_path() / "xdelta3";
 #endif
     if (!std::filesystem::is_regular_file(decoder, ec)) {
         if (error) *error =
@@ -1743,6 +1762,7 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
     s.user_disc_index.clear();
     s.raw_overlay_index.clear();
     s.user_overlay_index.clear();
+    s.overlay_disc_sha256.clear();
     s.game_id.clear();
     s.error.clear();
     s.exe_sha256.clear();
@@ -1754,7 +1774,12 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
     s.main_applied = false;
     s.disc_enabled = false;
     s.disc_guard_failed = false;
-    s.manager.set_root(root);
+    if (AcPacks::name(game_id)) {
+        const auto project = root.parent_path();
+        s.manager.set_root(AcPacks::user_dir(project) / "mods", project);
+    } else {
+        s.manager.set_root(root);
+    }
     // Optional comma-separated trusted title policy, stronger than omitting
     // bundled manifests: stale/installed copies cannot reactivate these ids.
 #ifdef PSX_MOD_DISABLED_PACKAGES
@@ -1782,12 +1807,20 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
     /* Managed launches may override bundled features for this session.
      * Leave the player's choices and unrelated packages alone when unset.
      * The package manager validates option values against the installed catalog. */
-    if (std::getenv("RECOMPLAUNCHER_DATA")) {
+    const char* managed_data = std::getenv("RECOMPLAUNCHER_DATA");
+    if (managed_data && *managed_data && AcPacks::name(game_id)) {
         static const struct {
             const char *variable, *package, *feature, *option;
         } controls[] = {
             {"AC1_RL_RESOLUTION", "psx.enhancement.internal-resolution", "internal-resolution", "resolution"},
             {"AC1_RL_CRT", "psx.enhancement.crt-filter", "crt-filter", "screen_model"},
+            {"AC1_RL_PGXP", "psx.enhancement.pgxp", "pgxp", nullptr},
+            {"AC1_RL_RAM", "psx.enhancement.8mb-ram", "8mb-ram", nullptr},
+            {"AC1_RL_CDSPEED", "psx.enhancement.cd-speed", "cd-speed", "multiplier"},
+            {"AC1_RL_FILTER", "psx.enhancement.image-filtering", "image-filtering", "smoothing"},
+            {"AC1_RL_POST", "psx.enhancement.post-processing", "post-processing", "antialiasing"},
+            {"AC1_RL_TEXTURES", "psx.enhancement.hd-textures", "hd-textures", nullptr},
+            {"AC1_RL_BEZEL", "psx.presentation.bezel", "bezel", nullptr},
             {"AC1_RL_AUDIO", "psx.enhancement.enhanced-audio", "enhanced-audio", nullptr},
             {"AC1_RL_LOADING", "psx.enhancement.fast-loading", "fast-loading", nullptr},
             {"AC1_RL_REWIND", "psx.feature.rewind", "rewind", nullptr},
@@ -1795,7 +1828,22 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
         for (const auto& control : controls) {
             const char *value = std::getenv(control.variable);
             if (!value || !*value) continue;
+            const auto* package = s.manager.selected_package(control.package);
+            if (!package || package->origin != ModPackageOrigin::Bundled ||
+                !s.manager.selected_feature(control.package, control.feature)) continue;
             const bool enable = std::strcmp(value, "off") != 0;
+            const bool bezel = enable && std::strcmp(control.feature, "bezel") == 0;
+            s.manager.preserve_session_fields(control.package, control.feature,
+                enable ? control.option : nullptr, bezel ? "artwork" : nullptr);
+            if (bezel) {
+                const std::string preset(value);
+                if ((preset != "raven" && preset != "eclipse" && preset != "crown") ||
+                    !s.manager.set_feature_resource_path(control.package, control.feature, "artwork",
+                            package->root / "bezels" / (preset + ".png"), &s.error)) {
+                    if (error) *error = s.error.empty() ? "Invalid bezel preset" : s.error;
+                    return false;
+                }
+            }
             if ((enable && control.option && !s.manager.set_feature_option(
                      control.package, control.feature, control.option, value, &s.error)) ||
                 !s.manager.set_feature_enabled(control.package, control.feature, enable, &s.error)) {
@@ -1900,6 +1948,7 @@ bool mod_runtime_clear_for_netplay(std::string* error) {
     s.user_disc_index.clear();
     s.raw_overlay_index.clear();
     s.user_overlay_index.clear();
+    s.overlay_disc_sha256.clear();
     s.effective_disc_path.clear();
     s.main_applied = false;
     s.disc_enabled = false;
@@ -2912,6 +2961,35 @@ const std::filesystem::path& mod_runtime_effective_disc_path() {
     return state().effective_disc_path;
 }
 
+uint64_t mod_runtime_disc_overlay_mount(const std::filesystem::path& mount,
+                                        const std::filesystem::path& opened_data,
+                                        bool live_undub) {
+    const auto& s = state();
+    if (!s.plan_committed || s.plan.overlays.empty()) return 0;
+    // A live delta changes the sector view even though its backing BIN still
+    // matches retail. A physical prepatch can match its own exact target.
+    if (!live_undub && !s.overlay_disc_sha256.empty() && !mount.empty() &&
+        !opened_data.empty()) {
+        try {
+            std::error_code ec;
+            const auto resolved = resolve_disc_path(mount);
+            if (std::filesystem::equivalent(resolved.data, opened_data, ec)) {
+                std::string digest;
+                const bool cached = !psx_mod_netplay_is_active() && session_plan_fp().empty() &&
+                    offline_disc_digest(mount, digest, nullptr, true);
+                if ((cached || measured_disc_digest(mount, digest, nullptr)) &&
+                    digest == s.overlay_disc_sha256)
+                    return s.overlay_generation;
+            }
+        } catch (const std::exception&) {
+            // A failed identity check must leave the underlying drive usable.
+        }
+    }
+    std::fprintf(stderr, "psxrecomp: file overlays inactive on this mount (%s)\n",
+                 live_undub ? "live Undub" : "disc identity mismatch or unavailable");
+    return 0;
+}
+
 #if defined(RECOMP_LAUNCHER)
 const RecompLauncherCModProvider* mod_runtime_launcher_provider() {
 #if defined(RECOMP_LAUNCHER_HAS_QUICK_MODS)
@@ -3181,7 +3259,8 @@ extern "C" int mod_runtime_read_disc_extent(uint32_t lba, int raw,
 }
 
 static void patch_committed_disc_sector(uint32_t lba, int raw_sector,
-                                        uint8_t* bytes, uint32_t size);
+                                        uint8_t* bytes, uint32_t size,
+                                        bool allow_file_overlays = true);
 
 /* The largest file a CD can hold (80-minute disc, 360,000 sectors). Mods may
  * grow an archive past its original extent, e.g. into a padding file. */
@@ -3736,6 +3815,14 @@ extern "C" int psx_mod_current_resource_path(const char* resource_id,
         return 1;
     }
     return 0;
+}
+
+const PSXRecompV4::ModPackage* PSXRecompV4::mod_runtime_active_owner(std::string& feature) {
+    const auto& s = state();
+    feature.clear();
+    if (!s.activating || !s.initialized || !s.plan.ok || !s.current_plugin) return nullptr;
+    feature = s.current_plugin->feature_id;
+    return s.manager.selected_package(s.current_plugin->package_id);
 }
 
 extern "C" int psx_mod_current_option_value(const char* option_id,
@@ -4368,7 +4455,8 @@ extern "C" void mod_runtime_function_entry_context_restore(const ModFunctionEntr
  * preparation through psx_mod_read_disc_file() always sees the effective disc,
  * including during plugin activation, which runs before the drive is enabled. */
 static void patch_committed_disc_sector(uint32_t lba, int raw_sector,
-                                        uint8_t* bytes, uint32_t size) {
+                                        uint8_t* bytes, uint32_t size,
+                                        bool allow_file_overlays) {
     using namespace PSXRecompV4;
     RuntimeMods& s = state();
     if (!s.initialized || s.disc_guard_failed || !bytes || size == 0) return;
@@ -4394,10 +4482,10 @@ static void patch_committed_disc_sector(uint32_t lba, int raw_sector,
     const auto sector = index.find(lba);
     const auto& overlay_index =
         raw_sector ? s.raw_overlay_index : s.user_overlay_index;
-    const auto overlay_sector = overlay_index.find(lba);
+    const auto overlay_sector = allow_file_overlays ? overlay_index.find(lba) : overlay_index.end();
     if (sector == index.end() && overlay_sector == overlay_index.end()) {
         if (has_mode2_form1_user_data)
-            patch_committed_disc_sector(lba, 0, bytes + 24, 2048);
+            patch_committed_disc_sector(lba, 0, bytes + 24, 2048, allow_file_overlays);
         return;
     }
     if (sector != index.end()) {
@@ -4452,7 +4540,15 @@ static void patch_committed_disc_sector(uint32_t lba, int raw_sector,
         }
     }
     if (has_mode2_form1_user_data && !s.disc_guard_failed)
-        patch_committed_disc_sector(lba, 0, bytes + 24, 2048);
+        patch_committed_disc_sector(lba, 0, bytes + 24, 2048, allow_file_overlays);
+}
+
+void PSXRecompV4::mod_runtime_patch_mounted_disc_sector(uint64_t mount_token, uint32_t lba,
+                                                       int raw_sector, uint8_t* bytes, uint32_t size) {
+    const auto& s = state();
+    if (!s.disc_enabled) return;
+    patch_committed_disc_sector(lba, raw_sector, bytes, size,
+                                mount_token != 0 && mount_token == s.overlay_generation);
 }
 
 extern "C" void mod_runtime_patch_disc_sector(uint32_t lba, int raw_sector,

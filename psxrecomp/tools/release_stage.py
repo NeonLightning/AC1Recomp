@@ -465,7 +465,8 @@ TOOLCHAIN_PINS = {
                        'linux-gnu-install_only_stripped.tar.gz'),
         'python_sha256': '56817aa976e4886bec1677699c136cb01c1cdfe0495104c0d8ef546541864bbb',
         # tinycc publishes no prebuilt Linux binary, so the packager BUILDS the
-        # pinned, unmodified 0.9.27 source (stage_linux_tcc). SteamOS (Steam
+        # pinned 0.9.27 source with the local non-executable-stack patch
+        # (stage_linux_tcc). SteamOS (Steam
         # Deck) has no compiler and a read-only root, so without it a Deck
         # player's overlays stay interpreted. tcc's own headers cover the
         # freestanding set; the libc headers overlay C needs (stdint, string,
@@ -727,6 +728,42 @@ def adapt_musl_headers_for_tcc(libc_inc):
         f.write(text)
 
 
+def patch_tcc_nonexec_stack(tcc_src):
+    """Make shared objects explicit about using a non-executable stack.
+
+    Unpatched tcc 0.9.27 emits no PT_GNU_STACK for DLLs. Hardened glibc
+    loaders reject that with "cannot enable executable stack as shared object
+    requires" when the runtime loads a generated overlay.
+    """
+    path = os.path.join(tcc_src, 'tccelf.c')
+    with open(path, encoding='utf-8') as f:
+        text = f.read()
+    old_count = '''    else if (file_type == TCC_OUTPUT_DLL)
+        phnum = 3;'''
+    new_count = '''    else if (file_type == TCC_OUTPUT_DLL)
+        phnum = 4;'''
+    old_dynamic = '''    if (dynamic) {
+        ph = &phdr[phnum - 1];
+
+        ph->p_type = PT_DYNAMIC;'''
+    new_dynamic = '''    if (dynamic) {
+        if (!interp) {
+            ph = &phdr[phnum - 2];
+            ph->p_type = PT_GNU_STACK;
+            ph->p_flags = PF_R | PF_W;
+            ph->p_align = 16;
+        }
+        ph = &phdr[phnum - 1];
+
+        ph->p_type = PT_DYNAMIC;'''
+    if text.count(old_count) != 1 or text.count(old_dynamic) != 1:
+        _die('%s no longer has the expected tcc 0.9.27 DLL layout; '
+             're-check the non-executable-stack patch' % path)
+    text = text.replace(old_count, new_count).replace(old_dynamic, new_dynamic)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(text)
+
+
 def stage_linux_tcc(toolchain, dl_cache, pins, log=print):
     """Build the pinned TinyCC source and stage it with musl's libc headers as
     overlay_toolchain/tcc/: tcc, libtcc1.a, include/ (tcc's), libc-include/
@@ -743,6 +780,7 @@ def stage_linux_tcc(toolchain, dl_cache, pins, log=print):
     top = 'tcc-' + pins['tcc_version']
     _extract_tar_top_level(src, work, top)
     tcc_src = os.path.join(work, top)
+    patch_tcc_nonexec_stack(tcc_src)
     inst = os.path.join(work, 'inst')
     cc = os.environ.get('CC', 'cc')
     _run_build(['./configure', '--prefix=' + inst, '--cc=' + cc,
@@ -752,7 +790,8 @@ def stage_linux_tcc(toolchain, dl_cache, pins, log=print):
     # (it uses __malloc_hook, removed in glibc 2.34: Ubuntu 24.04 fails at
     # lib/bcheck.c:738). libtcc1.a keeps every other object. Unconditional,
     # so every build host produces the same bundle.
-    _run_build(['make', '-j%d' % (os.cpu_count() or 2), 'BCHECK_O='], tcc_src, 'tcc build')
+    jobs = int(os.environ.get('BUILD_JOBS', os.cpu_count() or 2))
+    _run_build(['make', '-j%d' % jobs, 'BCHECK_O='], tcc_src, 'tcc build')
     _run_build(['make', 'install', 'BCHECK_O='], tcc_src, 'tcc install')
 
     musl = get_pinned_archive(pins['musl_url'], pins['musl_sha256'],
@@ -1054,7 +1093,7 @@ def stage_mods(build_path, stage, runtime_target=None, catalog_manifest=None,
     mods_src = os.path.join(build_path, 'mods')
     if not os.path.isdir(os.path.join(mods_src, 'bundled')):
         _die('no mod catalog staged at %s - build the runtime target first (the '
-             'framework stages both its own mods/builtin/packages and the '
+             'framework stages both its own runtime/features/builtin/packages and the '
              "title's packages into <exe-dir>/mods/bundled at build time; see "
              'docs/MOD_PACKAGES.md and bead beads-eio.3.101)'
              % os.path.join(mods_src, 'bundled'))
@@ -1100,7 +1139,7 @@ def stage_mods(build_path, stage, runtime_target=None, catalog_manifest=None,
             want |= {d for d in os.listdir(pkgs)
                      if os.path.isdir(os.path.join(pkgs, d))}
             origin = origin or 'source trees'
-    # A --mod-source tree (the framework's mods/builtin, typically) lists every
+    # A --mod-source tree (the framework's runtime/features/builtin, typically) lists every
     # builtin; the ones this title declined with EXCLUDE_BUILTIN_MODS are
     # meant to be absent, not missing.
     want -= excluded

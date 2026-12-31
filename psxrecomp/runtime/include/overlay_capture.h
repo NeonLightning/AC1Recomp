@@ -69,6 +69,11 @@ int overlay_capture_count(void);
  * being executed) at a coherent (not-loading) moment. Enabled by main()
  * when [runtime] overlay_autocompile_cmd is configured. */
 void overlay_autocapture_set_enabled(int on);
+/* Start measuring live fallback demand only after a mapped load. */
+void overlay_autocapture_set_gameplay(int on);
+/* Called on initialization only. Returns true if the latest capture is the
+ * same verified snapshot and needs no startup compilation either. */
+int overlay_autocapture_prepared(uint64_t signature);
 void overlay_autocapture_tick(void);
 /* Join any in-flight atomic writer before the final shutdown snapshot. */
 void overlay_autocapture_shutdown(void);

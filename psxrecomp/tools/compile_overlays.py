@@ -3520,6 +3520,7 @@ def print_generated_c_audit(load_addr: int, size: int, crc32: int,
 # load_dispatch_preamble(); patch_generated_c() reads this global.
 DISPATCH_PREAMBLE = None
 _runtime_jobs = 1
+_mapped_windows_build = False
 _runtime_clang = None
 PREAMBLE_INC_NAME = "overlay_dispatch_preamble.c.inc"
 
@@ -6038,6 +6039,10 @@ def compile_fragment_batch(requested_entries, data: bytes, load_addr: int,
         # this region_start.
         key = fragment_shard_key(frag_ids, manifest_provenance)
         dll_path = os.path.join(cache_dir, f'{phys_addr:08X}_{key:08X}{overlay_ext()}')
+        # Only the generated identity tells us which fragment this is.
+        # A deferred result contributes no coverage and is never memoized.
+        if not prewarm_selected(args, dll_path):
+            return None, 'prewarm-deferred'
         if not args.force:
             cache_status = cached_shard_manifest_status(
                 dll_path, overlay_abi_tag(args.runtime_include, args.flavor),
@@ -6335,9 +6340,10 @@ def _compile_dll_direct(c_path: str, out_dll: str, include_dirs: list[str],
             message = (exc.stderr or exc.stdout or b'').decode(errors='replace')
             print(f'  SPLIT OVERLAY COMPILE ERROR (exit {exc.returncode}):\n{message}')
             return False
-    # The runtime serializes publication by region. Parallelize within
-    # large Linux shards without changing candidate admission or pair IDs.
-    if object_cache is None and sys.platform.startswith('linux') and _runtime_jobs > 1:
+    # Parallelize independent units only. One owner still links and
+    # publishes each verified pair. Windows opts in for mapped builds.
+    if object_cache is None and _runtime_jobs > 1 and (sys.platform.startswith('linux') or
+            (sys.platform=='win32' and _mapped_windows_build)):
         try:
             from aot_compiler_cache import compile_runtime_overlay
             local_flags = flags
@@ -6389,7 +6395,7 @@ def compile_dll(c_path: str, out_dll: str, include_dirs: list[str],
                 publication_result: dict | None = None,
                 candidate_cap: int | None = None,
                 manifest_provenance: str | None = None,
-                object_cache=None) -> bool:
+                object_cache=None, extend_primary: bool = False) -> bool:
     """Publish a shard only after all of its artifacts are complete.
 
     GCC and tcc write their output incrementally. If the process is interrupted
@@ -6455,7 +6461,7 @@ def compile_dll(c_path: str, out_dll: str, include_dirs: list[str],
                 staged, staged_ranges, final_out,
                 preserve_existing=preserve_existing_pair,
                 expected_existing_abi=expected_existing_abi,
-                candidate_cap=candidate_cap)
+                candidate_cap=candidate_cap, extend_primary=extend_primary)
             if publication_result is not None:
                 publication_result['published'] = published
         except ShardCandidateCapacityError as exc:
@@ -6649,6 +6655,76 @@ def cache_candidate_capacity_snapshot(
     with _exclusive_file_lock(capacity_lock):
         recover_candidate_namespace(cache_dirs)
         return cache_candidate_inventory(cache_dirs, expected_abi)
+
+
+def _manifest_capacity_headroom(cache_dirs: list[str], candidate_cap: int) -> bool:
+    """Prove *lack of saturation* only, under the capacity lock.
+
+    Count every candidate filename and every F in every tier and segment.
+    No basename suppression, ABI filtering, false-positive rejection or
+    deduplication can make the real inventory larger. An R of length n
+    touches at most 1 + ceil((n-1)/4096) pages even when unaligned. Sum
+    those individually. Never use this bound for admission, publication,
+    symbol lookup, fragment selection or a positive saturation decision.
+    """
+    files = rows = links = 0
+    ext = overlay_ext()
+    canonical = re.compile(
+        rf'^[0-9A-Fa-f]{{8}}_[0-9A-Fa-f]{{8}}{re.escape(ext)}$')
+    for directory in cache_dirs:
+        try:
+            names = os.listdir(directory)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return False
+        for name in names:
+            if not canonical.fullmatch(name):
+                continue
+            files += 1
+            if files >= RUNTIME_CACHE_FILE_CAP:
+                return False
+            path = os.path.join(directory, name[:-len(ext)] + '.ranges')
+            try:
+                with open(path, 'rb') as source:
+                    data = source.read(4 * 1024 * 1024 + 1)
+                if len(data) > 4 * 1024 * 1024:
+                    return False
+                for line in data.split(b'\n'):
+                    fields = line.split()
+                    if not fields:
+                        continue
+                    if fields[0] == b'F':
+                        rows += 1
+                    elif fields[0] == b'R':
+                        if len(fields) != 3 or len(fields[2]) > 8:
+                            return False
+                        size = int(fields[2], 16)
+                        if size < 1:
+                            return False
+                        links += 1 + (size + 4094) // 4096
+            except (OSError, ValueError):
+                return False
+            # Raw F capacity is twice candidate capacity.
+            if rows >= candidate_cap or links >= 16 * candidate_cap:
+                return False
+    return rows < candidate_cap
+
+
+def _live_probe_has_headroom(dll_path: str, candidate_cap: int) -> bool:
+    if os.environ.get('PSX_OVERLAY_LIVE_AUTOCOMPILE') != '1':
+        return False
+    lock, dirs = _candidate_capacity_namespace(dll_path)
+    with _exclusive_file_lock(lock):
+        recover_candidate_namespace(dirs)
+        return _manifest_capacity_headroom(dirs, candidate_cap)
+
+
+def _fragment_capacity_probe(dll_path: str, expected_abi: int | None,
+                             candidate_cap: int) -> tuple[bool, int | None]:
+    if _live_probe_has_headroom(dll_path, candidate_cap):
+        return False, None
+    return cache_candidate_capacity_full(dll_path, expected_abi, candidate_cap)
 
 
 def cache_candidate_capacity_full(dll_path: str, expected_abi: int | None,
@@ -7092,8 +7168,35 @@ def preflight_shard_candidate_capacity(
             total, counts, *usage, len(func_ids), candidate_cap)
 
 
+# Thousands of valid pairs may be checked per live invocation. Only orphan
+# cleanup may use this directory hint. Recovery of a writer's journal always
+# performs its own lookup under the pair lock, even on an unchanged directory.
+_debris_lock = threading.Lock()
+_debris_inventory = {}
+
+
 def _cleanup_old_pair_debris(dll_path: str) -> None:
-    for path in glob.glob(os.path.abspath(dll_path) + '.pair-txn.*.old-*'):
+    dll = os.path.abspath(dll_path)
+    directory, filename = os.path.split(dll)
+    try:
+        info = os.stat(directory)
+        stamp = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+        with _debris_lock:
+            known = _debris_inventory.get(directory)
+            if known is None or known[0] != stamp:
+                owners = frozenset(os.path.normcase(name.rsplit('.pair-txn.', 1)[0])
+                                   for name in os.listdir(directory)
+                                   if '.pair-txn.' in name and '.old-' in name)
+                if len(_debris_inventory) >= 64:
+                    _debris_inventory.clear()
+                _debris_inventory[directory] = (stamp, owners)
+            else:
+                owners = known[1]
+        if os.path.normcase(filename) not in owners:
+            return
+    except OSError:
+        pass  # Keep the ordinary targeted cleanup on a failed directory read.
+    for path in glob.glob(glob.escape(dll) + '.pair-txn.*.old-*'):
         _best_effort_unlink(path)
 
 
@@ -7197,10 +7300,41 @@ def announce_published_shard(dll: str) -> None:
     print(f'PSX_SHARD_PUBLISHED {os.path.abspath(dll)}', flush=True)
 
 
+def _strict_primary_extension(previous: str, proposed: str, segment: int) -> bool:
+    """Offline Full setup may add entries, never change existing identities."""
+    if any(manifest_declares_supplemental_provenance(m) for m in (previous, proposed)):
+        return False
+    old_id, old = parse_runtime_shard_manifest(previous, expected_segment=segment)
+    new_id, new = parse_runtime_shard_manifest(proposed, expected_segment=segment)
+    if old_id is None or new_id is None or old_id == new_id or len(old) >= len(new):
+        return False
+    # Preserve the exact address, code CRC, range order and relative order
+    # of every prior entry. A collision or a different root cannot replace it.
+    previous_entries = {entry for entry, _crc, _spans in old}
+    return [row for row in new if row[0] in previous_entries] == old
+
+
+def _can_extend_primary_locked(dll, ranges, staged_dll, staged_ranges, expected_abi):
+    if expected_abi is None or any(os.path.islink(path) for path in
+            (dll, ranges, staged_dll, staged_ranges)):
+        return False
+    try:
+        with open(ranges, encoding="ascii", newline="") as f:
+            previous = f.read()
+        with open(staged_ranges, encoding="ascii", newline="") as f:
+            proposed = f.read()
+        segment = cache_dir_segment(os.path.dirname(dll))
+        return (_strict_primary_extension(previous, proposed, segment) and
+                _runtime_valid_shard_pair_locked(staged_dll, staged_ranges, expected_abi))
+    except (OSError, UnicodeError):
+        return False
+
+
 def publish_shard_pair(staged_dll: str, staged_ranges: str,
                        final_dll: str, preserve_existing: bool = False,
                        expected_existing_abi: int | None = None,
-                       candidate_cap: int | None = None) -> bool:
+                       candidate_cap: int | None = None,
+                       extend_primary: bool = False) -> bool:
     """Commit a staged pair, optionally preserving a valid concurrent winner.
 
     Region DLL names are keyed only by whole-region CRC. Two processes can
@@ -7208,7 +7342,8 @@ def publish_shard_pair(staged_dll: str, staged_ranges: str,
     poorer writer must not overwrite a richer pair after that richer process
     has used its own result to suppress fragment repair. First valid publisher
     wins, while each process's post-pass re-reads the actual winner and emits
-    any exact-demand fragments it still lacks.
+    any exact-demand fragments it still lacks. Only a pinned offline upgrade
+    can replace the existing pair with a verified ordered extension.
     """
     dll, ranges, _lock, journal_path = _shard_pair_paths(final_dll)
     token = uuid.uuid4().hex
@@ -7249,7 +7384,10 @@ def publish_shard_pair(staged_dll: str, staged_ranges: str,
             _recover_shard_pair_locked(dll)
             if (preserve_existing and _runtime_valid_shard_pair_locked(
                     dll, ranges, expected_existing_abi)):
-                return False
+                if (not extend_primary or candidate_cap is None or
+                        not _can_extend_primary_locked(
+                            dll, ranges, staged_dll, staged_ranges, expected_existing_abi)):
+                    return False
             if candidate_cap is not None:
                 capacity_error = _candidate_capacity_projection_error(
                     total, counts, projected, projected_raw,
@@ -7798,6 +7936,49 @@ def write_static_outputs(static_out: str, parts: list, variants: list,
 
 
 
+def prewarm_keys(path):
+    """Limit offline scheduling to reviewed image and fragment identifiers."""
+    with open(path, 'rb') as stream:
+        raw = stream.read(128 * 1024 + 1)
+    if len(raw) > 128 * 1024:
+        raise ValueError('oversized prewarm selection')
+    keys = json.loads(raw)
+    if (not isinstance(keys, list) or not 0 < len(keys) <= 4096 or
+            any(not isinstance(key, str) or
+                not re.fullmatch(r'[0-9A-F]{8}_[0-9A-F]{8}', key)
+                for key in keys) or len(set(keys)) != len(keys)):
+        raise ValueError('invalid prewarm selection')
+    return frozenset(keys)
+
+
+def prewarm_primaries(views, targets):
+    """Limit a primary-only job after building the complete call index.
+
+    Keep every view with the requested physical address and image checksum.
+    Different segments or dispatch evidence can share the same cache key.
+    Never silently treat a listed fragment as a completed primary.
+    """
+    if not targets:
+        raise ValueError('missing primary selection')
+    pending = set(targets)
+    chosen = []
+    for cap in views:
+        region = int(cap['load_addr'], 16) & 0x1FFFFFFF
+        crc = binascii.crc32(base64.b64decode(cap['bytes_b64'])) & 0xFFFFFFFF
+        key = f'{region:08X}_{crc:08X}'
+        if key in targets:
+            chosen.append(cap)
+            pending.discard(key)
+    if pending:
+        raise ValueError('no primary capture for ' + min(pending))
+    return chosen
+
+
+def prewarm_selected(args, dll_path):
+    allowed = getattr(args, 'prewarm_targets', None)
+    return allowed is None or os.path.splitext(os.path.basename(dll_path))[0] in allowed
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -7894,7 +8075,49 @@ def main():
                     help='boot PS-X EXE whose jal targets count as cross-image '
                          'call evidence (default: [game] exe resolved against '
                          'the game.toml directory, then --project-root)')
+    ap.add_argument('--stop-on-input', action='store_true',
+                    help='Launcher pipe. Stop safely at the next job boundary on input or EOF.')
+    ap.add_argument('--prewarm-seconds', type=int, default=0,
+                    help='Optional soft budget for first-run overlay work. Finish the current job.')
+    ap.add_argument('--prewarm-list', metavar='FILE',
+                    help='Offline only. Build the selected region and fragment IDs.')
+    ap.add_argument('--prewarm-primaries', action='store_true',
+                    help='Offline only. Require a primary-only selection and skip interior searches.')
+    ap.add_argument('--prewarm-extend', action='store_true',
+                    help='Offline Full setup only. Accept verified additions to a primary library.')
     args = ap.parse_args()
+    if args.prewarm_primaries and (args.prewarm_list is None or args.prewarm_extend):
+        ap.error('--prewarm-primaries requires --prewarm-list without --prewarm-extend')
+    if args.prewarm_extend and (args.prewarm_list is None or args.compiler!='gcc' or
+                                not (sys.platform.startswith('linux') or sys.platform=='win32')):
+        ap.error('--prewarm-extend requires a pinned Linux or Windows compiler selection')
+    args.prewarm_targets = None
+    if args.prewarm_list is not None:
+        if (args.force or args.static or args.force_interior or args.only_region or
+                args.check or os.environ.get('PSX_OVERLAY_LIVE_AUTOCOMPILE') == '1'):
+            ap.error('--prewarm-list requires an ordinary offline cache build')
+        try:
+            args.prewarm_targets = prewarm_keys(args.prewarm_list)
+        except (OSError, ValueError) as exc:
+            ap.error(f'invalid --prewarm-list: {exc}')
+    stop_requested = threading.Event()
+    if args.stop_on_input:
+        def wait_for_stop():
+            try:
+                os.read(0, 1)
+            except OSError:
+                pass
+            stop_requested.set()
+        threading.Thread(target=wait_for_stop, daemon=True).start()
+    deadline = time.monotonic() + args.prewarm_seconds if args.prewarm_seconds > 0 else None
+
+    def check_prewarm_stop():
+        if stop_requested.is_set():
+            raise SystemExit(3)
+        if deadline and time.monotonic() >= deadline:
+            raise SystemExit(4)
+
+    check_prewarm_stop()
     object_cache = None
     if args.release_object_cache:
         from pathlib import Path
@@ -7993,7 +8216,9 @@ def main():
 
     # Load the shard link-contract preamble from runtime/include up front (hard
     # error if absent). Threads/fragments read the module global thereafter.
-    global _runtime_jobs, _runtime_clang
+    global _runtime_jobs, _runtime_clang, _mapped_windows_build
+    _mapped_windows_build = (sys.platform=='win32' and args.prewarm_list is not None
+                             and args.compiler=='gcc' and cache_arch_abi()=='win-x64')
     _runtime_jobs = 1 if args.static else args.jobs
     load_dispatch_preamble(args.runtime_include)
 
@@ -8085,6 +8310,12 @@ def main():
               'view(s) (' + ', '.join(f'{n} {name}' for name, n in
                                       sorted(by_seg.items())) + ')')
     captures = views
+    if args.prewarm_primaries:
+        # Index every donor above, even when this worker publishes one library.
+        try:
+            captures = prewarm_primaries(views, args.prewarm_targets)
+        except (KeyError, TypeError, ValueError) as exc:
+            ap.error(f'invalid primary selection: {exc}')
 
     print(f'Captures: {len(captures)} overlay(s) to process\n')
 
@@ -8129,6 +8360,7 @@ def main():
     # or passed per-region (region_coverage_cache / interior_frag_jobs), so a
     # worker owning a region owns every mutable it touches.
     def _do_capture(cap, region_coverage_cache, interior_frag_jobs, stats):
+        check_prewarm_stop()
         # A capture view compiles in its own segment (§5.7): helpers that name
         # PCs spell them in it, and its shard lives in that segment's cache
         # directory.
@@ -8163,7 +8395,11 @@ def main():
         # entries may become current roots; other entries re-enter as dispatch
         # candidates and require a current exact host. Never reuse prior R host
         # ranges: later roots can repartition the same bytes incompatibly.
-        if not args.static:
+        # A pinned offline selection must replay the same recipient and
+        # donor roots on a cold build and after a partial install. Merging
+        # old entry lists here can change the hosted fragment key. The
+        # coverage check below still reuses matching compiled modules.
+        if not args.static and getattr(args, 'prewarm_targets', None) is None:
             ranges_name = f'{phys_addr:08X}_{crc32:08X}.ranges'
             prior_ranges_path = os.path.join(seg_cache_dir, ranges_name)
             if os.path.exists(prior_ranges_path):
@@ -8204,7 +8440,7 @@ def main():
         # before the PC became dispatch-proven (same filename, stale entry
         # set — the 0x80024548 class), and the fragment pass is the demand-
         # driven recovery path for exactly that.
-        if not args.static:
+        if not args.static and not args.prewarm_primaries:
             # A manual exact demand must not depend on the capture still
             # retaining executed_pcs or on today's classifier assigning the PC
             # DISPATCH_INTERIOR.  That provenance is precisely what
@@ -8224,6 +8460,11 @@ def main():
               + (f'  guard={guard_bytes}B (delay-slot only, not analysed)'
                  if guard_bytes else ''))
         print(f'  seeds: {len(seeds)}  dll: {dll_path}')
+        # Interior jobs have already been queued. A selected fragment can
+        # still need evidence from an image we do not compile in full.
+        if not args.static and not prewarm_selected(args, dll_path):
+            stats.add_skip()
+            return
         print_seed_audit(seed_audit)
 
         demanded_root_entries = walk_root_seed_entries(seeds)
@@ -8242,17 +8483,18 @@ def main():
         # when runtime-callable identities matching THIS byte variant already
         # serve every current walk-root demand. The fragment job was queued
         # above and still repairs any exact interior/static demand independently.
+        primary_ids = None
         if not args.static and not args.force:
             expected_abi = overlay_abi_tag(
                 args.runtime_include, args.flavor)
-            if cap.get('producer') == BIOS_RESIDENT_PRODUCER:
-                # A resident fast-path needs one canonical preloadable bundle;
-                # aggregate fragment coverage is insufficient because the
-                # sidecar names exactly one DLL stem.
+            if args.prewarm_extend or cap.get('producer') == BIOS_RESIDENT_PRODUCER:
+                # Both a pinned Full target and a resident sidecar name a
+                # particular library. A sibling can cover the same function
+                # but may not be present on this destination's loading list.
+                primary_ids = load_shard_func_ids(dll_path, expected_abi)
                 current_entries, _current_ranges = (
                     current_variant_func_id_coverage(
-                        load_shard_func_ids(dll_path, expected_abi),
-                        data, load_addr, size))
+                        primary_ids, data, load_addr, size))
             else:
                 current_entries, _current_ranges = (
                     load_region_current_variant_coverage(
@@ -8393,7 +8635,9 @@ def main():
                         seg_cache_dir, phys_addr,
                         overlay_abi_tag(args.runtime_include, args.flavor))
                     region_coverage_cache[coverage_key] = covered
-                fully_covered = (bool(this_set) and this_set <= covered
+                available = (covered if primary_ids is None else
+                             {(entry, crc) for entry, crc, _ in primary_ids})
+                fully_covered = (bool(this_set) and this_set <= available
                                  and not args.force
                                  and cap.get('producer') !=
                                      BIOS_RESIDENT_PRODUCER)
@@ -8457,6 +8701,7 @@ def main():
                                   compiler=args.compiler, tcc=args.tcc,
                                   func_ids=this_ids,
                                   pair_id=pair_id,
+                                  extend_primary=args.prewarm_extend,
                                   preserve_existing_pair=(
                                       not args.force and
                                       cap.get('producer') !=
@@ -8535,6 +8780,7 @@ def main():
     # interior PC (recovers no host). Isolated => a bad fragment fails alone and
     # never poisons a region's trusted DLL.
     def _do_frags(interior_frag_jobs, stats):
+        check_prewarm_stop()
         # Fragments compile per segment, like region shards (§5.7): a job's
         # PCs, its shards and their directory are its capture view's segment.
         # KSEG0 always runs (as before); the others only when they have jobs.
@@ -8561,7 +8807,7 @@ def main():
         capacity_probe = os.path.join(
             cache_dir, f'00000000_00000000{overlay_ext()}')
         candidate_capacity_exhausted, existing_candidates = \
-            cache_candidate_capacity_full(
+            _fragment_capacity_probe(
                 capacity_probe, expected_abi, runtime_candidate_cap)
         if candidate_capacity_exhausted:
             print(f'  overlay candidate capacity already full: '
@@ -8742,7 +8988,7 @@ def main():
             def strong_singleton_failure(entry, status):
                 nonlocal candidate_capacity_exhausted
                 strong_handled.add(entry)
-                if status.startswith('candidate-capacity:'):
+                if status.startswith(('candidate-capacity:', 'prewarm-deferred')):
                     if status.startswith('candidate-capacity: full'):
                         candidate_capacity_exhausted = True
                     print(f'  fragment 0x{entry:08X} skipped safely: '
@@ -8770,7 +9016,7 @@ def main():
 
             def strong_batch_failure(entries, status):
                 nonlocal candidate_capacity_exhausted
-                if status.startswith('candidate-capacity:'):
+                if status.startswith(('candidate-capacity:', 'prewarm-deferred')):
                     strong_handled.update(entries)
                     if status.startswith('candidate-capacity: full'):
                         candidate_capacity_exhausted = True
@@ -8849,7 +9095,7 @@ def main():
         # coverage loss until the next invocation.
         was_capacity_exhausted = candidate_capacity_exhausted
         candidate_capacity_exhausted, existing_candidates = \
-            cache_candidate_capacity_full(
+            _fragment_capacity_probe(
                 capacity_probe, expected_abi, runtime_candidate_cap)
         if candidate_capacity_exhausted and not was_capacity_exhausted:
             print(f'  overlay candidate capacity reached after strong-root '
@@ -8911,6 +9157,7 @@ def main():
                 sibling['phys_addr'], {})[sibling_index] = tuple(
                     donor_entries[:donor_index_limit])
         for job_index, job in enumerate(merged_jobs):
+            check_prewarm_stop()
             phys_addr = job['phys_addr']
             load_addr = job['load_addr']
             size = job['size']
@@ -8965,7 +9212,7 @@ def main():
 
             def record_fragment_failure(entry, status):
                 nonlocal candidate_capacity_exhausted
-                if status.startswith('candidate-capacity:'):
+                if status.startswith(('candidate-capacity:', 'prewarm-deferred')):
                     if status.startswith('candidate-capacity: full'):
                         candidate_capacity_exhausted = True
                     print(f'  fragment 0x{entry:08X} skipped safely: {status}')
@@ -9016,6 +9263,7 @@ def main():
                     donor_index_drops
 
             def compile_hosted_batch(specs):
+                check_prewarm_stop()
                 return compile_fragment_batch(
                     specs, data, load_addr, size, phys_addr, cache_dir,
                     args, frag_env, toml, job['producer_ranges'],
@@ -9054,7 +9302,7 @@ def main():
                 hosted_rejected.add(_canonical_guest_addr(entry))
                 if status.startswith((
                         'generated-c-audit:', 'hosted-entry-audit:',
-                        'hosted-no-target:', 'candidate-capacity:',
+                        'hosted-no-target:', 'prewarm-deferred', 'candidate-capacity:',
                         'no-generated-output', 'no-func-ids')):
                     stats.add_skip()
                 else:
@@ -9078,7 +9326,7 @@ def main():
                 if status.startswith((
                         'hosted-no-target:',
                         'hosted-entry-audit: compile attempt cap',
-                        'candidate-capacity:', 'no-generated-output',
+                        'prewarm-deferred', 'candidate-capacity:', 'no-generated-output',
                         'no-func-ids')):
                     for _entry in batch:
                         stats.add_skip()
@@ -9102,7 +9350,7 @@ def main():
             if hosted_published:
                 was_capacity_exhausted = candidate_capacity_exhausted
                 candidate_capacity_exhausted, existing_candidates = \
-                    cache_candidate_capacity_full(
+                    _fragment_capacity_probe(
                         capacity_probe, expected_abi, runtime_candidate_cap)
                 if (candidate_capacity_exhausted and
                         not was_capacity_exhausted):
@@ -9160,6 +9408,7 @@ def main():
                     continue
             built = 0
             for a in orphans:
+                check_prewarm_stop()
                 # A preceding orphan can consume the final slot or receive the
                 # first authoritative full verdict.  Stop ordinary toolchain
                 # work immediately while still allowing a later explicit
@@ -9260,12 +9509,14 @@ def main():
                 args.runtime_include)
             capacity_probe = os.path.join(
                 cache_dir, f'00000000_00000000{overlay_ext()}')
-            existing_candidates, candidate_counts = \
-                cache_candidate_capacity_snapshot(
-                    capacity_probe, expected_abi)
-            saturated_single_tier = candidate_capacity_saturated_in_tier(
-                existing_candidates, candidate_counts,
-                runtime_candidate_cap, cache_dir)
+            saturated_single_tier = False
+            if not _live_probe_has_headroom(capacity_probe, runtime_candidate_cap):
+                existing_candidates, candidate_counts = \
+                    cache_candidate_capacity_snapshot(
+                        capacity_probe, expected_abi)
+                saturated_single_tier = candidate_capacity_saturated_in_tier(
+                    existing_candidates, candidate_counts,
+                    runtime_candidate_cap, cache_dir)
             capacity_fixedpoint = (
                 saturated_single_tier and not args.force and
                 not forced_interiors)
@@ -9334,7 +9585,8 @@ def main():
                 for cap in captures_to_process:
                     _do_capture(
                         cap, region_coverage_cache, interior_frag_jobs, stats)
-                _do_frags(interior_frag_jobs, stats)
+                if not args.prewarm_primaries:
+                    _do_frags(interior_frag_jobs, stats)
 
     # B-2: write combined static C file
     if args.static and static_parts:

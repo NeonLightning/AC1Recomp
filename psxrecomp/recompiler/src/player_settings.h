@@ -52,6 +52,11 @@ inline const PlayerSettingSpec kExtraPlayerSettings[] = {
     {"controller","anti_deadzone","Analog anti-deadzone (0-32767)","General",PlayerSettingKind::Integer,0,32767,""},
     {"controller","experimental_jogcon_force_feedback_invert","Invert JogCon force feedback","General",PlayerSettingKind::Boolean,0,1,""},
     {"controller","select_shortcuts","Enable fallback Select shortcuts","General",PlayerSettingKind::Boolean,0,1,""},
+    {"controller","mouse_aim","Mouse aiming (Unity)","General",PlayerSettingKind::Boolean,0,1,""},
+    {"controller","mouse_aim_sensitivity","Mouse aim sensitivity (25-200%)","General",PlayerSettingKind::Integer,25,200,""},
+    {"controller","mouse_left_action","Left mouse action","General",PlayerSettingKind::Integer,0,13,""},
+    {"controller","mouse_right_action","Right mouse action","General",PlayerSettingKind::Integer,0,13,""},
+    {"controller","mouse_middle_action","Middle mouse action","General",PlayerSettingKind::Integer,0,13,""},
 };
 
 inline const char* player_setting_heading(const PlayerSettingSpec& spec) {

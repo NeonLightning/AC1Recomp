@@ -1,6 +1,6 @@
 # Which framework builtin mod packages a runtime target stages.
 #
-# Every builtin under mods/builtin/packages targets game_id "*", so by default
+# Every builtin under runtime/features/builtin/packages targets game_id "*", so by default
 # every title ships every one of them. A title may decline one it does not
 # want -- because it ships its own replacement (WipEout 3's team-mark bezel
 # supersedes the generic file-picker bezel) or because the feature is wrong for
@@ -11,7 +11,7 @@
 # and an exclusion or title-local override of its id fails configure.
 #
 # An excluded package is ABSENT, not hidden: it is never copied into
-# <exe-dir>/mods/bundled, so the launcher cannot list it, no release packager
+# <exe-dir>/features/bundled, so the launcher cannot list it, no release packager
 # can ship it, and a stale state.toml naming it has nothing to reach.
 #
 # Kept in its own file, with no project-mode commands, so that
@@ -20,7 +20,7 @@
 #
 # psx_select_builtin_mod_ids(<out_var>
 #     LABEL     <target name, for messages>
-#     AVAILABLE <ids>...   # package directories under mods/builtin/packages
+#     AVAILABLE <ids>...   # package directories under runtime/features/builtin/packages
 #     [ALLOWLIST <ids>...] # PSX_BUILTIN_MOD_ALLOWLIST, when set
 #     [EXCLUDE   <ids>...] # the target's EXCLUDE_BUILTIN_MODS
 #     [TITLE     <ids>...] # the target's own PRELOADED_MODS_DIR package ids
@@ -112,7 +112,7 @@ function(psx_select_builtin_mod_ids out_var)
         message(FATAL_ERROR
             "EXCLUDE_BUILTIN_MODS for target '${_psxsel_LABEL}' names package(s) "
             "that are not framework builtins:\n    ${_pretty_unknown}\n\n"
-            "The framework's builtin packages (mods/builtin/packages) are:\n"
+            "The framework's builtin packages (runtime/features/builtin/packages) are:\n"
             "    ${_pretty_available}\n\n"
             "An unknown id is an error rather than a no-op: a misspelled exclusion "
             "would leave the package shipping while the CMakeLists reads as though "

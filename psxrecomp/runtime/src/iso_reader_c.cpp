@@ -7,18 +7,25 @@
 #include "host_span_ring.h"
 #include "undub.hpp"
 #include "mod_runtime.h"
+#include <algorithm>
+#include <vector>
 #include <cstdio>
 #include <cstring>
 
 #ifdef AC_CUSTOM_MUSIC
 #include "music.hpp"
 #include "ac_menu_options.hpp"
+#endif
 struct Drive final : GameDisc {
+    uint64_t overlayMount = 0;
+#ifdef AC_CUSTOM_MUSIC
     Music::Player music;
+#endif
 };
 // A state can temporarily mount a second disc. Successful loads close the
 // previous drive, rollback closes the new drive. The newest live mount wins.
-static std::vector<Drive*> musicDrives;
+static std::vector<Drive*> activeDrives;
+#ifdef AC_CUSTOM_MUSIC
 // Preserve only menu edits across launcher-file refreshes and disc remounts.
 static int musicOverrides[AcMenu::Originals - AcMenu::Soundtrack + 1];
 template<class Config, class Visit>
@@ -46,8 +53,8 @@ extern "C" void ac_music_reset_menu() {
 extern "C" int ac_music_menu_option(int id, int value) {
     const char* config = std::getenv("AC1_MUSIC");
     if (!config || *config < '0' || *config > '2' || config[1] != '|' ||
-        musicDrives.empty() || id < AcMenu::Soundtrack || id > AcMenu::Originals) return -1;
-    auto& player = musicDrives.back()->music;
+        activeDrives.empty() || id < AcMenu::Soundtrack || id > AcMenu::Originals) return -1;
+    auto& player = activeDrives.back()->music;
     if (value >= 0) {
         musicOverrides[id - AcMenu::Soundtrack] = value + 1;
         if (id == AcMenu::Soundtrack) {
@@ -62,27 +69,27 @@ extern "C" int ac_music_menu_option(int id, int value) {
     });
     return result;
 }
-#else
-using Drive = GameDisc;
 #endif
+
+#include "ac_preload_drive.inc"
 
 extern "C" {
 
 #ifdef AC_CUSTOM_MUSIC
 int iso_music_menu_enabled(void) {
-    return !musicDrives.empty() && musicDrives.back()->music.menuEnabled();
+    return !activeDrives.empty() && activeDrives.back()->music.menuEnabled();
 }
 
 int iso_music_menu(int16_t *pcm, unsigned frames) {
-    if (musicDrives.empty()) return 0;
-    auto &player = musicDrives.back()->music;
+    if (activeDrives.empty()) return 0;
+    auto &player = activeDrives.back()->music;
     if (pcm) return player.menu(pcm, frames);
     player.leaveMenu();
     return 0;
 }
 
 void iso_music_state(const char* path, int save) {
-    if (!musicDrives.empty()) musicDrives.back()->music.state(path, save != 0);
+    if (!activeDrives.empty()) activeDrives.back()->music.state(path, save != 0);
 }
 
 void iso_music(void* handle, unsigned lba, unsigned ch, int last, int16_t* pcm, unsigned frames) {
@@ -103,8 +110,11 @@ void* iso_open(const char* path) {
     }
 #ifdef AC_CUSTOM_MUSIC
     reader->music.init(musicApply);
-    musicDrives.push_back(reader);
 #endif
+    reader->overlayMount = PSXRecompV4::mod_runtime_disc_overlay_mount(
+        path, reader->GetBinPath(), reader->liveUndub());
+    activeDrives.push_back(reader);
+    AcPreload::attach(reader);
     return reader;
 }
 
@@ -112,10 +122,11 @@ int iso_read_sector(void* handle, uint32_t lba, uint8_t* buffer, int size) {
     if (!handle || !buffer || size < 2048) return 0;
     auto* reader = static_cast<Drive*>(handle);
     const uint64_t span_t0 = host_span_begin();
-    const bool read_ok = mod_runtime_read_disc_extent(lba, 0, buffer, size) || reader->ReadSector(lba, buffer);
+    const bool read_ok = mod_runtime_read_disc_extent(lba, 0, buffer, size) ||
+        AcPreload::read(reader, lba, false, buffer) || reader->ReadSector(lba, buffer);
     host_span_end(HSPAN_DISC_READ, span_t0, lba);   /* a stalled disk shows here, not as an unexplained frame */
     if (!read_ok) return 0;
-    mod_runtime_patch_disc_sector(lba, 0, buffer, 2048);
+    PSXRecompV4::mod_runtime_patch_mounted_disc_sector(reader->overlayMount, lba, 0, buffer, 2048);
     return 1;
 }
 
@@ -123,10 +134,11 @@ int iso_read_raw_sector(void* handle, uint32_t lba, uint8_t* buffer, int size) {
     if (!handle || !buffer || size < 2352) return 0;
     auto* reader = static_cast<Drive*>(handle);
     const uint64_t span_t0 = host_span_begin();
-    const bool read_ok = mod_runtime_read_disc_extent(lba, 1, buffer, size) || reader->ReadRawSector(lba, buffer);
+    const bool read_ok = mod_runtime_read_disc_extent(lba, 1, buffer, size) ||
+        AcPreload::read(reader, lba, true, buffer) || reader->ReadRawSector(lba, buffer);
     host_span_end(HSPAN_DISC_READ, span_t0, lba);
     if (!read_ok) return 0;
-    mod_runtime_patch_disc_sector(lba, 1, buffer, 2352);
+    PSXRecompV4::mod_runtime_patch_mounted_disc_sector(reader->overlayMount, lba, 1, buffer, 2352);
     return 1;
 }
 
@@ -194,9 +206,9 @@ int iso_track_is_audio(void* handle, int track) {
 void iso_close(void* handle) {
     if (!handle) return;
     auto* reader = static_cast<Drive*>(handle);
-#ifdef AC_CUSTOM_MUSIC
-    musicDrives.erase(std::remove(musicDrives.begin(), musicDrives.end(), reader), musicDrives.end());
-#endif
+    activeDrives.erase(std::remove(activeDrives.begin(), activeDrives.end(), reader), activeDrives.end());
+    if (AcPreload::mounted == reader)
+        AcPreload::attach(activeDrives.empty() ? nullptr : activeDrives.back());
     reader->Close();
     delete reader;
 }

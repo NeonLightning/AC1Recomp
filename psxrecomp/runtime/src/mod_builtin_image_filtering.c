@@ -5,7 +5,7 @@
  * (linear vs nearest, the title's [video] antialiasing), texture filtering
  * (nearest / bilinear / xBR, [video] texture_filtering) and FMV
  * reconstruction ([video] fmv_filter) -- is a property of the host renderer,
- * not of any particular disc, so it ships here and mods/builtin/packages/
+ * not of any particular disc, so it ships here and runtime/features/builtin/packages/
  * psx.enhancement.image-filtering targets game_id "*". Default off: the
  * title's [video] keys stay its baseline, and an option left at "Game
  * default" keeps that baseline value (host_enhancements.h). Smoothing is the

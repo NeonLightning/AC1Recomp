@@ -16,7 +16,7 @@ CONFIG_CPP = (ROOT / "recompiler/src/config_loader.cpp").read_text(
 )
 MANIFEST = (
     ROOT
-    / "mods/builtin/packages/psx.presentation.bezel/1.0.0/manifest.toml"
+    / "runtime/features/builtin/packages/psx.presentation.bezel/1.0.0/manifest.toml"
 ).read_text(encoding="utf-8")
 
 assert "video_bezel" not in CONFIG_H
@@ -50,7 +50,7 @@ assert 'file_patterns = "*.png,*.jpg,*.jpeg,*.bmp"' in MANIFEST
 assert 'id = "psx.bezel"' in MANIFEST
 assert not (
     ROOT
-    / "mods/builtin/packages/psx.presentation.bezel/1.0.0/bezel.png"
+    / "runtime/features/builtin/packages/psx.presentation.bezel/1.0.0/bezel.png"
 ).exists()
 
 # The movie paths bypass the VRAM presenter. Each must composite the

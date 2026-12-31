@@ -67,7 +67,7 @@ typedef struct rab_bridge {
     int    half;            /* taps/2                                          */
     float *coeffs;          /* phases*taps, DC-normalized per phase            */
     float *ring;            /* cap_frames*channels, interleaved float          */
-    int64_t cap;            /* ring capacity in frames                         */
+    int64_t cap;            /* storage incl. history                           */
 
     /* SPSC stream position */
     uint64_t in_count;      /* frames ever pushed (monotonic)                  */
@@ -90,6 +90,12 @@ typedef struct rab_bridge {
     int resume_left, resume_total;
     rab_stats stats;
 } rab_bridge;
+
+/* Storage for the filter history does not increase playable headroom.
+ * The pre-write limit retains the original one-frame wrap margin. */
+static inline int64_t rab_push_limit_frames(const rab_bridge *b) {
+    return b->cap - b->half;
+}
 
 /* Fill a config with the locked-in ecosystem defaults. You must still set
  * channels, source_rate and host_rate afterwards. */
@@ -215,6 +221,10 @@ int rab_init(rab_bridge *b, const rab_config *cfg) {
     double cap_ms = cfg->ring_ms;
     if (cap_ms < cfg->target_ms + 40.0) cap_ms = cfg->target_ms + 40.0;
     b->cap = (int64_t)(cfg->source_rate * cap_ms / 1000.0) + cfg->taps + 2;
+    /* The oldest unread output still depends on half - 1 prior frames.
+     * At the write limit, the fractional read cursor can leave an entire
+     * logical ring queued. Keep those past taps outside that queue. */
+    b->cap += b->half - 1;
     b->ring = (float *)calloc((size_t)b->cap * cfg->channels, sizeof(float));
     if (!b->ring) { free(b->coeffs); b->coeffs = NULL; return 7; }
 
@@ -244,12 +254,16 @@ double rab_fill_ms(const rab_bridge *b) {
 }
 
 void rab_push(rab_bridge *b, const int16_t *in, int frames) {
-    int ch = b->cfg.channels;
+    const int ch = b->cfg.channels;
+    const uint64_t cap = (uint64_t)b->cap;
     /* Track fill incrementally — the old per-frame (in_count - out_pos)
      * recompute sat under SDL_LockAudioDevice for every SPU sample and
      * correlated with MotK's post-XA FPS cliff. */
     double fill = (double)b->in_count - b->out_pos;
-    const double cap_lim = (double)(b->cap - 1);
+    const double cap_lim = (double)rab_push_limit_frames(b);
+    /* One ring-index wrap per frame; the old per-frame 64-bit modulo ran for
+     * every pushed sample. */
+    uint64_t w = b->in_count % cap;
     for (int f = 0; f < frames; ++f) {
         if (fill >= cap_lim) {
             /* Overflow emergency: producer outran consumer past the ring. Drop the
@@ -259,18 +273,28 @@ void rab_push(rab_bridge *b, const int16_t *in, int frames) {
             b->stats.overflow_drops++;
             fill -= 1.0;
         }
-        int64_t w = (int64_t)(b->in_count % (uint64_t)b->cap);
-        float *slot = b->ring + w * ch;
-        for (int c = 0; c < ch; ++c) {
-            float sample = (float)in[f * ch + c] * (1.0f / 32768.0f);
+        float *slot = b->ring + (size_t)w * (size_t)ch;
+        if (ch == 2) {
+            float s0 = (float)in[f * 2] * (1.0f / 32768.0f);
+            float s1 = (float)in[f * 2 + 1] * (1.0f / 32768.0f);
             if (b->resume_left > 0) {
                 const float mix = 1.0f - (float)b->resume_left / (float)b->resume_total;
-                sample = b->resume_from[c] + (sample - b->resume_from[c]) * mix;
+                s0 = b->resume_from[0] + (s0 - b->resume_from[0]) * mix;
+                s1 = b->resume_from[1] + (s1 - b->resume_from[1]) * mix;
             }
-            slot[c] = sample;
+            slot[0] = s0;
+            slot[1] = s1;
+        } else {
+            float sample = (float)in[f] * (1.0f / 32768.0f);
+            if (b->resume_left > 0) {
+                const float mix = 1.0f - (float)b->resume_left / (float)b->resume_total;
+                sample = b->resume_from[0] + (sample - b->resume_from[0]) * mix;
+            }
+            slot[0] = sample;
         }
         if (b->resume_left > 0) --b->resume_left;
         b->in_count++;
+        if (++w == cap) w = 0;
         fill += 1.0;
     }
     b->stats.pushed_frames += (uint64_t)frames;
@@ -347,38 +371,66 @@ void rab_resume_after_sink(rab_bridge *b) {
 }
 
 void rab_pull(rab_bridge *b, int16_t *out, int frames) {
-    int ch = b->cfg.channels;
+    const int ch = b->cfg.channels;
+    const int taps = b->cfg.taps;
+    const int phases = b->cfg.phases;
+    const int64_t cap = b->cap;
+    const int half = b->half;
     rab__update_controller(b, frames);
 
     double gstep = 1.0 / (b->cfg.host_rate * 0.003); /* ~3ms fade in/out */
     double step  = b->cur_step;
 
     for (int f = 0; f < frames; ++f) {
-        int64_t i   = (int64_t)floor(b->out_pos);
+        /* out_pos is always >= half-1 > 0, so truncation is floor(). */
+        int64_t i   = (int64_t)b->out_pos;
         double  fr  = b->out_pos - (double)i;
-        int64_t newest_needed = i + b->half;
+        int64_t newest_needed = i + half;
         int     have = b->primed && (newest_needed < (int64_t)b->in_count)
-                       && ((i - b->half + 1) >= 0);
+                       && ((i - half + 1) >= 0);
 
-        float s[2] = {0.0f, 0.0f};
+        float s0 = 0.0f, s1 = 0.0f;
         if (have) {
-            int phase = (int)(fr * b->cfg.phases);
-            if (phase >= b->cfg.phases) phase = b->cfg.phases - 1;
-            const float *cz = b->coeffs + (size_t)phase * b->cfg.taps;
-            for (int k = 0; k < b->cfg.taps; ++k) {
-                int64_t m = i - b->half + 1 + k;
-                const float *sl = b->ring + (m % b->cap) * ch;
-                float w = cz[k];
-                s[0] += w * sl[0];
-                if (ch == 2) s[1] += w * sl[1];
+            int phase = (int)(fr * phases);
+            if (phase >= phases) phase = phases - 1;
+            const float *cz = b->coeffs + (size_t)phase * (size_t)taps;
+            /* One wrap-around lookup per frame; the old per-tap 64-bit
+             * modulo dominated the callback. Reads are contiguous until the
+             * ring wraps (rare: taps << cap). */
+            int idx = (int)((uint64_t)(i - half + 1) % (uint64_t)cap);
+            if (ch == 2) {
+                if (idx + taps <= cap) {
+                    const float *sl = b->ring + (ptrdiff_t)idx * 2;
+                    for (int k = 0; k < taps; ++k) {
+                        const float w = cz[k];
+                        s0 += w * sl[0];
+                        s1 += w * sl[1];
+                        sl += 2;
+                    }
+                } else {
+                    for (int k = 0; k < taps; ++k) {
+                        const float *sl = b->ring + (ptrdiff_t)idx * 2;
+                        const float w = cz[k];
+                        s0 += w * sl[0];
+                        s1 += w * sl[1];
+                        if (++idx == cap) idx = 0;
+                    }
+                }
+                b->last_out[0] = s0;
+                b->last_out[1] = s1;
+            } else {
+                const float *sl = b->ring + idx;
+                for (int k = 0; k < taps; ++k) {
+                    s0 += cz[k] * *sl++;
+                    if (++idx == cap) { idx = 0; sl = b->ring; }
+                }
+                b->last_out[0] = s0;
             }
-            b->last_out[0] = s[0];
-            if (ch == 2) b->last_out[1] = s[1];
             b->out_pos += step;             /* advance only when we consumed */
         } else {
             /* underrun / not yet primed: hold last sample, let gain fade it out */
-            s[0] = b->last_out[0];
-            if (ch == 2) s[1] = b->last_out[1];
+            s0 = b->last_out[0];
+            if (ch == 2) s1 = b->last_out[1];
             if (b->primed && newest_needed >= (int64_t)b->in_count) {
                 /* Rebuild the existing target after a true depletion. Staying
                  * primed here resumes with one tiny block and can starve again
@@ -397,11 +449,18 @@ void rab_pull(rab_bridge *b, int16_t *out, int frames) {
             b->gain -= gstep; if (b->gain < target_gain) b->gain = target_gain;
         }
 
-        for (int c = 0; c < ch; ++c) {
-            double v = (double)s[c] * b->gain * 32768.0;
-            if (v >  32767.0) v =  32767.0;
-            if (v < -32768.0) v = -32768.0;
-            out[f * ch + c] = (int16_t)lrint(v);
+        double g = b->gain * 32768.0;
+        double v0 = (double)s0 * g;
+        if (v0 >  32767.0) v0 =  32767.0;
+        if (v0 < -32768.0) v0 = -32768.0;
+        if (ch == 2) {
+            double v1 = (double)s1 * g;
+            if (v1 >  32767.0) v1 =  32767.0;
+            if (v1 < -32768.0) v1 = -32768.0;
+            out[f * 2 + 0] = (int16_t)lrint(v0);
+            out[f * 2 + 1] = (int16_t)lrint(v1);
+        } else {
+            out[f] = (int16_t)lrint(v0);
         }
     }
     b->stats.pulled_frames += (uint64_t)frames;

@@ -11,6 +11,9 @@
  */
 
 #include "gpu.h"
+#ifdef AC1_MODEL_MODS
+#include "ac_model.h"
+#endif
 #include "gpu_gl_renderer.h"
 #include "mod_texture_banks.h"
 #include "display_scanout.h"
@@ -5537,12 +5540,51 @@ static int ws_local_viewport_divider(int x0, int y0, int x1, int y1,
 }
 
 /* AC combat uses a 320-wide screen-space HUD over GTE world geometry.
- * Compress the HUD around a shared centre before widescreen presentation.
+ * Anchor AC combat instruments in the 320-wide logical display before stretching.
  * Scaling shared endpoints (not widths) keeps adjacent glyphs aligned. */
 static int ws_ac_hud;
 void gpu_ws_set_ac_hud(int on) { ws_ac_hud = on; }
-static void ws_ac_hud_quad(int32_t vx[4]) {
-    for (int i = 0; i < 4; ++i) vx[i] = ws_scale_about(vx[i], 160);
+// Read at GP0 submission, before the GL render thread can replay the draw.
+// Menu art, HUD atlas pages, sprites, blended effects and axis-aligned
+// screen tiles must retain level zero even when precision tracking is off.
+int gpu_ac_world_packet(void) {
+    if (!ws_ac_hud) return 0;
+    unsigned cmd = gp0_cmd_buf[0] >> 24;
+    if ((cmd & 0xe6) != 0x24) return 0;
+    int stride = (cmd & 0x10) ? 3 : 2;
+    if ((gp0_cmd_buf[2] >> 16) == 0x7d10u &&
+        ((gp0_cmd_buf[2+stride] >> 16) & 0x1ffu) == 0x3eu) return 0;
+    if (cmd & 8) {
+        uint32_t a=gp0_cmd_buf[1], b=gp0_cmd_buf[1+stride];
+        uint32_t c=gp0_cmd_buf[1+2*stride], d=gp0_cmd_buf[1+3*stride];
+        uint32_t ab=(a^b)|(c^d), ac=(a^c)|(b^d);
+        if ((!(ab>>16) && !(ac&65535)) || (!(ac>>16) && !(ab&65535))) return 0;
+    }
+    return 1;
+}
+static void ws_ac_hud_quad(int32_t vx[4], const int32_t vy[4]) {
+    // AP and energy occupy the left column. Timer, radar and weapons
+    // occupy the right column. Keep compass and targeting text centered.
+    int pivot = 160;
+    int y = vy[0];
+    // Match complete instrument rows. Moving LOCK glyphs also use this
+    // page and can travel through the outer thirds of the display.
+    int energy = vx[0] == 8 && vx[3] <= 28 && y >= 46 && y <= 204;
+    int ap = (y == 22 && vx[0] >= 32 && vx[3] <= 95) ||
+             (y == 38 && vx[0] >= 8 && vx[3] <= 31);
+    int timer = (y == 16 || y == 24 || y == 40) && vx[0] >= 224;
+    int weapons = (y == 112 || y == 120 || y == 130) && vx[0] >= 224;
+    int radar = vx[0] == 259 && y == 56 && vx[3] == 307;
+    // Project Phantasma uses small directional glyphs for radar contacts.
+    // Match the atlas row and footprint so moving lock text stays centered.
+    unsigned uv = gp0_cmd_buf[2] & 0xffffu;
+    int contact = (gp0_cmd_buf[0] >> 24) == 0x2c &&
+                  uv >= 0xe0a0 && uv <= 0xe0bf &&
+                  vx[0] >= 256 && vx[0] <= 307 && y >= 53 && y <= 104 &&
+                  vx[3] - vx[0] == 5 && vy[3] - y == 3;
+    if (energy || ap) pivot = 0;
+    else if (timer || weapons || radar || contact) pivot = 320;
+    for (int i = 0; i < 4; ++i) vx[i] = ws_scale_about(vx[i], pivot);
 }
 
 static void gp0_exec_mono_quad(void) {
@@ -5554,7 +5596,7 @@ static void gp0_exec_mono_quad(void) {
     /* Energy bar and compass backing. Leave world and full-screen quads alone. */
     if (ws_ac_hud && (gp0_cmd_buf[0] == 0x283250a0u || gp0_cmd_buf[0] == 0x283c9646u ||
                       gp0_cmd_buf[0] == 0x2a101010u) && ws_active())
-        ws_ac_hud_quad(vx);
+        ws_ac_hud_quad(vx, vy);
     if (vx[0] == vx[2] && vx[1] == vx[3] && vy[0] == vy[1] && vy[2] == vy[3] &&
         ws_local_viewport_divider(vx[0], vy[0], vx[1], vy[2], color, semi_trans)) {
         gr_wide_disable_target();
@@ -5906,7 +5948,7 @@ static void gp0_exec_textured_quad(void) {
 
     /* The radar, compass, text and gauge share a texture page and palette. */
     if (ws_ac_hud && clut == 0x7d10u && tpage == 0x3eu && ws_active())
-        ws_ac_hud_quad(vx);
+        ws_ac_hud_quad(vx, vy);
 
     /* Widescreen: tagged billboard quads carry CPU-computed pixel offsets the
      * GTE squash never saw — re-squash every X around the prim's anchor. */
@@ -7895,6 +7937,15 @@ static void gp0_execute_command(void) {
 }
 
 static void gp0_dispatch_command(uint8_t opcode) {
+#ifdef AC1_MODEL_MODS
+    if (ac_model_enabled && opcode >= 0x20 && opcode <= 0x3f &&
+        ac_model_face(gp0_cmd_source_addr, gp0_cmd_buf, gp0_words_needed, draw_offset_x, draw_offset_y)) {
+        /* Even a replaced polygon updates the guest texture page latch. */
+        if (opcode & 4u)
+            set_tpage_from_poly((uint16_t)(gp0_cmd_buf[(opcode & 16u) ? 5 : 4] >> 16));
+        return;
+    }
+#endif
     switch (opcode) {
         case 0x00:
         case 0x01:
@@ -8182,7 +8233,15 @@ static void gpu_write_gp0_body(uint32_t val) {
         int32_t x, y;
         parse_vertex(val, &x, &y);
         /* Lock box and radar lines use the same HUD coordinates. */
-        if (ws_ac_hud && ws_active()) x = ws_scale_about(x, 160);
+        if (ws_ac_hud && ws_active()) {
+            // The outline and blinking radar contacts use different colors.
+            // Use one pivot for the entire strip, including edge vertices.
+            static int radar_strip;
+            if (!polyline_has_prev)
+                radar_strip = x >= 259 && x <= 307 && y >= 56 && y <= 104 &&
+                              polyline_color != 0x1954;
+            x = ws_scale_about(x, radar_strip ? 320 : 160);
+        }
         x += draw_offset_x; y += draw_offset_y;
         if (polyline_has_prev &&
             !psx_gpu_line_oversize(polyline_prev_x, polyline_prev_y, x, y)) {

@@ -26,6 +26,8 @@ from typing import Optional
 
 DEFAULT_REPO = "RetroPortingToolKit/RetroPorting-Toolchains"
 PACK_ID = "cmake-clang-v1"
+# The AC release stager sets this only in its indexed SDK.
+BUNDLED_TOOLCHAIN_ONLY = False
 
 _ASSET = {
     "linux-x64": "cmake-clang-v1-linux-x64.zip",
@@ -474,6 +476,27 @@ def find_cached_pack(min_version: str = "") -> Optional[Path]:
 def resolve_toolchain_bin(
     project_root: Optional[Path] = None, *, min_version: str = ""
 ) -> Optional[Path]:
+    if BUNDLED_TOOLCHAIN_ONLY and sys_platform_is_windows():
+        # Managed setup materializes a writable project elsewhere. Its
+        # adapter names the read-only installation's toolchain explicitly.
+        if os.environ.get("RECOMPLAUNCHER_DATA"):
+            override = os.environ.get("RETCOMM_TOOLCHAIN_DIR")
+            if not override:
+                return None
+            root = Path(override)
+        elif project_root is not None:
+            root = project_root / "toolchain"
+        else:
+            return None
+        required = ("cmake", "ninja", "clang", "clang++", "llvm-ar", "llvm-ranlib", "ld.lld")
+        for name in required:
+            tool = root / "bin" / (name + ".exe")
+            if not tool.is_file() or not tool.stat().st_size:
+                return None
+        python = root / "python" / "python.exe"
+        if not python.is_file() or not python.stat().st_size or not read_pack_version(root):
+            return None
+        return root / "bin" if pack_satisfies_min(root, min_version) else None
     for env_root in env_toolchain_roots():
         root = unwrap_pack_root(env_root)
         if pack_root_looks_usable(root) and pack_satisfies_min(root, min_version):
@@ -549,7 +572,7 @@ def activate_toolchain_bin(bin_dir: Path, log=None) -> None:
     pack_s = str(pack_root)
     deps_root = pack_root / "deps"
     os.environ["RETCOMM_TOOLCHAIN_DIR"] = pack_s
-    if "PSXRECOMP_TOOLCHAIN_DIR" not in os.environ:
+    if BUNDLED_TOOLCHAIN_ONLY or "PSXRECOMP_TOOLCHAIN_DIR" not in os.environ:
         os.environ["PSXRECOMP_TOOLCHAIN_DIR"] = pack_s
     if (deps_root / "include" / "zlib.h").is_file():
         os.environ["ZLIB_ROOT"] = str(deps_root)
@@ -986,6 +1009,14 @@ def ensure_toolchain(
         return Path(resolved[0]).parent
 
     need = min_version or default_min_version()
+    if BUNDLED_TOOLCHAIN_ONLY:
+        # Process-local use only. Never install a second copy, touch the
+        # user's persistent PATH, heal shared caches or fetch from GitHub.
+        existing = resolve_toolchain_bin(project_root, min_version=need)
+        if not existing or not toolchain_bin_runs(existing, log=log):
+            raise RuntimeError("Bundled build tools are unavailable. Restore the complete package.")
+        activate_toolchain_bin(existing, log=log)
+        return existing
     if is_windows_store_python() and log:
         log(
             "Warning: Microsoft Store Python redirects AppData writes. "

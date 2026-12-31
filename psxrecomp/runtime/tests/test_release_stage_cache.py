@@ -270,7 +270,7 @@ class ModCatalogStagingTest(unittest.TestCase):
         return src
 
     def test_excluded_builtins_are_not_missing(self):
-        # Add-ModCatalog hands the framework's mods/builtin over as a
+        # Add-ModCatalog hands the framework's runtime/features/builtin over as a
         # --mod-source; the builtins the title declined with
         # EXCLUDE_BUILTIN_MODS must count as absent, not as missing.
         self._exclude('psx.enhancement.fast-loading', 'psx.presentation.bezel')
@@ -375,6 +375,7 @@ class ToolchainStagingTest(unittest.TestCase):
         for d in (self.tools, self.include, self.bios, self.recomp, self.mingw):
             os.makedirs(d, exist_ok=True)
         touch(os.path.join(self.tools, 'compile_overlays.py'))
+        touch(os.path.join(self.tools, 'aot_compiler_cache.py'))
         touch(os.path.join(self.tools, 'bios_module_build.py'))
         touch(os.path.join(self.include, 'overlay_api.h'))
         # The BIOS module builder reads the codegen hash from this header, so a
@@ -425,6 +426,8 @@ class ToolchainStagingTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(
             self.stage, 'overlay_toolchain', 'include',
             'overlay_dispatch_preamble.c.inc')))
+        self.assertTrue(os.path.isfile(os.path.join(
+            self.stage, 'overlay_toolchain', 'aot_compiler_cache.py')))
         self.assertTrue(os.path.isfile(os.path.join(
             self.stage, 'overlay_toolchain', 'bios', 'SCPH1001.toml')))
         self.assertTrue(os.path.isfile(os.path.join(

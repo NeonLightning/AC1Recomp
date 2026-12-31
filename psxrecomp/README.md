@@ -780,9 +780,7 @@ backend), with a small interpreter as the correctness fallback until it is. Full
 story in [`docs/EXECUTION_MODEL.md`](docs/EXECUTION_MODEL.md); component-level
 detail in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CLAUDE.md`](CLAUDE.md) for the
-development rules, and [`docs/internal/`](docs/internal/) for the phased plans
-and deep design notes (`PLAN.md`, `FAITHFUL_TIMING_PLAN.md`, …).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development rules.
 
 ## Load Times
 

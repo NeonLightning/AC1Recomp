@@ -51,6 +51,17 @@ int  autocompile_toolchain_available(void);
 
 /* 1 while a compile process is running. */
 int  autocompile_busy(void);
+/* Real compiler work observed since the last request, for UI reporting only. */
+int  autocompile_has_work(void);
+int  autocompile_work_running(void);
+int autocompile_running(void);
+/* Owner thread only. Stop a stalled mapped build and account published pairs.
+ * A normal live compile, even if active, is never a cancellation target. */
+int autocompile_cancel_mission(void);
+/* Windows paths are UTF-8. The interpreter path must be absolute. */
+int autocompile_request_mission(const char *python, const char *script,
+                                const char *project, const char *runtime,
+                                unsigned request, int combat_only, unsigned revision);
 
 /* Owner-thread startup/teardown gate. Sealing rejects any child, worker or
  * queued publication; callers must join/discard with shutdown first. */

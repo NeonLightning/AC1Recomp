@@ -123,7 +123,7 @@ def main():
                 serial = GAMES[args.game].replace('-', '_')
                 if (serial[:-2]+'.'+serial[-2:]).encode() not in boot:
                     raise ValueError('Disc does not match the selected US game')
-            folder = ROOT/'build/linux/mods'/game_dir/'dump/fmv'
+            folder = ROOT/'build/linux/replacements'/game_dir/'dump/fmv'
             if args.launcher_output:
                 folder = args.launcher_output
                 if folder.parent.parent.name != game_dir:

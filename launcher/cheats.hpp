@@ -1,5 +1,6 @@
 #pragma once
 #include "disc_revision.hpp"
+#include "hard_lock.hpp"
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
@@ -16,7 +17,7 @@ struct Profile {
 constexpr unsigned common = Credits|Armor|Energy|Ammo|Parts;
 constexpr Profile profiles[] = {
     {"SCUS-94182",0x39ca4,0x31a94,0x40fbe,0x4128a,0x1a2818,0,common|Plus|Time|Weak},
-    {"SLUS-00670",0x3bcd0,0x342f0,0x42506,0x427d8,0x1e2f40,0x734f0,common},
+    {"SLUS-00670",0x3bcd0,0x342f0,0x42506,0x427d8,0x1e2f40,0x1d1e80,common},
     {"SLUS-01030",0x3ea74,0x36fec,0x451ae,0x45480,0x1e73b0,0x1d8d70,common|Weak}
 };
 
@@ -56,24 +57,32 @@ struct Session {
         }
         if (flags & Plus) set(0x39d20,1);
         if (flags & Parts) {
-            // Only ownership bytes. Leave reserved slots and equipped indices alone.
+            // Only ownership bytes. Never overwrite an equipped index.
             auto give = [ram,this](unsigned first,unsigned last) {
                 for (auto i=first;i<=last;i++) if (!ram[p->inventory+i]) ram[p->inventory+i]=1;
             };
             if (original) {
                 give(0,147);
             } else if (arenaGame) {
-                give(0,14); give(18,22); give(29,29); give(31,37); give(43,50);
-                give(52,52); give(54,55); give(57,59); give(64,67); give(69,70);
-                give(72,77); give(80,85); give(93,101); give(108,118); give(123,135);
-                give(144,150); give(157,180); give(185,193); give(197,204);
-                give(209,214); give(219,242); give(243,247);
+                // Earlier grants exposed three placeholders. The arm and
+                // FCS entries stall Sell. Repair old inventories in memory
+                // only while this cheat is active, also after a state load.
+                ram[p->inventory+52] = 0;
+                ram[p->inventory+82] = 0;
+                ram[p->inventory+123] = 0;
+                give(0,14); give(18,22); give(29,37); give(41,50);
+                give(53,59); give(61,67); give(69,77); give(79,81); give(83,85);
+                give(93,101); give(108,118); give(124,136); give(143,150);
+                give(157,181); give(185,193); give(197,204); give(209,214);
+                give(218,247);
             } else {
-                give(0,9); give(18,20); give(29,36); give(41,49);
-                give(53,53); give(56,59); give(61,61); give(63,67);
-                give(69,72); give(74,76); give(80,81); give(83,83);
+                // The 160 selectable Project Phantasma parts include eight
+                // additional items confirmed in the shop's Sell list.
+                give(0,10); give(18,21); give(29,36); give(41,49);
+                give(53,59); give(61,61); give(63,67);
+                give(69,72); give(74,76); give(79,81); give(83,84);
                 give(93,101); give(108,117); give(124,135);
-                give(143,149); give(157,171); give(174,177);
+                give(143,149); give(157,172); give(174,178);
                 give(184,192); give(196,203); give(208,210); give(217,240);
             }
         }
@@ -93,8 +102,20 @@ struct Session {
         }
         if (!active) return;
         if (flags & Energy) set(p->energy, enMax>=10000 && enMax<=65000 ? enMax : 28000);
-        const bool arena = !original && (arenaGame ? read(0x7bbae)==0x1040 : read(0x41578)==1);
+        bool arena = arenaGame && read(0x7bbae)==0x1040;
         if (arenaGame && !arena && read(0x7b7ca)!=0x1040) return;
+        if (!original && !arenaGame) {
+            if (!(flags & Armor) || std::strcmp(p->serial,"SLUS-00670")) return;
+            // The PP mission also sets the old Arena flag during combat.
+            // Require one verified player actor before touching either slot.
+            using AcHardLock::pp_mission;
+            using AcHardLock::pp_arena;
+            static_assert(pp_mission.actor_base + pp_mission.off.actor_ap == profiles[1].armor);
+            static_assert(pp_arena.actor_base + pp_arena.off.actor_ap == profiles[1].arena);
+            const bool mission = AcHardLock::Session::overlay_valid(pp_mission,ram);
+            arena = AcHardLock::Session::overlay_valid(pp_arena,ram);
+            if (mission == arena || (arena && ram[pp_arena.replay_flag])) return;
+        }
         const auto ap = arena ? p->arena : p->armor;
         const auto maxAP = read(ap+2);
         if (maxAP < 4000 || maxAP > 60000 || read(ap)>maxAP) return;

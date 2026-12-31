@@ -1,12 +1,12 @@
 #include "music_titles.hpp"
 #include <map>
 // Only seed the built-in folders. A custom folder may be a shared music library.
-static fs::path game_mod_folder(int game);
+static fs::path game_pack_folder(int game);
 static void ensure_music_guides() {
     for (int index = 0; index <= kGameCount; ++index) {
         const int game = index == kGameCount ? 0 : index;
-        const auto dir = g_exe_dir / "mods" / AcPacks::name(AcCheats::profiles[game].serial,
-                                                            index == kGameCount) / "replacement/music";
+        const auto dir = AcPacks::media(g_exe_dir) / AcPacks::name(AcCheats::profiles[game].serial,
+                                                            index == kGameCount) / "music";
         std::error_code ec;
         fs::create_directories(dir, ec);
         if (ec) continue;
@@ -22,7 +22,7 @@ static void ensure_music_guides() {
             << "For random songs, put files in the matching slot folder, such as BGM00_00/.\n"
             << "You can replace .mp3 with .flac, .ogg (Vorbis) or .wav.\n"
             << "Leave a slot empty to keep the original music. Turn off shuffle for filename matching.\n"
-            << "Use Mods > Custom Soundtrack > Preview original to identify a slot.\n";
+            << "Use Audio > Custom Soundtrack > Preview original to identify a slot.\n";
         if (game == 2) out << "Both discs use this list.\n";
         for (int slot = 0; slot < Music::slots(game); ++slot) {
             if (slot % 8 == 0) out << '\n';
@@ -106,7 +106,7 @@ static void music_controls(int game) {
     static std::string folderError;
     static Uint64 nextScan = 0;
     const auto folder =
-        s.folder.empty() ? game_mod_folder(game) / "replacement/music" : fs::u8path(s.folder);
+        s.folder.empty() ? game_pack_folder(game) / "music" : fs::u8path(s.folder);
     if (previous != game || folder != scanned) {
         music_stop();
         if (previous != game) slot = 0;
@@ -127,9 +127,10 @@ static void music_controls(int game) {
         if (added) it->second = SongTags::display(folder / fs::u8path(file));
         return it->second;
     };
-    ImGui::TextColored(kCyan, "Custom Soundtrack");
+    heading("BGM", "SOUNDTRACK");
+    ImGui::Checkbox("Custom Soundtrack", &s.enabled);
     ImGui::TextWrapped("%s", kGames[game].title);
-    if (!s.enabled) ImGui::TextWrapped("Tick Custom Soundtrack to use these settings in game.");
+    if (!s.enabled) note("Preview tracks here. Enable Custom Soundtrack to play them in game.");
     if (ImGui::Button("Choose folder")) {
         auto start = folder.u8string();
         const char *path = tinyfd_selectFolderDialog("Choose music folder", start.c_str());

@@ -11,11 +11,16 @@ path (shim preamble, call_by_address rewrite, exports), for PGXP flavor 0 and
 2, using ONLY the bundle (-nostdinc / -nostdlib), then loads the .so the way
 the runtime does and checks overlay_abi() and the exported function.
 
-Linux x86_64 only, and it downloads the pinned sources once (or reuses
-PSX_RELEASE_DL_CACHE). Skips (exit 77) elsewhere or without network.
+Linux x86_64 only. Without a staged bundle it downloads the pinned sources
+once (or reuses PSX_RELEASE_DL_CACHE). Skips (exit 77) elsewhere or without
+network.
 
     python3 runtime/tests/test_linux_tcc_bundle_smoke.py
     ctest -R linux_tcc_bundle_smoke_test
+
+An existing build/linux/overlay_toolchain is tested offline by default. Set
+PSX_TEST_TCC_BUNDLE to test a different staged bundle instead of downloading
+and rebuilding the pinned sources.
 """
 import ctypes
 import os
@@ -104,19 +109,33 @@ def main():
     try:
         toolchain = os.path.join(work, 'stage', 'overlay_toolchain')
         os.makedirs(toolchain)
-        try:
-            rs.stage_linux_tcc(toolchain, dl, pins, log=lambda *_: None)
-        except rs.StageError as e:
-            if 'fetch' in str(e):
-                print('SKIP: cannot download the pinned sources: %s' % e)
-                return SKIP
-            raise
+        bundle = os.environ.get('PSX_TEST_TCC_BUNDLE')
+        if bundle is None:
+            candidate = os.path.join(os.path.dirname(ROOT), 'build', 'linux',
+                                     'overlay_toolchain')
+            if os.path.isfile(os.path.join(candidate, 'tcc', 'tcc')):
+                bundle = candidate
+        if bundle:
+            bundle = os.path.abspath(bundle)
+            shutil.copytree(os.path.join(bundle, 'tcc'),
+                            os.path.join(toolchain, 'tcc'))
+            shutil.copytree(os.path.join(bundle, 'include'),
+                            os.path.join(toolchain, 'include'))
+        else:
+            try:
+                rs.stage_linux_tcc(toolchain, dl, pins, log=lambda *_: None)
+            except rs.StageError as e:
+                if 'fetch' in str(e):
+                    print('SKIP: cannot download the pinned sources: %s' % e)
+                    return SKIP
+                raise
         # The runtime headers, staged as stage_toolchain stages them.
         inc = os.path.join(toolchain, 'include')
-        os.makedirs(inc)
-        for h in os.listdir(INCLUDE):
-            if h.endswith(('.h', '.c.inc')):
-                shutil.copy2(os.path.join(INCLUDE, h), inc)
+        os.makedirs(inc, exist_ok=True)
+        if not bundle:
+            for h in os.listdir(INCLUDE):
+                if h.endswith(('.h', '.c.inc')):
+                    shutil.copy2(os.path.join(INCLUDE, h), inc)
         tcc = os.path.join(toolchain, 'tcc', 'tcc')
         for need in (tcc, os.path.join(toolchain, 'tcc', 'libtcc1.a'),
                      os.path.join(toolchain, 'tcc', 'COPYING'),

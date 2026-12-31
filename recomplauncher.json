@@ -3,7 +3,6 @@
   "format": 1,
   "name": "AC1Recomp",
   "repo": "NeonLightning/AC1Recomp",
-  "retroachievements": true,
   "games": [
     {
       "id": "ac1",
@@ -13,7 +12,9 @@
       ],
       "inputs": [
         "ac1"
-      ]
+      ],
+      "console": "ps1",
+      "opens": "game"
     },
     {
       "id": "acpp",
@@ -23,7 +24,9 @@
       ],
       "inputs": [
         "acpp"
-      ]
+      ],
+      "console": "ps1",
+      "opens": "game"
     },
     {
       "id": "acmoa",
@@ -34,7 +37,9 @@
       "inputs": [
         "moa1",
         "moa2"
-      ]
+      ],
+      "console": "ps1",
+      "opens": "game"
     }
   ],
   "inputs": [
@@ -188,8 +193,8 @@
   "prepare": {
     "program": [
       "ArmoredCoreLauncher.exe",
-      "ArmoredCoreLauncher",
-      "AppRun"
+      "AC1Recomp-x86_64.AppImage",
+      "ArmoredCoreLauncher"
     ],
     "args": [
       "--prepare",
@@ -200,23 +205,26 @@
     ],
     "label": "Verify discs and build selected games",
     "done": [
-      "{data}/games/prepared.json"
+      "{data}/runtime/games/prepared.json"
     ],
     "keeps_copy": true
   },
   "start": {
     "program": [
       "ArmoredCoreLauncher.exe",
-      "ArmoredCoreLauncher",
-      "AppRun"
+      "AC1Recomp-x86_64.AppImage",
+      "ArmoredCoreLauncher"
     ]
   },
   "config": [
     {
       "format": "toml",
+      "ensure": {
+        "settings_format": "2"
+      },
       "file": [
         {
-          "path": "{data}/settings.toml"
+          "path": "{data}/runtime/settings.toml"
         }
       ]
     }
@@ -225,7 +233,7 @@
     {
       "id": "fullscreen",
       "label": "Display mode",
-      "group": "Display",
+      "group": "Video",
       "choices": [
         {
           "label": "Windowed",
@@ -253,7 +261,7 @@
     {
       "id": "aspect",
       "label": "Aspect ratio",
-      "group": "Display",
+      "group": "Video",
       "choices": [
         {
           "label": "4:3",
@@ -281,7 +289,7 @@
     {
       "id": "vsync",
       "label": "Vertical sync",
-      "group": "Display",
+      "group": "Video",
       "choices": [
         {
           "label": "On",
@@ -307,9 +315,76 @@
       }
     },
     {
+      "id": "lock_30fps",
+      "label": "Lock to 30 FPS",
+      "group": "Video",
+      "choices": [
+        {
+          "label": "On",
+          "args": [
+            "--lock-30fps=on"
+          ]
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--lock-30fps=off"
+          ]
+        }
+      ],
+      "in": "args",
+      "help": "On by default. Keeps normal game speed and movie duration. Turn off for frame interpolation or dynamic frame skipping."
+    },
+    {
+      "id": "frame_interpolation",
+      "label": "Frame interpolation",
+      "group": "Video",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video.frame_interpolation": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video.frame_interpolation": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "video.frame_interpolation": "false"
+      },
+      "help": "Blend consecutive frames in Unity. Turn off Lock to 30 FPS first. Adds up to one frame of presentation latency."
+    },
+    {
+      "id": "dynamic_frame_skip",
+      "label": "Dynamic frame skipping",
+      "group": "Video",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video.dynamic_frame_skip": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video.dynamic_frame_skip": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "video.dynamic_frame_skip": "false"
+      },
+      "help": "Experimental. In offline combat, reuse unchanged Vulkan frames or skip late threaded OpenGL frames. Turn off the 30 FPS cap first."
+    },
+    {
       "id": "renderer",
       "label": "Renderer",
-      "group": "Display",
+      "group": "Video",
       "choices": [
         {
           "label": "OpenGL",
@@ -338,7 +413,7 @@
     {
       "id": "low_latency",
       "label": "Low latency input",
-      "group": "Display",
+      "group": "Video",
       "choices": [
         {
           "label": "Off",
@@ -359,31 +434,323 @@
       "advanced": true
     },
     {
+      "id": "mod_resolution",
+      "label": "Internal resolution",
+      "group": "Video",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "Native (240p)",
+          "args": [
+            "--mod-resolution=off"
+          ]
+        },
+        {
+          "label": "2x (480p)",
+          "args": [
+            "--mod-resolution=2x"
+          ]
+        },
+        {
+          "label": "3x (720p)",
+          "args": [
+            "--mod-resolution=3x"
+          ]
+        },
+        {
+          "label": "4x (960p)",
+          "args": [
+            "--mod-resolution=4x"
+          ]
+        },
+        {
+          "label": "5x (1200p)",
+          "args": [
+            "--mod-resolution=5x"
+          ]
+        },
+        {
+          "label": "6x (1440p)",
+          "args": [
+            "--mod-resolution=6x"
+          ]
+        },
+        {
+          "label": "7x (1680p)",
+          "args": [
+            "--mod-resolution=7x"
+          ]
+        },
+        {
+          "label": "8x (1920p)",
+          "args": [
+            "--mod-resolution=8x"
+          ]
+        },
+        {
+          "label": "9x (2160p)",
+          "args": [
+            "--mod-resolution=9x"
+          ]
+        },
+        {
+          "label": "10x (2400p)",
+          "args": [
+            "--mod-resolution=10x"
+          ]
+        },
+        {
+          "label": "11x (2640p)",
+          "args": [
+            "--mod-resolution=11x"
+          ]
+        },
+        {
+          "label": "12x (2880p)",
+          "args": [
+            "--mod-resolution=12x"
+          ]
+        }
+      ],
+      "help": "A larger render scale sharpens 3D scenes and increases GPU load."
+    },
+    {
+      "id": "mod_pgxp",
+      "label": "PGXP precision",
+      "group": "Video",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--mod-pgxp=on"
+          ]
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--mod-pgxp=off"
+          ]
+        }
+      ],
+      "help": "Stabilizes geometry and corrects texture perspective."
+    },
+    {
+      "id": "mod_filter",
+      "label": "Image filtering",
+      "group": "Video",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "Smooth",
+          "args": [
+            "--mod-filter=smooth"
+          ]
+        },
+        {
+          "label": "Sharp",
+          "args": [
+            "--mod-filter=sharp"
+          ]
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--mod-filter=off"
+          ]
+        }
+      ],
+      "help": "Set the scaling filter for the finished image."
+    },
+    {
+      "id": "mod_post",
+      "label": "Post-processing",
+      "group": "Video",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "FXAA",
+          "args": [
+            "--mod-post=fxaa"
+          ]
+        },
+        {
+          "label": "High quality FXAA",
+          "args": [
+            "--mod-post=fxaa_hq"
+          ]
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--mod-post=off"
+          ]
+        }
+      ],
+      "help": "Anti-aliasing requires OpenGL."
+    },
+    {
+      "id": "mod_crt",
+      "label": "CRT filter",
+      "group": "Video",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--mod-crt=off"
+          ]
+        },
+        {
+          "label": "CRT",
+          "args": [
+            "--mod-crt=crt"
+          ]
+        },
+        {
+          "label": "Composite",
+          "args": [
+            "--mod-crt=composite"
+          ]
+        },
+        {
+          "label": "Trinitron",
+          "args": [
+            "--mod-crt=trinitron"
+          ]
+        }
+      ],
+      "in": "args"
+    },
+    {
+      "id": "mod_textures",
+      "label": "HD texture packs",
+      "group": "Video",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--mod-textures=on"
+          ]
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--mod-textures=off"
+          ]
+        }
+      ],
+      "help": "Place artwork under replacements/<game>/textures."
+    },
+    {
+      "id": "mod_bezel",
+      "label": "Bezel artwork",
+      "group": "Video",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "Raven",
+          "args": [
+            "--mod-bezel=raven"
+          ]
+        },
+        {
+          "label": "Eclipse",
+          "args": [
+            "--mod-bezel=eclipse"
+          ]
+        },
+        {
+          "label": "Crown",
+          "args": [
+            "--mod-bezel=crown"
+          ]
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--mod-bezel=off"
+          ]
+        }
+      ],
+      "help": "Use 4:3 on a widescreen display with Vulkan or OpenGL."
+    },
+    {
+      "id": "movies",
+      "label": "Custom FMVs",
+      "group": "Video",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Off",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--movies=on"
+          ]
+        }
+      ],
+      "help": "Replace videos in replacements/<game>/fmv. Turn off Skip movies for playback."
+    },
+    {
       "id": "fast_boot",
       "label": "Fast boot",
-      "group": "Gameplay",
+      "group": "System",
       "choices": [
         {
           "label": "Off",
           "set": {
-            "video.fast_boot": "false"
+            "video.fast_boot": "false",
+            "settings_format": "2"
           }
         },
         {
           "label": "On",
           "set": {
-            "video.fast_boot": "true"
+            "video.fast_boot": "true",
+            "settings_format": "2"
           }
         }
       ],
       "defaults": {
-        "video.fast_boot": "false"
+        "video.fast_boot": "false",
+        "settings_format": "2"
       }
     },
     {
       "id": "skip_fmv",
       "label": "Skip movies",
-      "group": "Gameplay",
+      "group": "System",
       "choices": [
         {
           "label": "Off",
@@ -405,7 +772,7 @@
     {
       "id": "fast_forward_speed",
       "label": "Fast-forward speed",
-      "group": "Gameplay",
+      "group": "System",
       "choices": [
         {
           "label": "1x",
@@ -445,7 +812,7 @@
     {
       "id": "forward_mode",
       "label": "Fast-forward button",
-      "group": "Gameplay",
+      "group": "System",
       "choices": [
         {
           "label": "Hold",
@@ -467,7 +834,7 @@
     {
       "id": "save_loading",
       "label": "Faster save loading (Armored Core)",
-      "group": "Gameplay",
+      "group": "System",
       "choices": [
         {
           "label": "On",
@@ -485,7 +852,7 @@
     {
       "id": "disc",
       "label": "Master of Arena starting disc",
-      "group": "Gameplay",
+      "group": "System",
       "choices": [
         {
           "label": "Last used",
@@ -501,6 +868,149 @@
           "label": "Disc 2",
           "args": [
             "--disc=2"
+          ]
+        }
+      ],
+      "in": "args"
+    },
+    {
+      "id": "undub",
+      "label": "Undub",
+      "group": "System",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Off",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--undub=on"
+          ]
+        }
+      ],
+      "help": "Uses imported patches in runtime/undub. The AC1 v1.1 patch also works with US v1.0."
+    },
+    {
+      "id": "mod_ram",
+      "label": "8 MB main RAM",
+      "group": "System",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--mod-ram=on"
+          ]
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--mod-ram=off"
+          ]
+        }
+      ],
+      "help": "Only needed by patches that require extra RAM."
+    },
+    {
+      "id": "mod_cdspeed",
+      "label": "CD speed",
+      "group": "System",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--mod-cdspeed=off"
+          ]
+        },
+        {
+          "label": "2x",
+          "args": [
+            "--mod-cdspeed=2"
+          ]
+        },
+        {
+          "label": "4x",
+          "args": [
+            "--mod-cdspeed=4"
+          ]
+        },
+        {
+          "label": "8x",
+          "args": [
+            "--mod-cdspeed=8"
+          ]
+        },
+        {
+          "label": "16x",
+          "args": [
+            "--mod-cdspeed=16"
+          ]
+        },
+        {
+          "label": "32x",
+          "args": [
+            "--mod-cdspeed=32"
+          ]
+        }
+      ],
+      "help": "Adjust the emulated drive speed."
+    },
+    {
+      "id": "mod_loading",
+      "label": "Legacy fast loading",
+      "group": "System",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--mod-loading=on"
+          ]
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--mod-loading=off"
+          ]
+        }
+      ],
+      "in": "args",
+      "help": "Host pacing for older setups. Use CD speed for regular play.",
+      "advanced": true
+    },
+    {
+      "id": "mod_rewind",
+      "label": "Rewind",
+      "group": "System",
+      "choices": [
+        {
+          "label": "Use game settings",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--mod-rewind=on"
+          ]
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--mod-rewind=off"
           ]
         }
       ],
@@ -544,93 +1054,9 @@
       }
     },
     {
-      "id": "mod_resolution",
-      "label": "Internal resolution",
-      "group": "Bundled mods",
-      "choices": [
-        {
-          "label": "Use game settings",
-          "args": []
-        },
-        {
-          "label": "Native",
-          "args": [
-            "--mod-resolution=off"
-          ]
-        },
-        {
-          "label": "2x",
-          "args": [
-            "--mod-resolution=2x"
-          ]
-        },
-        {
-          "label": "3x",
-          "args": [
-            "--mod-resolution=3x"
-          ]
-        },
-        {
-          "label": "4x",
-          "args": [
-            "--mod-resolution=4x"
-          ]
-        },
-        {
-          "label": "6x",
-          "args": [
-            "--mod-resolution=6x"
-          ]
-        },
-        {
-          "label": "8x",
-          "args": [
-            "--mod-resolution=8x"
-          ]
-        }
-      ],
-      "in": "args"
-    },
-    {
-      "id": "mod_crt",
-      "label": "Screen filter",
-      "group": "Bundled mods",
-      "choices": [
-        {
-          "label": "Use game settings",
-          "args": []
-        },
-        {
-          "label": "Off",
-          "args": [
-            "--mod-crt=off"
-          ]
-        },
-        {
-          "label": "CRT",
-          "args": [
-            "--mod-crt=crt"
-          ]
-        },
-        {
-          "label": "Composite",
-          "args": [
-            "--mod-crt=composite"
-          ]
-        },
-        {
-          "label": "Trinitron",
-          "args": [
-            "--mod-crt=trinitron"
-          ]
-        }
-      ],
-      "in": "args"
-    },
-    {
       "id": "mod_audio",
       "label": "Enhanced audio",
-      "group": "Bundled mods",
+      "group": "Audio",
       "choices": [
         {
           "label": "Use game settings",
@@ -652,66 +1078,573 @@
       "in": "args"
     },
     {
-      "id": "mod_loading",
-      "label": "Fast CD loading",
-      "group": "Bundled mods",
+      "id": "music",
+      "label": "Custom soundtrack",
+      "group": "Audio",
+      "in": "args",
       "choices": [
         {
-          "label": "Use game settings",
+          "label": "Off",
           "args": []
         },
         {
           "label": "On",
           "args": [
-            "--mod-loading=on"
-          ]
-        },
-        {
-          "label": "Off",
-          "args": [
-            "--mod-loading=off"
+            "--music=on"
           ]
         }
       ],
-      "in": "args"
+      "help": "Play replacement music from replacements/<game>/music."
     },
     {
-      "id": "mod_rewind",
-      "label": "Rewind",
-      "group": "Bundled mods",
+      "id": "mouse_aim",
+      "label": "Mouse aiming",
+      "group": "Controls",
       "choices": [
         {
-          "label": "Use game settings",
+          "label": "Off",
+          "set": {
+            "controller.mouse_aim": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "controller.mouse_aim": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "controller.mouse_aim": "false"
+      },
+      "help": "Move the mouse to turn and aim during combat. The pointer is released in menus."
+    },
+    {
+      "id": "mouse_aim_sensitivity",
+      "label": "Mouse aim sensitivity (%)",
+      "group": "Controls",
+      "defaults": {
+        "controller.mouse_aim_sensitivity": "100"
+      },
+      "slider": {
+        "key": "controller.mouse_aim_sensitivity",
+        "min": 25,
+        "max": 200,
+        "step": 5,
+        "format": "%.0f"
+      },
+      "when": {
+        "controller.mouse_aim": "true"
+      }
+    },
+    {
+      "id": "mouse_left_action",
+      "label": "Left mouse button",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Disabled",
+          "set": {
+            "controller.mouse_left_action": "0"
+          }
+        },
+        {
+          "label": "Move forward",
+          "set": {
+            "controller.mouse_left_action": "1"
+          }
+        },
+        {
+          "label": "Move backward",
+          "set": {
+            "controller.mouse_left_action": "2"
+          }
+        },
+        {
+          "label": "Turn left",
+          "set": {
+            "controller.mouse_left_action": "3"
+          }
+        },
+        {
+          "label": "Turn right",
+          "set": {
+            "controller.mouse_left_action": "4"
+          }
+        },
+        {
+          "label": "Change weapon",
+          "set": {
+            "controller.mouse_left_action": "5"
+          }
+        },
+        {
+          "label": "Boost",
+          "set": {
+            "controller.mouse_left_action": "6"
+          }
+        },
+        {
+          "label": "Fire",
+          "set": {
+            "controller.mouse_left_action": "7"
+          }
+        },
+        {
+          "label": "Energy blade",
+          "set": {
+            "controller.mouse_left_action": "8"
+          }
+        },
+        {
+          "label": "Strafe left",
+          "set": {
+            "controller.mouse_left_action": "9"
+          }
+        },
+        {
+          "label": "Look up",
+          "set": {
+            "controller.mouse_left_action": "10"
+          }
+        },
+        {
+          "label": "Strafe right",
+          "set": {
+            "controller.mouse_left_action": "11"
+          }
+        },
+        {
+          "label": "Look down",
+          "set": {
+            "controller.mouse_left_action": "12"
+          }
+        },
+        {
+          "label": "Target Assist",
+          "set": {
+            "controller.mouse_left_action": "13"
+          }
+        }
+      ],
+      "defaults": {
+        "controller.mouse_left_action": "7"
+      },
+      "when": {
+        "controller.mouse_aim": "true"
+      }
+    },
+    {
+      "id": "mouse_right_action",
+      "label": "Right mouse button",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Disabled",
+          "set": {
+            "controller.mouse_right_action": "0"
+          }
+        },
+        {
+          "label": "Move forward",
+          "set": {
+            "controller.mouse_right_action": "1"
+          }
+        },
+        {
+          "label": "Move backward",
+          "set": {
+            "controller.mouse_right_action": "2"
+          }
+        },
+        {
+          "label": "Turn left",
+          "set": {
+            "controller.mouse_right_action": "3"
+          }
+        },
+        {
+          "label": "Turn right",
+          "set": {
+            "controller.mouse_right_action": "4"
+          }
+        },
+        {
+          "label": "Change weapon",
+          "set": {
+            "controller.mouse_right_action": "5"
+          }
+        },
+        {
+          "label": "Boost",
+          "set": {
+            "controller.mouse_right_action": "6"
+          }
+        },
+        {
+          "label": "Fire",
+          "set": {
+            "controller.mouse_right_action": "7"
+          }
+        },
+        {
+          "label": "Energy blade",
+          "set": {
+            "controller.mouse_right_action": "8"
+          }
+        },
+        {
+          "label": "Strafe left",
+          "set": {
+            "controller.mouse_right_action": "9"
+          }
+        },
+        {
+          "label": "Look up",
+          "set": {
+            "controller.mouse_right_action": "10"
+          }
+        },
+        {
+          "label": "Strafe right",
+          "set": {
+            "controller.mouse_right_action": "11"
+          }
+        },
+        {
+          "label": "Look down",
+          "set": {
+            "controller.mouse_right_action": "12"
+          }
+        },
+        {
+          "label": "Target Assist",
+          "set": {
+            "controller.mouse_right_action": "13"
+          }
+        }
+      ],
+      "defaults": {
+        "controller.mouse_right_action": "5"
+      },
+      "when": {
+        "controller.mouse_aim": "true"
+      }
+    },
+    {
+      "id": "mouse_middle_action",
+      "label": "Middle mouse button",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Disabled",
+          "set": {
+            "controller.mouse_middle_action": "0"
+          }
+        },
+        {
+          "label": "Move forward",
+          "set": {
+            "controller.mouse_middle_action": "1"
+          }
+        },
+        {
+          "label": "Move backward",
+          "set": {
+            "controller.mouse_middle_action": "2"
+          }
+        },
+        {
+          "label": "Turn left",
+          "set": {
+            "controller.mouse_middle_action": "3"
+          }
+        },
+        {
+          "label": "Turn right",
+          "set": {
+            "controller.mouse_middle_action": "4"
+          }
+        },
+        {
+          "label": "Change weapon",
+          "set": {
+            "controller.mouse_middle_action": "5"
+          }
+        },
+        {
+          "label": "Boost",
+          "set": {
+            "controller.mouse_middle_action": "6"
+          }
+        },
+        {
+          "label": "Fire",
+          "set": {
+            "controller.mouse_middle_action": "7"
+          }
+        },
+        {
+          "label": "Energy blade",
+          "set": {
+            "controller.mouse_middle_action": "8"
+          }
+        },
+        {
+          "label": "Strafe left",
+          "set": {
+            "controller.mouse_middle_action": "9"
+          }
+        },
+        {
+          "label": "Look up",
+          "set": {
+            "controller.mouse_middle_action": "10"
+          }
+        },
+        {
+          "label": "Strafe right",
+          "set": {
+            "controller.mouse_middle_action": "11"
+          }
+        },
+        {
+          "label": "Look down",
+          "set": {
+            "controller.mouse_middle_action": "12"
+          }
+        },
+        {
+          "label": "Target Assist",
+          "set": {
+            "controller.mouse_middle_action": "13"
+          }
+        }
+      ],
+      "defaults": {
+        "controller.mouse_middle_action": "13"
+      },
+      "when": {
+        "controller.mouse_aim": "true"
+      }
+    },
+    {
+      "id": "target_assist",
+      "label": "Target Assist (disables achievements)",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "controller.hard_lock": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "controller.hard_lock": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "controller.hard_lock": "false"
+      },
+      "help": "Target Assist disables RetroAchievements for the entire session. Turn it off and restart to earn achievements."
+    },
+    {
+      "id": "cheat_credits",
+      "label": "Max credits",
+      "group": "Cheats",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Off",
           "args": []
         },
         {
           "label": "On",
           "args": [
-            "--mod-rewind=on"
-          ]
-        },
-        {
-          "label": "Off",
-          "args": [
-            "--mod-rewind=off"
+            "--cheat=credits"
           ]
         }
       ],
-      "in": "args"
+      "help": "Single player only. Active cheats disable RetroAchievements."
+    },
+    {
+      "id": "cheat_ap",
+      "label": "Infinite AP",
+      "group": "Cheats",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Off",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--cheat=ap"
+          ]
+        }
+      ],
+      "help": "Single player only. Active cheats disable RetroAchievements."
+    },
+    {
+      "id": "cheat_energy",
+      "label": "Infinite energy",
+      "group": "Cheats",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Off",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--cheat=energy"
+          ]
+        }
+      ],
+      "help": "Single player only. Active cheats disable RetroAchievements."
+    },
+    {
+      "id": "cheat_ammo",
+      "label": "Infinite ammo",
+      "group": "Cheats",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Off",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--cheat=ammo"
+          ]
+        }
+      ],
+      "help": "Single player only. Active cheats disable RetroAchievements."
+    },
+    {
+      "id": "cheat_parts",
+      "label": "Unlock parts",
+      "group": "Cheats",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Off",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--cheat=parts"
+          ]
+        }
+      ],
+      "help": "Single player only. Active cheats disable RetroAchievements."
+    },
+    {
+      "id": "cheat_plus",
+      "label": "Human Plus (AC1)",
+      "group": "Cheats",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Off",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--cheat=plus"
+          ]
+        }
+      ],
+      "help": "Single player only. Active cheats disable RetroAchievements."
+    },
+    {
+      "id": "cheat_time",
+      "label": "Unlimited mission time (AC1)",
+      "group": "Cheats",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Off",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--cheat=time"
+          ]
+        }
+      ],
+      "help": "Single player only. Active cheats disable RetroAchievements."
+    },
+    {
+      "id": "cheat_weak",
+      "label": "Weak opponents (AC1 and Master of Arena)",
+      "group": "Cheats",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Off",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--cheat=weak"
+          ]
+        }
+      ],
+      "help": "Single player only. Active cheats disable RetroAchievements."
+    },
+    {
+      "id": "local_mod_menu",
+      "label": "Local Mods menu",
+      "group": "Mods",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Play directly",
+          "args": []
+        },
+        {
+          "label": "Show before Play",
+          "args": [
+            "--mods-menu"
+          ]
+        }
+      ],
+      "help": "Review and configure installed add-ons for this game. Use Open Mods Folder to install unpacked local packages."
     }
   ],
   "saves": [
     "{data}/saves"
   ],
+  "mods": {
+    "stores": { "gamebanana": 26866 },
+    "loader": "folder",
+    "starts_with": ["manifest.toml"]
+  },
   "folders": {
     "mods": [
       {
-        "path": "{data}/mods/packages"
+        "path": "{data}/mods/installed"
       }
     ],
-    "textures": [
+    "replacements": [
       {
-        "path": "{data}/mods/texture-packs"
+        "path": "{data}/replacements"
+      }
+    ],
+    "undub": [
+      {
+        "path": "{data}/runtime/undub"
       }
     ],
     "saves": [
@@ -721,12 +1654,12 @@
     ],
     "logs": [
       {
-        "path": "{data}/logs"
+        "path": "{data}/runtime/logs"
       }
     ],
     "game": [
       {
-        "path": "{data}/games"
+        "path": "{data}/runtime/games"
       }
     ]
   },
@@ -737,9 +1670,14 @@
       "open": "mods"
     },
     {
-      "id": "textures",
-      "label": "Open Texture Packs Folder",
-      "open": "textures"
+      "id": "replacements",
+      "label": "Open Replacements Folder",
+      "open": "replacements"
+    },
+    {
+      "id": "undub",
+      "label": "Open Undub Folder",
+      "open": "undub"
     },
     {
       "id": "saves",

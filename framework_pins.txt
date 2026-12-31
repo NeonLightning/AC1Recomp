@@ -10,3 +10,7 @@ psxrecomp-backport-setup-lookup=edfa13c95104d42e7b51579c066769a21491c042
 psxrecomp-backport-cache-8ef5ee50=8ef5ee50c14b273790cbcb6596614be14b902281
 psxrecomp-backport-cache-1a19ff51=1a19ff510b71aa7f9e9f8b7a7f7b0d352cd1cb34
 psxrecomp-backport-segment-tests=24ca875108cb949683e23336f4728270a3b55e8c (segment fixtures adapted to local runtime)
+psxrecomp-backport-display-history=60717e4dbe89abb1ac219f2c564bfc1f66a8c281 (PR 1240, AC1 release default only)
+psxrecomp-backport-pgxp-history=86e8c3989c7c127a752027c99d9f5c96f3911789 (AC1 staged PGXP debug history only)
+psxrecomp-backport-gl-history=96f7c9b7df0d8497b63fbc415dc88a1cc4655002 (PR 286, AC1 passive coherency events only)
+psxrecomp-backport-draw-census=cecf4c5d9c2c7d4ecc582dbede25fd68b045c9b9 (PR 765, AC1 passive draw history only)

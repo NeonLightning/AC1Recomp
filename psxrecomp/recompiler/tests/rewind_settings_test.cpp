@@ -4,7 +4,7 @@
  * 512 KB SPU RAM, uncompressed) in a ring and captures one every
  * rewind_interval frames, so it is opt-in. The switch, the buffer depth and
  * the interval used to be settings.toml [video] keys; they are now the
- * built-in Rewind mod's feature and options (mods/builtin/packages/
+ * built-in Rewind mod's feature and options (runtime/features/builtin/packages/
  * psx.feature.rewind, runtime/src/mod_builtin_rewind.c). What stays a player
  * setting is the controller hotkey that opens it.
  *

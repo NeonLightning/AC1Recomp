@@ -22,7 +22,7 @@ What this does instead:
 
 Emitting is not rewriting someone's archive. A staged catalog is build output
 generated from the title's mods/preloaded/ source (or the framework's
-mods/builtin/); the author's manifest is the one in the repo and is never
+runtime/features/builtin/); the author's manifest is the one in the repo and is never
 touched. Installed .psxmod archives are a different matter -- those are never
 modified, and the runtime declines to surface developer features from them
 instead (see PSX_MOD_DEVELOPER_CHANNEL).

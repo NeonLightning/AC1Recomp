@@ -34,7 +34,6 @@ PsxHostVideoSettings g_video{};    // the menu's working copy, from video_get
 unsigned g_restart = 0;            // restart-only edits made while open
 constexpr unsigned kSessionRestart = 1u << 16;  // a session row saved for the restart
 bool g_restart_armed = false;      // Restart game: the first press asks again
-bool g_pause_in_menu = true;
 bool g_paused = false;
 int g_disc = 1;
 int g_state_slot = 1;
@@ -167,6 +166,8 @@ const LiveRow kLiveRows[] = {
             "Ignore small stick movements for player one. Raise this if your controller drifts."),
     liveRow(AcMenu::Proportional, "input.proportional", "Input", "Proportional sticks",
             "Enable Dual analog first. Stick travel adjusts walking, turning and vertical aim."),
+    liveRow(AcMenu::MouseAimSensitivity, "input.mouse_aim_sensitivity", "Input", "Mouse aim sensitivity (%)",
+            "Adjust mouse turn speed in combat. Enable Mouse aiming in the launcher. Proportional sticks give variable speed.", 5),
     liveRow(AcMenu::LowLatency, "input.low_latency", "Input", "Low latency input",
             "Sample controller input later in the frame."),
     liveRow(AcMenu::Speed, "system.ff_speed", "Playback", "Fast-forward speed (×)",
@@ -197,6 +198,8 @@ const LiveRow kLiveRows[] = {
     liveRow(AcMenu::Originals, "music.originals", "Music", "Include original tracks", "Include disc music in automatic rotations."),
     liveRow(AcMenu::Lock30, "display.lock_30fps", "Display", "Lock to 30 FPS",
             "Limit the picture to 30 FPS at normal game speed. Custom movies keep their original duration."),
+    liveRow(AcMenu::DynamicFrameSkip, "display.dynamic_frame_skip", "Display", "Dynamic frame skipping",
+            "Experimental for this session. Reuse unchanged Vulkan frames or skip late threaded OpenGL frames in offline combat. Turn off the 30 FPS cap first."),
     liveRow(AcMenu::Aspect, "display.aspect", "Display", "Aspect ratio", "Change the game view for this session. Movies can keep their original shape."),
     liveRow(AcMenu::Dynamic, "graphics.dynamic", "Graphics", "Dynamic resolution", "Reduce resolution when the GPU is busy, up to the allocated scale."),
     liveRow(AcMenu::Floor, "graphics.floor", "Graphics", "Minimum resolution", "Lowest target when dynamic resolution is active."),
@@ -233,7 +236,7 @@ constexpr const char *kSectionOrder[] = {
 // Session and live controls are registered separately. Bring related rows
 // together after the host has filtered out unavailable features.
 constexpr const char *kRowOrder[] = {
-    "display.aspect", "display.camera_distance", "display.lock_30fps",
+    "display.aspect", "display.camera_distance", "display.lock_30fps", "display.dynamic_frame_skip",
     "graphics.vsync", "display.smoothing", "graphics.crt_filter",
     "display.scanlines",
     "graphics.renderer", "graphics.internal_resolution", "graphics.dynamic",
@@ -241,7 +244,7 @@ constexpr const char *kRowOrder[] = {
     "display.texture_filtering", "graphics.mipmap", "graphics.aniso",
     "display.dithering", "graphics.render_thread", "graphics.present_thread",
     "input.controller_port", "input.dual_analog", "input.proportional",
-    "input.deadzone", "input.dual_analog_duplicate_face", "input.low_latency",
+    "input.mouse_aim_sensitivity", "input.deadzone", "input.dual_analog_duplicate_face", "input.low_latency",
     "system.ff_speed", "input.ff_toggle", "audio.fast_forward",
     "system.rewind", "system.depth", "system.interval",
     "music.enabled", "music.volume", "music.normalize",
@@ -324,7 +327,6 @@ int cb_get(void *, const RecompRuntimeUiItem *item, int *out) {
 #ifdef PSX_HOST_VIDEO_HAS_VSYNC
     else if (is(item, "graphics.vsync")) *out = g_video.vsync;
 #endif
-    else if (is(item, RECOMP_RUNTIME_UI_KEY_PAUSE_IN_MENU)) *out = g_pause_in_menu ? 1 : 0;
     else if (is(item, "media.disc")) *out = g_disc;
     else return 0;
     return 1;
@@ -360,15 +362,7 @@ int cb_set(void *, const RecompRuntimeUiItem *item, int v) {
 #ifdef PSX_HOST_VIDEO_HAS_VSYNC
     else if (is(item, "graphics.vsync")) g_video.vsync = v;
 #endif
-    else if (is(item, RECOMP_RUNTIME_UI_KEY_PAUSE_IN_MENU)) {
-        g_pause_in_menu = v != 0;
-        const bool want = g_pause_in_menu && recomp_runtime_ui_is_open(g_ui);
-        if (g_host && g_host->set_paused) {
-            if (want && !g_paused) g_paused = g_host->set_paused(1) != 0;
-            else if (!want && g_paused) { g_host->set_paused(0); g_paused = false; }
-        }
-        return 1;
-    } else if (is(item, "media.disc")) {
+    else if (is(item, "media.disc")) {
         if (v < 1 || v > disc_count()) return 0;
         g_disc = v;
         return 1;
@@ -483,7 +477,7 @@ void cb_visibility(void *, int open) {
         if (disc_count() > 1) std::snprintf(g_subtitle, sizeof g_subtitle, "Mounted: Disc %d", mounted);
         else g_subtitle[0] = 0;
         g_paused = false;
-        if (g_pause_in_menu && g_host->set_paused) {
+        if (g_host->set_paused) {
             g_paused = g_host->set_paused(1) != 0;
             if (!g_paused) status("Online: the game keeps running");
         }
@@ -544,7 +538,6 @@ int p_attach(void *, void *, void *, const PsxMenuHost *host) {
     cfg.menu.callbacks.visibility_changed = cb_visibility;
     cfg.features = RECOMP_RUNTIME_UI_STANDARD_FULLSCREEN |
                    RECOMP_RUNTIME_UI_STANDARD_WINDOW_SCALE |
-                   RECOMP_RUNTIME_UI_STANDARD_PAUSE_IN_MENU |
                    RECOMP_RUNTIME_UI_STANDARD_RESUME |
                    RECOMP_RUNTIME_UI_STANDARD_RETURN_TO_LAUNCHER |
                    RECOMP_RUNTIME_UI_STANDARD_RESTART |

@@ -467,6 +467,7 @@ static int       s_rth_on = 0;
 static uint16_t *s_rth_vram_pub = NULL;   /* gpu.c's VRAM (guest-visible)      */
 static uint16_t *s_rth_vram_priv = NULL;  /* render thread's upload source     */
 /* Replay-side capture of guest state (valid only on the render thread). */
+static int       s_rthx_world = 0;
 static int       s_rthx_prim = 0;         /* current record carries prim tags  */
 static int       s_rthx_tagged = 0, s_rthx_backdrop = 0;
 static int       s_rths_flat_bd = 0, s_rths_vp_w = 0, s_rths_bg_full = 0;
@@ -3601,6 +3602,7 @@ typedef struct HdGlTexture {
 } HdGlTexture;
 static HdGlTexture s_hd_gl_cache[HD_GL_CACHE_CAP];
 static size_t s_hd_gl_cache_bytes;
+static unsigned s_hd_gl_next_free;
 static uint64_t s_hd_gl_cache_clock;
 static uint16_t s_hd_gl_hint[HD_GL_HINTS];   /* slot + 1, 0 = none */
 static unsigned hd_gl_hint_of(uint64_t key, uint64_t generation) {
@@ -3635,6 +3637,7 @@ void gl_renderer_clear_hd_texture_cache(void) {
     }
     memset(s_hd_gl_cache, 0, sizeof(s_hd_gl_cache));
     memset(s_hd_gl_hint, 0, sizeof(s_hd_gl_hint));
+    s_hd_gl_next_free = 0;
     s_hd_gl_cache_bytes = 0; s_tb_hd_tex = 0;
 }
 int gl_renderer_hd_texture_cached(uint64_t key, uint64_t generation,
@@ -3649,21 +3652,32 @@ static GLuint hd_gl_texture(const GpuHdTextureImage* image) {
     if (found >= 0) {
         s_hd_gl_cache[found].last_use = ++s_hd_gl_cache_clock; return s_hd_gl_cache[found].texture;
     }
-    for (int i = 0; i < HD_GL_CACHE_CAP && free_slot < 0; ++i)
-        if (!s_hd_gl_cache[i].texture) free_slot = i;
     if (!image->rgba || !image->width || !image->height || !image->source_width ||
         !image->source_height || image->stride != (uint64_t)image->width * 4u ||
         image->width > (uint32_t)s_gl_max_dim || image->height > (uint32_t)s_gl_max_dim)
         return 0;
     size_t bytes = (size_t)image->stride * image->height;
+    if (p_glGenerateMipmap) {
+        for (unsigned w=image->width,h=image->height; w>1 || h>1; ) {
+            w = w>1 ? w/2 : 1; h = h>1 ? h/2 : 1;
+            bytes += (size_t)w*h*4;
+        }
+    }
     if (bytes > HD_GL_CACHE_BUDGET) return 0;
+    // Resume at the last hole instead of scanning the occupied prefix on every upload.
+    while (s_hd_gl_next_free < HD_GL_CACHE_CAP && s_hd_gl_cache[s_hd_gl_next_free].texture)
+        ++s_hd_gl_next_free;
+    if (s_hd_gl_next_free < HD_GL_CACHE_CAP) free_slot = (int)s_hd_gl_next_free;
+    if (free_slot < 0 || s_hd_gl_cache_bytes + bytes > HD_GL_CACHE_BUDGET) {
+        flush_flat_batch(); flush_tex_batch(); hiw_flush_queue();
+    }
     while (free_slot < 0 || s_hd_gl_cache_bytes + bytes > HD_GL_CACHE_BUDGET) {
         int oldest = -1;
         for (int i = 0; i < HD_GL_CACHE_CAP; ++i)
             if (s_hd_gl_cache[i].texture && (oldest < 0 ||
                 s_hd_gl_cache[i].last_use < s_hd_gl_cache[oldest].last_use)) oldest = i;
         if (oldest < 0) return 0;
-        flush_flat_batch(); flush_tex_batch(); hiw_flush_queue();
+        if ((unsigned)oldest < s_hd_gl_next_free) s_hd_gl_next_free = (unsigned)oldest;
         HdGlTexture* victim = &s_hd_gl_cache[oldest];
         hd_gl_unlink(oldest);
         glDeleteTextures(1, &victim->texture);
@@ -3679,7 +3693,7 @@ static GLuint hd_gl_texture(const GpuHdTextureImage* image) {
     glBindTexture(GL_TEXTURE_2D, texture->texture);
     /* Mip chain + linear filters: the shader samples them only when a texture
      * filter is selected (hd_texel_filtered); nearest keeps texelFetch. */
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, p_glGenerateMipmap ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -3707,6 +3721,10 @@ static GLuint hd_gl_texture(const GpuHdTextureImage* image) {
 
 /* Sampler units are program state, not batch state. This retains the old
  * per-batch writes for exact-output comparisons. */
+extern void ac_preload_hd_pump(int (*)(const GpuHdTextureImage*));
+static int warm_gl_page(const GpuHdTextureImage* image) {
+    return hd_gl_texture(image)!=0;
+}
 static int sampler_units_once_on(void) {
     static int enabled = -1;
     if (enabled < 0) {
@@ -4961,7 +4979,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
     const int untracked=(lim && !s_projected_uv_valid) || (!s_pc_valid && !s_pq_valid);
     /* [video] texture_lod rides in the filter batch key (bit 4) for proven
      * world geometry only; sprites and HUD keep their exact texels. */
-    const int filter = s_selected_bank_tex ? 0 :
+    int filter = s_selected_bank_tex ? 0 :
         ((s_tex_filter==2 && untracked ? 0 : s_tex_filter) |
          (s_tex_lod && !untracked ? 16 : 0));
     int lim_buf[4];
@@ -4995,7 +5013,13 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
                                         semi >= 0, &hd)) {
             hd_tex = hd_gl_texture(&hd);
             if (!hd_tex) hd.alpha_mode = 0;
-            else gpu_hd_textures_note_applied();
+            else {
+                gpu_hd_textures_note_applied();
+                int world = rth_replaying() ? s_rthx_world : gpu_ac_world_packet();
+                if (!world || s_prim_rect) filter = 0;
+                else if (p_glGenerateMipmap && !window && hd.alpha_mode != 5)
+                    filter |= 32;
+            }
         }
     }
     mark_prim_dirty(xs, ys, 3, 1 /* textured */);
@@ -6995,6 +7019,7 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
 void gl_renderer_present_blank(void) {
     GL_RT_SYNC("present_blank");
     if (!s_ctx) return;
+    if (!s_rth_on || rt_on_render_thread() || rt_held()) ac_preload_hd_pump(warm_gl_page);
     int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, ww, wh); glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
@@ -10729,6 +10754,7 @@ static int dyn_apply(int snew) {
 }
 
 static void dyn_after_present(void) {
+    if (s_ctx && (!s_rth_on || rt_on_render_thread() || rt_held())) ac_preload_hd_pump(warm_gl_page);
     /* Recording: the present was queued, not run; the step it would follow
      * is recorded after it (gl_renderer_step_internal_scale_now). */
     if (s_rth_on && !rt_on_render_thread() && !rt_held()) return;
@@ -10888,6 +10914,7 @@ static int s_rthm_area[4] = { 0, 0, VRAM_W - 1, VRAM_H - 1 };
 static int s_rthe_flat_bd = -1, s_rthe_vp_w = -1, s_rthe_bg_full = -1;
 static uint64_t s_rth_presents = 0, s_rth_presents_stale = 0;
 
+#define RTHF_WORLD     0x0010u
 #define RTHF_PRIM      0x0001u
 #define RTHF_TAGGED    0x0002u
 #define RTHF_BD_SHIFT  2          /* bits 2-3: psx_ws_prim_in_backdrop() 0..3 */
@@ -10948,8 +10975,9 @@ static void rth_send_state(void) {
 /* Per-primitive widescreen tags, read by bd_prim_gate during replay. Taken
  * only when the backend would read them (native-wide on, stretch gate on). */
 static uint16_t rth_prim_flags(void) {
-    if (s_rthm_wide_w <= 0 || !g_ws_bd_stretch_on) return 0;
-    uint16_t f = RTHF_PRIM;
+    uint16_t f = gpu_ac_world_packet() ? RTHF_WORLD : 0;
+    if (s_rthm_wide_w <= 0 || !g_ws_bd_stretch_on) return f;
+    f |= RTHF_PRIM;
     if (g_ws_bd_phase_mode != 0)
         f |= (uint16_t)((psx_ws_prim_in_backdrop() & 3) << RTHF_BD_SHIFT);
     else if (psx_ws_prim_is_tagged())
@@ -11596,6 +11624,7 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
     (void)user;
     const int32_t *v = (const int32_t *)payload;
     s_rthx_prim = (c->flags & RTHF_PRIM) != 0;
+    s_rthx_world = (c->flags & RTHF_WORLD) != 0;
     s_rthx_tagged = (c->flags & RTHF_TAGGED) != 0;
     s_rthx_backdrop = (c->flags >> RTHF_BD_SHIFT) & 3;
     if (c->op == RTH_FRAME) { rthf_end(); return; }

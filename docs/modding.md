@@ -1,0 +1,117 @@
+# Making a local mod
+
+AC1Recomp 0.4.2 supports [head](#replace-the-player-head) and [body replacements](#replace-other-ac-parts) and HUD labels as installed mods. If upgrading from 0.4.1, run setup once per game. Open **Game → Local Mods** in a standalone launcher or follow the [RecompLauncher instructions](setup.md#recomplauncher).
+
+## Try a change without rebuilding
+
+1. Copy `examples/hangar-clock/` from the source tree into a working folder. Give your mod a new package ID, name and author in `manifest.toml`. Keep the same ID when updating it. Pick a unique feature ID within your package.
+2. Edit `hud.json`. For a small first mod, keep the example's feature ID and replace its entire JSON document with the example below. You can remove the two option blocks and their choices if you no longer use them.
+3. Place both files directly inside a new folder under `mods/installed/`. Start the game and check the top of the screen. Open the pause menu to check that the label hides. Restart after editing files.
+
+```json
+{
+  "format": 1,
+  "labels": [{
+    "anchor": "top-center",
+    "when": ["!paused", "!loading"],
+    "text": "DISPLAY  {width} x {height}",
+    "background": "#101822dd",
+    "accent": "#30d2ff",
+    "margin": 12
+  }]
+}
+```
+
+Keep `resolver = "declarative"`, `save_compatibility = "shared"` and `netplay = "host_only"` for a cosmetic overlay. For a HUD mod, the `[[plugin]]` entry names the owning feature and uses `id = "ac.hud.v1"`. Its option IDs are local to that feature. A folder can be renamed without changing its package ID. Built-in IDs are reserved. When an option has a boolean `disabled_by` switch turned on, the HUD receives its default. Turning the switch off restores the player's saved choice.
+
+## Target a game
+
+Use the title ID in each `[[target]]` block. A HUD that works in all three games can use `game_id = "*"`.
+
+| Title | `game_id` |
+| --- | --- |
+| Armored Core 1.0 and 1.1 | `SCUS-94182` |
+| Project Phantasma | `SLUS-00670` |
+| Master of Arena, both discs | `SLUS-01030` |
+
+The ID stays the same when the player changes discs. Use `disc_sha256` to identify a specific disc image for a data overlay. Swapping discs does not activate a different overlay plan.
+
+## HUD reference
+
+The player reads the enabled feature's options and the UTF-8 file `hud.json` beside its manifest at startup. A document has `format` set to `1` and one to eight entries in `labels`. Each label needs an anchor and plain, single-line text.
+
+| Field | Values |
+| --- | --- |
+| `anchor` | Combine `top` or `bottom` with `-left`, `-center` or `-right`. Use `$corner` to read the selected value of an option named `corner`. |
+| `when` | All listed conditions must hold. Use `paused`, `loading`, `movie`, `combat`, `focused` or `error`. Prefix one with `!` to invert it. Omit the list to draw on every frame. |
+| `text` | Up to 192 characters. Tokens include `{width}`, `{height}`, `{package}`, `{feature}`, `{uptime.hours}`, `{uptime.minutes}`, `{uptime.seconds}`, `{local.hour}`, `{local.minute}` and `{local.second}`. Elapsed time uses real seconds from the first picture. |
+| `variants` | Each entry has `option`, `equals` and `text` strings. The first matching entry overrides the base text. |
+| `color`, `background`, `accent` | Use `#RRGGBB` or `#RRGGBBAA`. Defaults are white text, clear background and no accent stripe. |
+| `fontSize`, `margin` | Font size is 8–36 at 720p, default 14. Margin is 0–128 pixels. |
+| `avoid` | Up to eight rules, applied in order. Each specifies a `target`, an `edge` and a `gap` of 0–128 pixels. |
+
+Rules act only on overlap. Choose `cache-slot` for the icon's reserved space, `cache` for a visible status or warning, `fps` for the counter and `labels` for earlier visible labels. Choose `left`, `right`, `above` or `below` for the edge. The player clamps the final position to the screen. Hangar Clock puts its bottom-right layout to the left of the icon and moves up for larger warnings. All these choices live in the mod.
+
+The hook accepts up to 16 active HUD features, 32 labels in total and 32 options per feature. Keep each JSON file under 16 KiB and at most eight levels deep. Check the Unity player log for `HUD mod loaded` or `HUD mod skipped` when diagnosing a package. The hook reads data only. It cannot run scripts, load libraries or modify game memory.
+
+## Replace the player head
+
+Use **Solstice** as a starting point. It puts a turquoise, finned helmet on the player's AC in single-player missions, AC Test and Arena. The selection follows the pilot across equipment changes. The garage, opponents, replays, floor shadows and Link VS keep their original appearance. The fitted head still determines AP, weight and functions.
+
+1. Copy [examples/solstice](../examples/solstice) to a fresh folder. Give it a unique package ID, name and author in `manifest.toml`. Keep the `ac.model.head.v1` plugin ID and the title IDs you support.
+2. Replace `head.glb` with an original rigid [binary glTF 2.0](https://www.khronos.org/gltf/) model. Position the neck at the origin with +Y up and +Z forward. Work in metres. Solstice is about 1.74 m high and 3.42 m wide including the fins.
+3. Put the folder in `mods/installed/`, refresh Local Mods and enable one head replacement. Start a mission. Use the chase camera to check the silhouette and turn the AC to check alignment. Restart the game after changing files.
+
+## Replace other AC parts
+
+The nine additional Solstice packs work independently. To build your own pack, copy a matching example, such as [Solstice Arms](../examples/solstice-arms). In `manifest.toml`, change the package ID, title and author. If you change the feature ID, update `[[plugin]].feature` to match. Keep the plugin ID `ac.model.parts.v1`, `netplay = "host_only"` and `save_compatibility = "shared"`. Use only the GLBs you want to replace. Put them beside the manifest.
+
+For **paired** names, append `-left.glb` and `-right.glb` to each stem. Either side can be used alone. Left and right follow the pilot.
+
+| Pack | Files or paired stems | When you see it |
+| --- | --- | --- |
+| Core | `torso.glb` | The chest and back shell |
+| Arms | Paired `shoulder`, `upper-arm`, `forearm` and a single `hand-left.glb` | Each section follows its own joint on ordinary arms |
+| [Weapon Arms](../examples/solstice-weapon-arms) | Paired `weapon-arm` | One-piece guns mounted directly on the core |
+| Weapon Arms | Paired `weapon-shoulder`, `weapon-upper-arm`, `weapon-forearm` | Jointed guns. The forearm includes the barrel. |
+| Legs | `pelvis.glb`, paired `thigh`, `shin`, `foot` | Two-legged chassis |
+| Legs | `pelvis.glb`, paired `quad-upper-front`, `quad-lower-front`, `quad-upper-rear`, `quad-lower-rear` | Four-legged chassis |
+| Legs | `tank-base.glb` | A single body for both tracks |
+| Boosters | Paired `booster` | Fitted thrusters, with the original exhaust effects |
+| Rifle | `rifle-right.glb` | Separate right-hand weapon and glove. Weapon arms have no separate rifle. |
+| Blade | `blade-left.glb` | Active beam during a compatible left-arm swing |
+| Left back weapon | `back-weapon-left.glb`, `back-secondary-left.glb` | Main mount and its optional moving section |
+| Right back weapon | `back-weapon-right.glb`, `back-secondary-right.glb` | Main mount and its optional moving section |
+
+The player fits each rigid body mesh to the equipped part on each axis. Give it depth, remove stray vertices and keep the example’s proportions to avoid stretching. The head keeps its neck origin and fixed scale of 54 game units per metre. For a blade, put the base at zero, point the tip along −Y and set its width relative to its length. The beam scales uniformly. Empty slots stay empty. If two enabled mods claim the same piece, that piece keeps the game’s model.
+
+In Blender, use metres at unit scale 1. Face the model toward −Y with +Z up, apply transforms and export with **+Y Up**. Check normals after mirroring. For a quick preview, open `Solstice.html` beside the sample ZIPs in a browser. It works offline. Select a pack, choose **See on rig**, then switch chassis and arm types. Weapon arms replace the ordinary arms, rifle and blade. The pose is illustrative. Check the fit on your loadout in AC Test.
+
+## GLB export settings
+
+- Apply transforms, join the geometry into a single mesh on one root node and export indexed triangles. Use float32 positions, unsigned 8-, 16- or 32-bit indices and one embedded binary buffer.
+- Assign solid, opaque materials with `baseColorFactor`. The game uses flat lighting. Bake your geometry and omit textures, external references, animation, skins, morph targets, compression and required extensions.
+- Stay within 1 MiB, 128 KiB of JSON, 32 material groups, 4,096 positions and 4,096 triangles. Keep each coordinate within ±8 metres. Remove degenerate faces.
+
+Missing, unsupported or conflicting replacements fall back to the original appearance. Check `runtime/logs/unity-game.log` for `Player model loaded`, `Player model rejected` or `Player model conflict`. The file is read when you start a game. No model code runs from the mod.
+
+## Package for RecompLauncher and GameBanana
+
+Run this from the project root, substituting your own source folder and archive name.
+
+```sh
+python3 psxrecomp/tools/psxmod_pack.py examples/hangar-clock HangarClock-1.0.0.zip
+python3 psxrecomp/tools/psxmod_pack.py examples/solstice Solstice-1.0.0.zip
+python3 psxrecomp/tools/psxmod_pack.py examples/solstice-arms SolsticeArms-1.0.0.zip
+python3 psxrecomp/tools/psxmod_pack.py examples/solstice-weapon-arms SolsticeWeaponArms-1.0.0.zip
+```
+
+Put one mod in each ZIP. Keep `manifest.toml`, the data files (`hud.json` or the named GLBs) and a short `README.txt` at its root. Give updates a higher semantic version. Test installation, disabling, updating and uninstalling with a clean profile. Keep backups of local edits outside the install folder because an update can replace that folder.
+
+The [RecompLauncher folder loader](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md#mods) looks for `manifest.toml`. The main release sets `mods.stores.gamebanana` to [Armored Core game ID 26866](https://gamebanana.com/games/26866). Individual mods do not need launcher changes. Players using the store will need its GameBanana plugin and a scan-approved download.
+
+## Other replacement formats
+
+A [disc overlay](../psxrecomp/psxmod.md#replace-disc-data-with-an-overlay) replaces a fixed range of bytes. It needs the right disc digest, original-range check and matching layout. A retail overlay cannot be applied to a live Undub mount. The player model hook works without a disc overlay.
+
+Keep per-mod data in its package. The shared [replacement folders](replacements.md) cover textures, movies and music.

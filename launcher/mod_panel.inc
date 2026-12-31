@@ -1,4 +1,4 @@
-// Shared by the Mods tab and Video so both views edit a single selection.
+// Built-in feature controls share one set of values across all launcher pages.
 static ModFeature* find_feature(const char* id) {
     for (auto& f : g_mod_features)
         if (f.feature_id == id) return &f;
@@ -10,9 +10,17 @@ static void option_control(ModFeature& feature, ModOption& opt) {
     auto* blocker = feature.option(opt.disabled_by);
     const bool blocked = blocker && blocker->value == "true";
     ImGui::BeginDisabled(blocked);
-    ImGui::TextWrapped("%s", opt.label.c_str());
-    bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-    ImGui::SetNextItemWidth(-FLT_MIN);
+    const bool toggle = opt.type == "boolean";
+    const char* label = feature.package_id == "psx.enhancement.internal-resolution" &&
+                        opt.id == "resolution" ? "Render scale" : opt.label.c_str();
+    float width = 184 * g_ui;
+    if (opt.type == "choice") {
+        for (const auto& choice : opt.choices)
+            width = std::max(width, ImGui::CalcTextSize(choice.label.c_str()).x +
+                                     ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().FramePadding.x);
+    }
+    row_label(label, toggle ? ImGui::GetFrameHeight() : width);
+    bool hovered = g_tip_label_hot;
     std::string next = opt.value;
     if (opt.type == "choice") {
         const char* preview = opt.value.c_str();
@@ -28,34 +36,57 @@ static void option_control(ModFeature& feature, ModOption& opt) {
         }
     } else if (opt.type == "boolean") {
         bool value = opt.value == "true";
-        if (ImGui::Checkbox("On", &value)) next = tf(value);
+        if (ImGui::Checkbox("##value", &value)) next = tf(value);
     } else if (opt.type == "integer") {
-        int value = std::atoi(opt.value.c_str());
-        if (ImGui::SliderInt("##number", &value, opt.minimum, opt.maximum, "%d", ImGuiSliderFlags_AlwaysClamp))
-            next = std::to_string(value);
+        const int64_t n = std::strtoll(opt.value.c_str(), nullptr, 10);
+        const uint64_t span = uint64_t(opt.maximum) - uint64_t(opt.minimum);
+        const uint64_t ticks = span / uint64_t(opt.step);
+        // ImGui reserves half the signed range for slider arithmetic.
+        if (opt.step == 1 && opt.display_divisor == 1 &&
+            opt.minimum >= INT_MIN / 2 && opt.maximum <= INT_MAX / 2) {
+            int v = int(n);
+            if (ImGui::SliderInt("##number", &v, int(opt.minimum), int(opt.maximum), "%d", ImGuiSliderFlags_AlwaysClamp))
+                next = std::to_string(v);
+        } else if (ticks <= INT_MAX / 2 && span <= INT64_MAX) {
+            int tick = int((n - opt.minimum) / opt.step);
+            const auto display = opt.display_number();
+            if (ImGui::SliderInt("##number", &tick, 0, int(ticks), display.c_str(),
+                                 ImGuiSliderFlags_NoInput | ImGuiSliderFlags_AlwaysClamp))
+                next = std::to_string(opt.minimum + int64_t(tick) * opt.step);
+        } else {
+            int64_t v = n;
+            if (ImGui::InputScalar("##number", ImGuiDataType_S64, &v, nullptr, nullptr, nullptr,
+                                   ImGuiInputTextFlags_EnterReturnsTrue)) next = std::to_string(v);
+        }
     } else if (opt.type == "decimal") {
         bool use_default = opt.value == "default";
-        if (ImGui::Checkbox("Game default", &use_default))
-            next = use_default ? "default" : std::to_string(opt.minimum);
+        const double low = double(std::max<int64_t>(0, opt.minimum)), high = double(opt.maximum);
+        if (opt.initial == "default" && high >= low && ImGui::Checkbox("Game default", &use_default))
+            next = use_default ? "default" : std::to_string(std::max<int64_t>(0, opt.minimum));
         if (!use_default) {
-            float value = (float)std::atof(next.c_str());
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::SliderFloat("##factor", &value, (float)opt.minimum, (float)opt.maximum,
-                                   "%.2fx", ImGuiSliderFlags_AlwaysClamp)) {
-                char text[24];
+            double value = std::strtod(next.c_str(), nullptr);
+            if (opt.initial == "default") ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::SliderScalar("##factor", ImGuiDataType_Double, &value, &low, &high,
+                                    "%.2fx", ImGuiSliderFlags_AlwaysClamp)) {
+                char text[40];
                 std::snprintf(text, sizeof(text), "%.2f", value);
                 next = text;
             }
         }
+    } else if (opt.type == "binding") {
+        char binding[80];
+        std::snprintf(binding, sizeof(binding), "%s", opt.value.c_str());
+        if (ImGui::InputText("##keys", binding, sizeof(binding), ImGuiInputTextFlags_EnterReturnsTrue))
+            next = binding;
+        if (ImGui::IsItemHovered()) tooltip("Enter up to three tokens such as key:44,mouse:1 or none. Press Enter to apply.");
     }
     hovered |= ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
     ImGui::EndDisabled();
     if (hovered && !opt.description.empty()) tooltip(opt.description.c_str());
-    if (next != opt.value) {
+    if (next != opt.value && opt.accepts(next)) {
         opt.value = next;
         opt.dirty = feature.dirty = true;
     }
-    ImGui::Spacing();
     ImGui::PopID();
 }
 
@@ -98,11 +129,11 @@ static void bezel_preview(const std::string& path) {
                       IM_COL32(152, 174, 191, 255), label);
 }
 
-static void resource_control(ModFeature& feature, ModResource& res) {
+static void resource_control(std::vector<ModFeature>& catalog, ModFeature& feature, ModResource& res) {
     ImGui::PushID(&res);
     ImGui::TextWrapped("%s", res.label.c_str());
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) tooltip(res.description.c_str());
-    const bool bezel = feature.feature_id == "bezel" && res.id == "artwork";
+    const bool bezel = feature.package_id == "psx.presentation.bezel" && res.id == "artwork";
     bool browse = false;
     if (bezel) {
         struct Preset { const char* name; const char* file; };
@@ -136,10 +167,10 @@ static void resource_control(ModFeature& feature, ModResource& res) {
         }
         bezel_preview(res.path);
         if (!preview && !res.path.empty()) ImGui::TextWrapped("%s", res.path.c_str());
-        ImGui::TextWrapped("Use OpenGL with a 4:3 game image on a 16:9 display to see both panels.");
+        ImGui::TextWrapped("Use a 4:3 image on a widescreen display with Vulkan or OpenGL.");
     }
     if (!bezel && !res.path.empty()) ImGui::TextWrapped("%s", res.path.c_str());
-    const bool folder = res.format == "directory";
+    const bool folder = res.format == "directory" || res.format == "folder";
     if (browse || (!bezel && ImGui::Button(folder ? "Choose folder" : "Choose file"))) {
         const std::string start = dialog_start(res.path.c_str());
         std::vector<std::string> patterns;
@@ -156,44 +187,50 @@ static void resource_control(ModFeature& feature, ModResource& res) {
                                     filters.data(), res.label.c_str(), 0);
         if (path && *path) {
             if (bezel) bezel_path.clear();
-            res.path = path;
-            res.dirty = feature.dirty = true;
+            ModSettings::set_resource(catalog, feature, res, path);
         }
     }
     if (!res.path.empty()) {
         if (!bezel) ImGui::SameLine();
         if (ImGui::Button("Clear")) {
             if (bezel) bezel_path.clear();
-            res.path.clear();
-            res.dirty = feature.dirty = true;
+            ModSettings::set_resource(catalog, feature, res, {});
         }
     }
     ImGui::Spacing();
     ImGui::PopID();
 }
 
-static void mod_controls(ModFeature& f, bool compact) {
+static void feature_controls(ModFeature& f, std::vector<ModFeature>& catalog = g_mod_features) {
     ImGui::PushID(f.package_id.c_str());
-    if (compact) {
-        if (ImGui::Checkbox(f.name.c_str(), &f.enabled)) f.dirty = true;
-        if (ImGui::IsItemHovered()) tooltip(f.description.c_str());
-    }
-    if (!compact || f.enabled) {
-        ImGui::BeginDisabled(!f.enabled);
-        for (auto& opt : f.options) option_control(f, opt);
-        for (auto& res : f.resources) resource_control(f, res);
-        if (!compact && !f.options.empty() && ImGui::Button("Reset options")) {
+    ImGui::PushID(f.feature_id.c_str());
+    row_label(f.name.c_str(), ImGui::GetFrameHeight());
+    if (ImGui::Checkbox("##enabled", &f.enabled)) f.dirty = true;
+    row_tip(f.description.c_str());
+    if (f.enabled) {
+        bool changed = false;
+        for (auto& opt : f.options) {
+            option_control(f, opt);
+            changed |= opt.value != opt.initial;
+        }
+        for (auto& res : f.resources) resource_control(catalog, f, res);
+        if (changed && ImGui::SmallButton("Reset options")) {
             for (auto& opt : f.options) {
                 opt.value = opt.initial;
                 opt.dirty = f.dirty = true;
             }
         }
-        ImGui::EndDisabled();
     }
+    ImGui::PopID();
     ImGui::PopID();
 }
 
-static fs::path undub_dir() { return g_exe_dir / "mods" / "undub"; }
+static void feature_controls(const char* id) {
+    if (auto* f = find_feature(id)) feature_controls(*f);
+    else ImGui::TextDisabled("Missing feature: %s", id);
+}
+
+static fs::path undub_dir() { return g_exe_dir / "undub"; }
 static SDL_Process* undub_import = nullptr;
 
 static GameDisc::Revision selected_ac_revision(bool refresh) {
@@ -214,7 +251,7 @@ static const char* undub_problem(GameDisc::Revision rev) {
         return "Cannot verify the selected disc. Select a US Armored Core disc (v1.0 or v1.1) or turn off Undub.";
     std::error_code ec;
     if (rev != Rev::Patched && !fs::is_regular_file(undub_dir() / "ac.acu", ec))
-        return "Import the Armored Core Xdelta in Mods > Undub or turn off Undub.";
+        return "Import the Armored Core Xdelta in System > Undub or turn off Undub.";
     return nullptr;
 }
 
@@ -241,8 +278,11 @@ static bool undub_ready(int game) {
 }
 
 static void undub_controls(int game) {
-    ImGui::TextColored(kCyan, "Japanese voices (Undub)");
-    ImGui::TextWrapped("Use your original US disc. Import swosho's v1.1-beta Xdelta once, enable this mod and start the game. The original image stays unchanged.");
+    heading("JP", "JAPANESE VOICES");
+    ImGui::Checkbox("Undub", &g_undub[game]);
+    ImGui::TextWrapped("%s", kGames[game].title);
+    note(game == 0 ? "The US v1.1 Undub patch also works on US v1.0. Import the Xdelta once and keep your original disc."
+                   : "Import the Xdelta for this game. The original disc stays unchanged.");
     if (game == 0) undub_disc_status();
     if (game == 2) ImGui::TextWrapped("Import both patches separately for disc swaps.");
     static const char* files[] = {"ac.acu", "pp.acu", "m1.acu", "m2.acu"};
@@ -290,14 +330,22 @@ static void undub_controls(int game) {
 static void cheat_controls(int game) {
     using namespace AcCheats;
     unsigned& flags = g_cheats[game];
-    ImGui::TextColored(kCyan, "Cheats");
-    bool assist = g_common.hard_lock != 0;
-    if (ImGui::Checkbox("Target Assist (all games)", &assist)) g_common.hard_lock = assist;
-    ImGui::TextWrapped("Independent of Enable cheats. Press R3 or middle mouse to lock or release. Flick the right stick or move the mouse to switch enemies. Pauses achievements.");
-    ImGui::Separator();
-    ImGui::TextWrapped("%s only. Changes apply next launch.", kGames[game].title);
-    ImGui::TextWrapped("Single player only. Active cheats pause RetroAchievements. Save to a separate slot to keep your original credits and parts.");
-    ImGui::Separator();
+    heading("AC", "SINGLE PLAYER");
+    ImGui::TextUnformatted(kGames[game].title);
+    ImGui::CheckboxFlags("Enable cheats", &flags, Enabled);
+    ImGui::PushStyleColor(ImGuiCol_Text, kAmber);
+    ImGui::TextWrapped("Active cheats disable RetroAchievements.");
+    ImGui::PopStyleColor();
+    note("Only this game's cheats will change. Use a separate save slot to keep your original credits and parts.");
+    ImGui::Spacing();
+    if (ImGui::Button("Clear cheats")) flags = 0;
+}
+
+static void cheat_options(int game) {
+    using namespace AcCheats;
+    unsigned& flags = g_cheats[game];
+    heading("FX", "CHEATS");
+    if (!(flags & Enabled)) note("Enable cheats to edit these options.");
     ImGui::BeginDisabled(!(flags & Enabled));
     ImGui::CheckboxFlags("Max credits", &flags, Credits);
     ImGui::CheckboxFlags("Infinite AP", &flags, Armor);
@@ -309,13 +357,45 @@ static void cheat_controls(int game) {
     if (profiles[game].allowed & Weak)
         ImGui::CheckboxFlags(game == 0 ? "Weak enemies" : "Weak arena opponent", &flags, Weak);
     ImGui::EndDisabled();
-    if (ImGui::Button("Clear cheats")) { flags = 0; g_common.hard_lock = 0; }
 }
 
-static fs::path game_mod_folder(int game) {
+static fs::path game_pack_folder(int game) {
     const auto rev = game == 0 ? selected_ac_revision(false) : GameDisc::Revision::Unknown;
     const bool newer = rev == GameDisc::Revision::Rerelease || rev == GameDisc::Revision::Patched;
-    return g_exe_dir / "mods" / AcPacks::name(AcCheats::profiles[game].serial, newer);
+    return AcPacks::media(g_exe_dir) / AcPacks::name(AcCheats::profiles[game].serial, newer);
+}
+
+static void folder_button(const char* label, const fs::path& path) {
+    if (ImGui::Button(label)) {
+        std::error_code ec;
+        fs::create_directories(path, ec);
+        auto uri = path.generic_u8string();
+        if (uri.empty() || uri.front() != '/') uri.insert(0, "/");
+        if (ec || !SDL_OpenURL(("file://" + uri).c_str()))
+            ImGui::SetClipboardText(path.u8string().c_str());
+    }
+}
+
+static void pack_folder(const char* label, const fs::path& path) {
+    folder_button(label, path);
+    ImGui::TextWrapped("%s", path.lexically_relative(AcPacks::user_dir(g_exe_dir)).generic_u8string().c_str());
+}
+
+static void texture_controls(int game) {
+    heading("HD", "TEXTURES");
+    feature_controls("hd-textures");
+    ImGui::Spacing();
+    note("Use the default folders below or select a custom pack. PNG, JPEG and WebP are supported.");
+    const auto pack = game_pack_folder(game);
+    pack_folder("Open textures", AcPacks::replacements(pack));
+    pack_folder("Open captures", AcPacks::dumps(pack));
+}
+
+static void bezel_controls() {
+    heading("ART", "BEZELS");
+    feature_controls("bezel");
+    if (g_common.aspect != 0)
+        note("Choose 4:3 in Video > Display to make room for the side panels.");
 }
 
 static SDL_Process* fmv_dump = nullptr;
@@ -324,39 +404,27 @@ static int dumping_game = -1;
 static std::string dump_message[kGameCount];
 
 static void fmv_controls(int game) {
-    const auto pack = game_mod_folder(game);
-    const auto replacements = pack / "replacement/fmv";
-    const auto dumps = pack / "dump/fmv";
-    auto& message = dump_message[game];
-    ImGui::TextColored(kCyan, "FMV replacements");
-    bool load = g_common.movies != 0;
-    if (ImGui::Checkbox("Load replacement FMVs", &load)) g_common.movies = load;
-    bool lock30 = g_common.lock_30fps != 0;
-    if (ImGui::Checkbox("Lock to 30 FPS", &lock30)) g_common.lock_30fps = lock30;
-    ImGui::TextWrapped("Shared with Video. Limits gameplay and movies to 30 FPS without changing playback speed.");
-    ImGui::TextWrapped("Shared with Video > Custom movies. MP4 and WebM use FFmpeg and keep the original game audio.");
+    const auto pack = game_pack_folder(game);
+    const auto replacements = pack / "fmv";
+    heading("FMV", "CUSTOM MOVIES");
+    check_row("Custom FMVs", &g_common.movies,
+              "Play local MP4 and WebM files using the game's original audio, timing and skip controls.");
+    ImGui::TextWrapped("%s", kGames[game].title);
+    note("Name each MP4 or WebM after the starting sector listed in movies.log. Playback uses FFmpeg and the original game audio.");
     if (g_common.renderer == 0 || g_common.skipfmv) {
         ImGui::TextColored(kAmber, "Playback unavailable");
-        if (ImGui::Button(g_common.renderer == 0 ? "Use OpenGL and disable Skip FMVs" : "Disable Skip FMVs")) {
-            if (g_common.renderer == 0) g_common.renderer = 1;
+        if (ImGui::Button(g_common.renderer == 0 ? "Use Vulkan and disable Skip FMVs" : "Disable Skip FMVs")) {
+            if (g_common.renderer == 0) g_common.renderer = 2;
             g_common.skipfmv = 0;
         }
     }
-    auto folder = [&](const char* label, const fs::path& path) {
-        if (ImGui::Button(label)) {
-            std::error_code ec;
-            fs::create_directories(path, ec);
-            auto uri = path.generic_u8string();
-            if (uri.empty() || uri.front() != '/') uri.insert(0, "/");
-            if (ec || !SDL_OpenURL(("file://" + uri).c_str()))
-                ImGui::SetClipboardText(path.u8string().c_str());
-        }
-        ImGui::TextWrapped("%s", path.lexically_relative(g_exe_dir).generic_u8string().c_str());
-    };
-    folder("Open FMV folder", replacements);
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::TextColored(kCyan, "Dump FMVs from disc");
+    pack_folder("Open FMV folder", replacements);
+}
+
+static void fmv_dump_controls(int game) {
+    const auto dumps = game_pack_folder(game) / "dump/fmv";
+    auto& message = dump_message[game];
+    heading("DISC", "DUMP FMVS");
     const auto& state = g_state[game];
     const int index = state.edit.empty() ? 0 : std::clamp(state.boot, 1, (int)state.edit.size())-1;
     const std::string image = state.edit.empty() ? "" : state.edit[index].data();
@@ -395,102 +463,64 @@ static void fmv_controls(int game) {
     }
     ImGui::EndDisabled();
     if (ImGui::GetContentRegionAvail().x > 270 * g_ui) ImGui::SameLine();
-    folder("Open dumps", dumps);
+    pack_folder("Open dumps", dumps);
     if (fmv_dump) {
         ImGui::TextWrapped("Dumping FMVs for %s...", kGames[dumping_game].title);
     } else if (!message.empty()) ImGui::TextWrapped("%s", message.c_str());
 }
 
-static void panel_mods(int game) {
-    heading("MOD", "MODS");
-    if (g_mod_features.empty()) {
-        ImGui::TextWrapped("No mod catalog found. Rebuild once to stage the built-in mods.");
-        return;
+// The hub, individual launchers and RecompLauncher's optional pre-play
+// editor all operate on the same installed folders and feature state.
+struct LocalModMenu {
+    enum class Result { Editing, Cancel, Saved, Play };
+    std::vector<ModFeature> items;
+    bool failed = false;
+    fs::path runtime;
+    bool can_play = false;
+    fs::path folder() const { return AcPacks::user_dir(runtime) / "mods/installed"; }
+    fs::path state() const { return runtime / "features/state.toml"; }
+
+    void load(int game) {
+        items = ModSettings::load(folder(), state(), AcCheats::profiles[game].serial);
+        failed = false;
     }
-    ImGui::TextWrapped("Select a mod to edit it. Cheats, Undub and Custom Soundtrack apply to the selected game. Other mods are shared.");
-    ImGui::Spacing();
-    static size_t selected = []() -> size_t {
-        auto* resolution = find_feature("internal-resolution");
-        return resolution ? resolution - g_mod_features.data() : 0;
-    }();
-    const float width = ImGui::GetContentRegionAvail().x;
-    const bool stack = width < 490 * g_ui;
-    ImGui::BeginChild("mod_list", ImVec2(stack ? 0 : std::min(width * .46f, 295 * g_ui),
-                      stack ? ImGui::GetFrameHeightWithSpacing() * 5 : 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
-    const size_t cheats = g_mod_features.size();
-    const size_t undub = cheats + 1;
-    if (ImGui::Checkbox("##enable_undub", &g_undub[game])) selected = undub;
-    ImGui::SameLine();
-    ImGui::AlignTextToFramePadding();
-    if (ImGui::Selectable("Undub", selected == undub)) selected = undub;
-    const size_t music = undub + 1;
-    if (ImGui::Checkbox("##enable_music", &g_music[game].enabled)) selected = music;
-    ImGui::SameLine();
-    ImGui::AlignTextToFramePadding();
-    if (ImGui::Selectable("Custom Soundtrack", selected == music)) selected = music;
-    const size_t movies = music + 1;
-    bool load_movies = g_common.movies != 0;
-    if (ImGui::Checkbox("##enable_movies", &load_movies)) {
-        g_common.movies = load_movies;
-        selected = movies;
-    }
-    ImGui::SameLine();
-    ImGui::AlignTextToFramePadding();
-    if (ImGui::Selectable("Custom FMVs", selected == movies)) selected = movies;
-    if (ImGui::CheckboxFlags("##enable_cheats", &g_cheats[game], AcCheats::Enabled)) selected = cheats;
-    ImGui::SameLine();
-    ImGui::AlignTextToFramePadding();
-    if (ImGui::Selectable("Cheats", selected == cheats)) selected = cheats;
-    if (ImGui::IsItemHovered()) tooltip("Configure single-player cheats for the selected title.");
-    for (size_t i = 0; i < g_mod_features.size(); ++i) {
-        auto& f = g_mod_features[i];
-        ImGui::PushID((int)i);
-        if (ImGui::Checkbox("##enabled", &f.enabled)) {
-            f.dirty = true;
-            selected = i;
-        }
-        bool hot = ImGui::IsItemHovered();
+
+    Result draw(int game) {
+        heading("MOD", "LOCAL MODS");
+        ImGui::TextUnformatted(kGames[game].title);
+        note("Extract each local mod to its own folder under mods/installed. The folder should contain manifest.toml.");
+        folder_button("Open Mods Folder", folder());
         ImGui::SameLine();
-        ImGui::AlignTextToFramePadding();
-        if (ImGui::Selectable(f.name.c_str(), selected == i)) selected = i;
-        if (hot || ImGui::IsItemHovered()) tooltip(f.description.c_str());
-        ImGui::PopID();
-    }
-    ImGui::EndChild();
-    if (!stack) ImGui::SameLine();
-    ImGui::BeginChild("mod_options", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
-    if (selected == movies) {
-        fmv_controls(game);
+        const bool dirty = std::any_of(items.begin(), items.end(), [](const auto& f) { return f.dirty; });
+        ImGui::BeginDisabled(dirty);
+        if (ImGui::Button("Refresh")) load(game);
+        ImGui::EndDisabled();
+        if (dirty) {
+            ImGui::SameLine();
+            ImGui::TextColored(kAmber, "Unsaved changes");
+        }
+        const float footer = ImGui::GetFrameHeightWithSpacing() * 2;
+        ImGui::BeginChild("local_packages", ImVec2(0, -footer), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+        if (items.empty()) note("No local mods found for this game. Add a package and choose Refresh.");
+        for (auto& item : items) {
+            feature_controls(item, items);
+            if (item.needs_reset())
+                note("This mod changed. Saving replaces unsupported choices with the values shown.");
+            if (!item.description.empty()) note(item.description.c_str());
+            ImGui::Separator();
+        }
         ImGui::EndChild();
-        return;
+        if (failed) ImGui::TextColored(kBad, "Could not save local mods. Check the runtime folder.");
+        else note("Changes apply only when you save. Esc cancels.");
+        if (ImGui::Button("Cancel")) return Result::Cancel;
+        ImGui::SameLine();
+        const bool close = ImGui::Button("Save & Close");
+        if (can_play) ImGui::SameLine();
+        const bool play = can_play && ImGui::Button("Save & Play");
+        if (close || play) {
+            if (ModSettings::save(state(), items)) return play ? Result::Play : Result::Saved;
+            failed = true;
+        }
+        return Result::Editing;
     }
-    if (selected == music) {
-        music_controls(game);
-        ImGui::EndChild();
-        return;
-    }
-    if (selected == undub) {
-        undub_controls(game);
-        ImGui::EndChild();
-        return;
-    }
-    if (selected == cheats) {
-        cheat_controls(game);
-        ImGui::EndChild();
-        return;
-    }
-    auto& f = g_mod_features[selected];
-    ImGui::TextColored(kCyan, "%s", f.name.c_str());
-    ImGui::TextWrapped("%s", f.description.c_str());
-    ImGui::Spacing();
-    if (f.options.empty() && f.resources.empty()) ImGui::TextDisabled("This mod has no additional settings.");
-    else if (!f.enabled) ImGui::TextColored(kAmber, "Enable this mod to edit its settings.");
-    ImGui::Separator();
-    if (f.feature_id == "hd-textures") {
-        const auto folder = game_mod_folder(game).lexically_relative(g_exe_dir).generic_u8string();
-        ImGui::TextWrapped("Default folder: %s", folder.c_str());
-        ImGui::TextWrapped("Use replacement/textures for artwork and dump/textures for captures.");
-    }
-    mod_controls(f, false);
-    ImGui::EndChild();
-}
+};

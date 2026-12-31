@@ -4,7 +4,7 @@
  * psx.enhancement.8mb-ram makes the feature impossible to enable while every
  * other test stays green.
  *
- * Usage: builtin_mod_manifests_test <mods/builtin/packages dir> */
+ * Usage: builtin_mod_manifests_test <runtime/features/builtin/packages dir> */
 #include "mod_packages.h"
 #include "host_enhancements.h"
 #include "internal_resolution.h"

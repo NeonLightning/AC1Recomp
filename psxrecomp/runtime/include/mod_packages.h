@@ -302,7 +302,7 @@ struct ModAuthorLink {
 /* Where a package's files came from, and therefore who owns them on disk.
  *
  * Bundled packages are build output: the framework and the title stage them
- * into <exe>/mods/bundled, which every build wipes and re-stages. Nothing the
+ * into <exe>/features/bundled, which every build wipes and re-stages. Nothing the
  * player owns may live there. Installed packages are written by the launcher
  * into <exe>/mods/installed and are never touched by a build.
  *
@@ -485,7 +485,11 @@ class ModPackageManager {
 public:
     explicit ModPackageManager(std::filesystem::path mods_root = {});
 
-    void set_root(std::filesystem::path mods_root);
+    // Titles with a dedicated project directory keep their built-ins and
+    // media separate from user-installed packages.
+    void set_root(std::filesystem::path mods_root, const std::filesystem::path& project = {});
+    const std::filesystem::path& feature_root() const { return features_; }
+    std::filesystem::path state_path() const { return features_ / "state.toml"; }
     const std::filesystem::path& root() const { return root_; }
     /* Developer-channel features are stripped at scan and install time unless
      * this is set. Defaults to kDeveloperChannelDefault; tests set it
@@ -500,13 +504,17 @@ public:
     void set_disabled_packages(std::vector<std::string> ids) { disabled_packages_ = std::move(ids); }
 
     /* Build-owned catalog: wiped and re-staged by every build. */
-    std::filesystem::path bundled_root() const { return root_ / "bundled"; }
+    std::filesystem::path bundled_root() const { return features_ / "bundled"; }
     /* Launcher-owned catalog: a build never touches this tree. */
     std::filesystem::path installed_root() const { return root_ / "installed"; }
 
     bool scan(std::string* error = nullptr);
     bool load_state(std::string* error = nullptr);
     bool save_state(std::string* error = nullptr) const;
+    // Before applying a session override, protect the saved enable flag
+    // and only the option or resource the launcher is about to replace.
+    void preserve_session_fields(const std::string& package, const std::string& feature,
+                                 const char* option, const char* resource);
     /* Quick Mods card membership: the saved player choice, else the
      * manifest's quick flag. Never changes activation or the fingerprint. */
     bool quick_visible(const std::string& package, const std::string& feature) const;
@@ -610,7 +618,7 @@ public:
      * package is absent from the list. */
     const std::vector<std::string>& scan_errors() const { return scan_errors_; }
 
-    /* Package ids that mods/state.toml carries a selection for but that no
+    /* Package ids that features/state.toml carries a selection for but that no
      * catalog root holds -- a package the player removed, a developer-only
      * package a release build stripped, or a framework builtin the title
      * excludes (EXCLUDE_BUILTIN_MODS). Such a selection is DORMANT: resolve()
@@ -639,19 +647,28 @@ private:
         const std::string& feature_id, const std::string& resource_id) const;
     std::map<std::tuple<std::string, std::string, std::string>, std::filesystem::path>
         generated_resource_defaults_;
-    std::filesystem::path root_;
+    std::filesystem::path root_, features_, packs_;
     bool developer_channel_ = kDeveloperChannelDefault;
     std::vector<std::string> scan_errors_;
     std::map<std::string, std::map<std::string, ModPackage>> packages_;
     std::vector<std::string> disabled_packages_;
     std::map<std::string, ModSelection> selections_;
+    struct SessionOverride {
+        std::string package, feature, option, resource;
+        bool had_package = false, had_feature = false;
+        ModFeatureSelection original;
+    };
+    std::vector<SessionOverride> session_overrides_;
     std::map<std::string, bool> quick_visibility_;   /* "package/feature" */
     std::map<std::string, std::filesystem::path> sources_;
 };
 
 bool mod_register_builtin_resolver(const std::string& id, ModBuiltinResolver resolver);
 void mod_clear_builtin_resolvers_for_tests();
-bool mod_register_activation_plugin(const std::string& id, void (*callback)(void));
+// A shared presentation hook is called once per committed host-only owner.
+// Other plugin ids retain exclusive ownership.
+bool mod_register_activation_plugin(const std::string& id, void (*callback)(void),
+                                    bool multi_owner = false);
 bool mod_register_session_reset_plugin(const std::string& id, void (*callback)(void));
 void mod_reset_plugin_sessions();
 bool mod_register_vblank_plugin(const std::string& id, void (*callback)(void));
@@ -701,7 +718,7 @@ std::vector<std::string> mod_registered_plugin_ids();
  * so such an implementation can never run: a hook registered under a sub-id
  * ("x.widescreen.hud") is silently dead while its package ("x.widescreen")
  * resolves cleanly. Roots are searched recursively for manifest.toml; pass the
- * AUTHORED trees (title mods/preloaded, framework mods/builtin) so developer
+ * AUTHORED trees (title mods/preloaded, framework runtime/features/builtin) so developer
  * packages a release catalog strips still count as declarations. Manifests
  * that fail to parse are reported through `errors`. */
 struct ModPluginAudit {

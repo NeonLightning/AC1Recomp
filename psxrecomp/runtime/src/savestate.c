@@ -11,6 +11,10 @@
 #include "mod_snapshot.h"
 #include "boot_state.h"
 #include "ac_state_compat.h"
+#ifdef PSX_HAS_GAME_DISPATCH
+#include "ac_pp_save_layout.h"
+extern int ac_pp_mounted_layout(void);
+#endif
 #include "execution_profile.h"
 #include "overlay_api.h"
 #include "sio.h"
@@ -795,7 +799,8 @@ static int prepare_local_slot(uint8_t *data, size_t size) {
                                   PSX_OVERLAY_CODEGEN_HASH, PSX_EXECUTION_COOKIE);
 }
 
-static int load_disk_slot(int slot, int disc, const char *path, CPUState *cpu) {
+static int load_disk_slot(int slot, int disc, const char *path, CPUState *cpu,
+                          char *refusal, size_t refusal_cap) {
     uint8_t *data = NULL;
     size_t size = 0;
     /* Keep the original file path for network play and unusually large slots. */
@@ -804,6 +809,29 @@ static int load_disk_slot(int slot, int disc, const char *path, CPUState *cpu) {
         return boot_state_load_checked(path, s_bios_checksum, s_entry_pc,
                                        cpu, savestate_resume_pc_ok);
     const int legacy = prepare_local_slot(data, size);
+#ifdef PSX_HAS_GAME_DISPATCH
+    /* Only offline PP disk slots can carry a stale US/Undub directory.
+     * Reject a proven mismatch before applying any restored machine state. */
+    if (s_entry_pc == 0x80011e94u) {
+        const int mounted = ac_pp_mounted_layout();
+        char reason[256];
+        if ((mounted == AC_PP_US || mounted == AC_PP_UNDUB) &&
+            boot_state_check_buffer(data, size, s_bios_checksum, s_entry_pc,
+                                    reason, sizeof(reason))) {
+            const int saved = ac_pp_slot_layout(data, size, ac_pp_str_directories);
+            const char *why = ac_pp_layout_refusal(mounted, saved);
+            if (why) {
+                snprintf(refusal, refusal_cap, "%s", why);
+                fprintf(stderr, "savestate: slot %d refused. %s\n", slot, why);
+                free(data);
+                return 0;
+            }
+        }
+    }
+#else
+    (void)refusal;
+    (void)refusal_cap;
+#endif
     const int ok = boot_state_load_buffer_checked(data, size, s_bios_checksum,
                                                   s_entry_pc, cpu, savestate_resume_pc_ok);
     free(data);
@@ -1268,7 +1296,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
             char refusal[160];
             refusal[0] = '\0';
             if (state_disc == s_disc_number) {
-                loaded = load_disk_slot(slot, state_disc, path, cpu);
+                loaded = load_disk_slot(slot, state_disc, path, cpu, refusal, sizeof(refusal));
             } else if (!state_file_header_ok(path)) {
                 fprintf(stderr, "savestate: slot %d (disc %d) is not a state of this build\n",
                         slot, state_disc);
@@ -1277,7 +1305,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                          "This state needs disc %d, which could not be mounted",
                          state_disc);
             } else {
-                loaded = load_disk_slot(slot, state_disc, path, cpu);
+                loaded = load_disk_slot(slot, state_disc, path, cpu, refusal, sizeof(refusal));
                 /* A refused load puts the previous disc back before the
                  * rollback below restores the machine that ran on it. */
                 cdrom_disc_restore_end(loaded);

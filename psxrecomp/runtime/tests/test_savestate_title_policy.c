@@ -6,6 +6,8 @@
 #include <assert.h>
 #include "../src/savestate.c"
 
+int sio1_link_active; /* offline drive */
+
 static int refusals;
 static char refusal_reason[128];
 static int snapshot_ready = 1;

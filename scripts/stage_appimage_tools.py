@@ -1,24 +1,18 @@
-"""Build the Linux AppImage SDK from the pinned RetComM release."""
+"""Build the shared Linux tarball and AppImage SDK from the pinned RetComM release."""
 import filecmp
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+from compact_release import compact_toolchain
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / 'psxrecomp/tools'))
-from release_stage import get_pinned_archive
+from linux_overlay_sdk import linux_archive
 from toolchain_pack import unpack_zip_to
 
 dest, build = map(Path, sys.argv[1:])
-cache = root / '.cache/appimage-tools'
-cache.mkdir(parents=True, exist_ok=True)
-archive = cache / 'cmake-clang-v1-linux-x64.zip'
-get_pinned_archive(
-    'https://github.com/RetroPortingToolKit/RetroPorting-Toolchains/releases/'
-    'download/v1.0.14/' + archive.name,
-    '597c8d343a3cf02ba6f6b2ae7cf6fe2fef125dde8feff62a144e8dd3da3d484e',
-    str(archive))
+archive = linux_archive()
 if dest.exists():
     raise SystemExit('Expected an empty staging location')
 sdk = unpack_zip_to(archive, dest)
@@ -55,11 +49,13 @@ for line in (build / 'CMakeCache.txt').read_text().splitlines():
 include = Path(entries['CURL_INCLUDE_DIR']) / 'curl'
 lib = Path(entries['CURL_LIBRARY_RELEASE'])
 if '.so' not in lib.name:
-    raise SystemExit('AppImage setup requires shared libcurl')
+    raise SystemExit('Linux setup requires shared libcurl')
 usr = sdk / 'sysroot/usr'
 shutil.copytree(include, usr / 'include/curl')
 shutil.copyfile(lib, usr / 'lib/x86_64-linux-gnu/libcurl.so')
 for path in ('bin/clang', 'bin/clang++', 'bin/cmake', 'bin/ninja', 'python/bin/python3',
              'sysroot/usr/include/GL/gl.h', 'sysroot/usr/lib/x86_64-linux-gnu/libGL.so'):
     if not (sdk / path).is_file():
-        raise SystemExit(f'Missing AppImage toolchain file: {path}')
+        raise SystemExit(f'Missing Linux toolchain file: {path}')
+
+compact_toolchain(sdk, False)

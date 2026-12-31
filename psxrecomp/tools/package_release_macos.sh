@@ -163,7 +163,7 @@ stage_data assets "$BUILD/assets"
 #
 # Taking the SOURCE catalog instead used to be the remedy, but it drops every
 # framework builtin (PGXP, fast loading, CD speed, bezel): those live in
-# psxrecomp/mods/builtin and only ever appear NEXT TO THE EXE, staged there by
+# psxrecomp/runtime/features/builtin and only ever appear NEXT TO THE EXE, staged there by
 # runtime.cmake. A title with its own catalog therefore shipped one package
 # where the player should have seen five.
 #

@@ -4,7 +4,7 @@
  * The high-quality SPU mix (the float shadow, spu_shadow.h) re-renders the
  * output from the same guest voices, SPU RAM, envelopes and timing, so it is
  * a property of the host's audio output rather than of any disc; it ships
- * here and mods/builtin/packages/psx.enhancement.enhanced-audio targets
+ * here and runtime/features/builtin/packages/psx.enhancement.enhanced-audio targets
  * game_id "*". Default off: the title's [audio] spu_hq is the baseline, and
  * enabling the mod turns the high-quality mix on. PSX_AUDIO_SHADOW still
  * overrides both for a validation run.

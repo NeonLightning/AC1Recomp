@@ -6,19 +6,34 @@ set -eu
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TARGETS="psx-armored-core psx-project-phantasma psx-master-of-arena psx-launcher"
-JOBS=${BUILD_JOBS:-$(nproc)}
+CPU_COUNT=$(nproc)
+JOBS=${BUILD_JOBS:-$((CPU_COUNT > 2 ? CPU_COUNT - 2 : 1))}
+RUNTIME_IPO=${PSX_RUNTIME_IPO:-ON}
+if [ "$CPU_COUNT" -gt 1 ] && command -v taskset >/dev/null 2>&1; then
+    BUILD_CPUSET=${BUILD_CPUSET:-"0-$((CPU_COUNT > 2 ? CPU_COUNT - 3 : 0))"}
+else
+    BUILD_CPUSET=${BUILD_CPUSET:-}
+fi
+
+build_with_limits() {
+    if [ -n "$BUILD_CPUSET" ]; then
+        taskset -c "$BUILD_CPUSET" "$@"
+    else
+        "$@"
+    fi
+}
 
 # One target at a time: their shared asset staging races when linked in parallel.
 build_targets() {
     for t in $TARGETS; do
-        cmake --build "$1" --target "$t" -j"$JOBS"
+        build_with_limits cmake --build "$1" --target "$t" -j"$JOBS"
     done
 }
 
 ensure_emitters() {
     cmake -S "$ROOT_DIR/psxrecomp/recompiler" -B "$ROOT_DIR/build-recompiler" \
         -G Ninja -DCMAKE_BUILD_TYPE=Release
-    cmake --build "$ROOT_DIR/build-recompiler" \
+    build_with_limits cmake --build "$ROOT_DIR/build-recompiler" \
         --target psxrecomp-game psxrecomp-bios -j"$JOBS"
 }
 
@@ -27,9 +42,9 @@ build_linux() {
     cmake -S "$ROOT_DIR" -B "$work" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DPSXRECOMP_REQUIRE_GAME_C="${AC1RECOMP_REQUIRE_GAME_C:-OFF}" \
         -DPSX_NATIVE_STATIC_CALLS=ON -DPSX_NATIVE_TAIL_CHAINS=ON \
-        -DPSX_RUNTIME_IPO=ON
+        -DPSX_RUNTIME_IPO="$RUNTIME_IPO"
     build_targets "$work"
-    python3 "$ROOT_DIR/scripts/stage_overlay_toolchain.py" "$work"
+    BUILD_JOBS="$JOBS" python3 "$ROOT_DIR/scripts/stage_overlay_toolchain.py" "$work"
 }
 
 build_windows() {
@@ -43,7 +58,7 @@ build_windows() {
     cmake -S "$ROOT_DIR" -B "$work" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DPSXRECOMP_REQUIRE_GAME_C="${AC1RECOMP_REQUIRE_GAME_C:-OFF}" \
         -DPSX_NATIVE_STATIC_CALLS=ON -DPSX_NATIVE_TAIL_CHAINS=ON \
-        -DPSX_RUNTIME_IPO=ON -DPSX_SDL3_FETCH=ON \
+        -DPSX_RUNTIME_IPO="$RUNTIME_IPO" -DPSX_SDL3_FETCH=ON \
         "$@"
     build_targets "$work"
     dll_dir=/usr/x86_64-w64-mingw32/bin
@@ -54,7 +69,7 @@ build_windows() {
     emit="$ROOT_DIR/build/windows-emitters"
     cmake -S "$ROOT_DIR/psxrecomp/recompiler" -B "$emit" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DPSXRECOMP_STATIC_CLI=ON "$@"
-    cmake --build "$emit" --target psxrecomp-game psxrecomp-bios -j"$JOBS"
+    build_with_limits cmake --build "$emit" --target psxrecomp-game psxrecomp-bios -j"$JOBS"
     python3 -B "$ROOT_DIR/psxrecomp/tools/release_stage.py" stage-toolchain --platform win \
         --stage "$work" --recomp-dir "$emit" --recomp-tools "$ROOT_DIR/psxrecomp/tools" \
         --recomp-include "$ROOT_DIR/psxrecomp/runtime/include" --dl-cache "$ROOT_DIR/.cache/overlay-toolchain"

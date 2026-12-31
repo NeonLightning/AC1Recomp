@@ -260,11 +260,91 @@ def compile_overlay(source_path, out_dll, gcc, env, flags, link_flags, includes,
     return True
 
 
+def _mission_store(env):
+    """An optional, private directory supplied by the mission compiler."""
+    import stat
+    import sys
+    if not sys.platform.startswith("linux") or not env.get('AC1_MISSION_OBJECT_FD'):
+        return None
+    try:
+        fd = int(env['AC1_MISSION_OBJECT_FD'])
+        info = os.fstat(fd)
+        if (fd < 3 or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077):
+            return None
+        directory = Path('/proc/self/fd') / str(fd)
+        if directory.is_dir():
+            return directory
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def _reuse_object(path, src, obj, gcc, env):
+    """Verify the source key and content, then restore this input's file label."""
+    try:
+        if path.is_symlink():
+            return False
+        header, data = path.read_bytes().split(b'\n', 1)
+        key, name, digest = header.decode('ascii').split()
+        if not (key == path.stem and re.fullmatch(r'[0-9]+\.c', name) and data and
+                hashlib.sha256(data).hexdigest() == digest):
+            return False
+        if name == src.name:
+            obj.write_bytes(data)
+            return True
+        # The same body can have a different ordinal in another DLL.
+        # Keep the original linker-visible STT_FILE symbol for this input.
+        objcopy = Path(gcc).with_name('llvm-objcopy')
+        if not objcopy.is_absolute() or not objcopy.is_file():
+            return False
+        tmp = obj.with_suffix('.input')
+        tmp.write_bytes(data)
+        subprocess.run([str(objcopy), f'--redefine-sym={name}={src.name}', str(tmp), str(obj)],
+                       capture_output=True, env=env, check=True)
+        return True
+    except (ValueError, OSError, subprocess.CalledProcessError):
+        return False
+
+
+def _mission_unit(store, jobs, gcc, flags, includes, env, src, obj, text, compile_one):
+    """Share exact work while keeping all processes under one Clang job limit."""
+    import fcntl
+    import time
+    identity = json.dumps([env.get('AC1_MISSION_OBJECT_ID'), gcc, flags, includes]).encode()
+    key = hashlib.sha256(identity + b'\0' + text.encode()).hexdigest()
+    path = store / (key + '.obj')
+    with (store / (key + '.lock')).open('ab') as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        if _reuse_object(path, src, obj, gcc, env):
+            return
+        # A descriptor lock is released automatically on exit, including
+        # cancellation of a mission. Avoid holding a slot during a cache hit.
+        while True:
+            for index in range(jobs):
+                with (store / str(index)).open('ab') as lane:
+                    try:
+                        fcntl.flock(lane, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        continue
+                    compile_one()
+                    try:
+                        data = obj.read_bytes()
+                        header = f'{key} {src.name} {hashlib.sha256(data).hexdigest()}\n'.encode('ascii')
+                        publish_bytes(path, header + data)
+                    except OSError:
+                        pass  # The new object remains available to the normal linker.
+                    return
+            time.sleep(.015)
+
+
 def compile_runtime_overlay(source_path, output, gcc, env, flags, includes, preamble, jobs, link_flags=()):
     """Compile independent bodies concurrently, retaining one ordered DLL publication."""
     from concurrent.futures import ThreadPoolExecutor
     path = Path(source_path)
-    if jobs < 2 or not preamble or path.stat().st_size < 1024 * 1024:
+    # Common AC1 captures generate several independent units below 1 MiB.
+    # Keep tiny sources on the direct path to avoid extra compiler startups.
+    if jobs < 2 or not preamble or path.stat().st_size < 256 * 1024:
         return False
     split = split_overlay(path.read_text(), preamble)
     if not split or len(split[1]) < 2:
@@ -273,22 +353,39 @@ def compile_runtime_overlay(source_path, output, gcc, env, flags, includes, prea
     with tempfile.TemporaryDirectory(dir=path.parent, prefix='play-') as tmp:
         root = Path(tmp)
 
+        store = _mission_store(env)
+
         def compile_unit(index):
             src = root / f'{index}.c'
             obj = src.with_suffix('.o')
-            src.write_text(units[index])
-            subprocess.run([gcc, *flags, *includes, '-Werror=implicit-function-declaration',
-                            '-c', str(src), '-o', str(obj)], env=env, capture_output=True, check=True)
+            text = units[index]
 
-        # Start large units first. Leave CPU capacity for the running game.
+            def compile_one():
+                src.write_text(text)
+                subprocess.run([gcc, *flags, *includes, '-Werror=implicit-function-declaration',
+                                '-c', str(src), '-o', str(obj)], env=env, capture_output=True, check=True)
+
+            if store is not None and not any(token in text for token in
+                                             ('__FILE', '__BASE_FILE__', '__TIME__', '__DATE__', '__TIMESTAMP__')):
+                try:
+                    return _mission_unit(store, jobs, gcc, flags, includes, env, src, obj, text, compile_one)
+                except OSError:
+                    # A missing scratch store must never prevent normal compilation.
+                    pass
+            compile_one()
+
+        # Compile the small dispatch shim on the first free worker while
+        # the other finishes its final guest unit. Keep the shim first at link.
         workers = min(jobs, len(units), 6)
         print(f'  compiling {len(units)} overlay units with {workers} workers', flush=True)
+        order = sorted(range(len(units)), key=lambda i: -len(units[i]))
+        shim_index = len(units)
+        units.append(shim)
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            list(pool.map(compile_unit, sorted(range(len(units)), key=lambda i: -len(units[i]))))
-        src = root / 'shim.c'
-        src.write_text(shim)
+            list(pool.map(compile_unit, [*order, shim_index]))
         rsp = root / 'objects.rsp'
-        rsp.write_text('\n'.join(f'"{(root / (str(i)+".o")).as_posix()}"' for i in range(len(units))))
-        subprocess.run([gcc, '-shared', *flags, *link_flags, *includes, str(src), '@' + str(rsp),
+        rsp.write_text('\n'.join(f'"{(root / (str(i)+".o")).as_posix()}"'
+                                 for i in [shim_index, *range(shim_index)]))
+        subprocess.run([gcc, '-shared', *flags, *link_flags, '@' + str(rsp),
                         '-o', output, '-lm'], env=env, capture_output=True, check=True)
     return True

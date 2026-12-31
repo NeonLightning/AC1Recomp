@@ -1,0 +1,29 @@
+format_version = 11
+id = "example.solstice-blade"
+name = "Solstice Blade"
+author = "NeonLightning"
+version = "1.0.0"
+description = "A tapered cyan energy blade with an orange ridge."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SCUS-94182"
+
+[[target]]
+game_id = "SLUS-00670"
+
+[[target]]
+game_id = "SLUS-01030"
+
+[[feature]]
+id = "solstice-blade"
+name = "Solstice Blade"
+group = "Appearance"
+description = "Changes the active left blade during a swing."
+default_enabled = true
+
+[[plugin]]
+feature = "solstice-blade"
+id = "ac.model.parts.v1"
+netplay = "host_only"

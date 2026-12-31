@@ -10,6 +10,8 @@
 #include <atomic>
 #include <cstddef>
 #include <new>
+#include <istream>
+#include <cstdint>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -31,6 +33,7 @@ inline void after_publish(size_t count) {
 class Budget {
 public:
     explicit Budget(size_t cap) : cap_(cap) {}
+    size_t remaining() const { return cap_ - used_.load(); }
     bool reserve(size_t bytes) {
         size_t cur = used_.load();
         do {
@@ -46,6 +49,29 @@ private:
 
 /* Per-item outcome, written by exactly one worker. */
 enum ItemStatus : unsigned char { kPending = 0, kLoaded, kFailed, kOverBudget };
+
+/* Near the cap, avoid reading an entire replacement just to discover that
+ * its decoded pixels cannot fit. An inconclusive prefix (e.g. JPEG with large
+ * metadata) falls back to the normal full probe. The caller still reserves
+ * atomically before decoding because other workers share the budget. */
+template<class Probe>
+ItemStatus read_candidate(std::istream& input, size_t length, const Budget& budget,
+                          size_t per_image, std::vector<uint8_t>& encoded, Probe probe) {
+    constexpr size_t prefix = 4096;
+    input.seekg(0);
+    size_t first = 0;
+    if (length > prefix && budget.remaining() < per_image) {
+        encoded.resize(prefix);
+        if (!input.read(reinterpret_cast<char*>(encoded.data()), prefix)) return kFailed;
+        const size_t need = probe(encoded);
+        if (need > budget.remaining()) return kOverBudget;
+        first = prefix;
+    }
+    encoded.resize(length);
+    if (!input.read(reinterpret_cast<char*>(encoded.data() + first), length - first))
+        return kFailed;
+    return kPending;
+}
 
 /* Joins every started thread when the pool goes out of scope, including while
  * unwinding from a failed std::thread construction. */

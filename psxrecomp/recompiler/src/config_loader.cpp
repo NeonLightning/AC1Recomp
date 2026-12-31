@@ -3345,6 +3345,10 @@ UserSettings load_user_settings(const fs::path& path) {
             else if (m == "adaptive")               { s.vsync = -1; s.has_vsync = true; }
             else if (m == "vrr")                    { s.vsync = 2;  s.has_vsync = true; }
         });
+        if (v.contains("dynamic_frame_skip")) try_get([&]{
+            s.dynamic_frame_skip = toml::find<bool>(v, "dynamic_frame_skip");
+            s.has_dynamic_frame_skip = true;
+        });
         if (v.contains("frame_interpolation")) try_get([&]{
             s.frame_interpolation = toml::find<bool>(v, "frame_interpolation");
             s.has_frame_interpolation = true;
@@ -3761,6 +3765,8 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
     if (s.has_vsync)
         f << "vsync             = \"" << (s.vsync == 0 ? "immediate" : s.vsync < 0 ? "adaptive"
                                          : s.vsync == 2 ? "vrr" : "on") << "\"\n";
+    if (s.has_dynamic_frame_skip)
+        f << "dynamic_frame_skip = " << (s.dynamic_frame_skip ? "true" : "false") << "\n";
     if (s.has_frame_interpolation)
         f << "frame_interpolation = " << (s.frame_interpolation ? "true" : "false") << "\n";
     if (s.has_frame_interpolation_fps)

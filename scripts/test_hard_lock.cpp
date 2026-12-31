@@ -13,49 +13,81 @@ void put16(std::vector<uint8_t>& m, uint32_t a, uint16_t v) { std::memcpy(m.data
 uint32_t get32(const std::vector<uint8_t>& m, uint32_t a) {
     uint32_t v; std::memcpy(&v, m.data() + a, 4); return v;
 }
+uint16_t get16(const std::vector<uint8_t>& m, uint32_t a) {
+    uint16_t v; std::memcpy(&v, m.data() + a, 2); return v;
+}
 int16_t gets16(const std::vector<uint8_t>& m, uint32_t a) {
     int16_t v; std::memcpy(&v, m.data() + a, 2); return v;
 }
+
+uint32_t read_in(const std::vector<uint8_t>& m, const Layout& l) {
+    return Session::read_input(l, m.data());
+}
+void write_in(std::vector<uint8_t>& m, const Layout& l, uint32_t v) {
+    Session::write_input(l, m.data(), v);
+}
+
+// Default bindings for tests: b[0]=fwd, b[1]=back, b[2]=turnL, b[3]=turnR,
+// b[4]=fire, b[8]=strafeL, b[9]=lookUp, b[10]=strafeR, b[11]=lookDown.
+constexpr uint16_t kDefaultBinds[12] = {
+    0x1000, 0x4000, 0x8000, 0x2000, 0x0010, 0x0040,
+    0x0080, 0x0020, 0x0004, 0x0001, 0x0008, 0x0002
+};
+// MoA remapped button layout (matches live MoA RAM at 0x45426).
+constexpr uint16_t kMoaBinds[12] = {
+    0x0010, 0x0040, 0x0080, 0x0020, 0x1000, 0x4000,
+    0x8000, 0x2000, 0x0400, 0x0100, 0x0800, 0x0200
+};
+
+const uint16_t* binds_for(const Layout& l) {
+    return l.off.input_is_u16 ? kMoaBinds : kDefaultBinds;
+}
+
+constexpr uint32_t kStockReticleColor = 0x003250A0u; // (160, 80, 50, 0)
 
 void setup_layout(std::vector<uint8_t>& m, const Layout& l) {
     std::fill(m.begin(), m.end(), 0);
     put32(m, l.tick_pc, l.tick_insn);
     put32(m, l.pitch_add_pc, l.pitch_add_insn);
     put32(m, l.turn_add_pc, l.turn_add_insn);
-    put32(m, l.pivot_l_pc, l.pivot_insn);
-    put32(m, l.pivot_r_pc, l.right_insn ? l.right_insn : l.pivot_insn);
+    put32(m, l.pivot_l_pc, l.pivot_l_insn);
+    put32(m, l.pivot_r_pc, l.pivot_r_insn);
     put32(m, l.cam3p_pc, l.cam3p_insn);
     put32(m, l.cam1p_pc, l.cam1p_insn);
+    if (l.replay_init_pc) put32(m, l.replay_init_pc, l.replay_init_insn);
+    if (l.replay_record_pc) put32(m, l.replay_record_pc, l.replay_record_insn);
+    if (l.replay_play_pc) put32(m, l.replay_play_pc, l.replay_play_insn);
+    if (l.reticle_pre_pc) put32(m, l.reticle_pre_pc, l.reticle_pre_insn);
+    if (l.reticle_post_pc) put32(m, l.reticle_post_pc, l.reticle_post_insn);
+    if (l.reticle_color_addr) put32(m, l.reticle_color_addr, kStockReticleColor);
     if (l.active_state_ptr) put32(m, l.active_state_ptr, 0x80000000u | l.state);
-    put16(m, l.state + l.ap - 2, 8650);     // starter Head HD-X1487 radar range
-    put16(m, l.state + l.ap, 0x8300);
-    put16(m, l.state + l.ap + 20, 0x0003); // exclusion mask bits
-    m[l.state + l.weapon_count] = 2;              // 2 weapon slots (Rifle + Small Missiles)
-    put16(m, l.state + l.weapons + 20, 6100);
-    put16(m, l.state + l.weapons + 62 + 20, 8000);
 
-    // Test bindings
-    const uint16_t binds[12] = {
-        0x1000, 0x4000, 0x8000, 0x2000, 0x0010, 0x0040,
-        0x0080, 0x0020, 0x0004, 0x0001, 0x0008, 0x0002
-    };
-    for (int i = 0; i < 12; ++i) put16(m, l.state + l.ap + 30 + i * 2, binds[i]);
+    put16(m, l.state + l.off.radar, 8650);
+    put16(m, l.state + l.off.alive, 0x8300);
+    put16(m, l.state + l.off.excl, 0x0003);
+    m[l.state + l.off.wcnt] = 2;
+    put16(m, l.state + l.off.wtab + 20u, 6100);
+    put16(m, l.state + l.off.wtab + l.off.wtab_stride + 20u, 8000);
+
+    const uint16_t* b = binds_for(l);
+    for (int i = 0; i < 12; ++i) put16(m, l.state + l.off.bindings + uint32_t(i) * 2u, b[i]);
 
     // Player actor (slot 0)
     put32(m, l.actor_base, 0x801E01E0u);
-    put32(m, l.actor_base + 0x54 + l.actor_extra, 0x80000000u | l.controller_pc);
-    put16(m, l.actor_base + 0x36, 1);      // team 1
-    put16(m, l.actor_base + 0x6c + l.actor_extra, 212);    // height
-    put16(m, l.actor_base + 0x160 + l.actor_extra, 33536); // AP
+    put32(m, l.actor_base + l.off.actor_ctrl, 0x80000000u | l.controller_pc);
+    put16(m, l.actor_base + 0x36, 1);
+    put16(m, l.actor_base + l.off.actor_height, 212);
+    put16(m, l.actor_base + l.off.actor_ap, 33536);
+    put16(m, l.actor_base + l.off.actor_ap + 2u, 33536);
 
     if (l.vis_mask) {
-        for (int i = 0; i < 8; ++i) put32(m, l.vis_mask + i * 4, 0xFFFFFFFFu);
+        for (int i = 0; i < 8; ++i) put32(m, l.vis_mask + uint32_t(i) * 4u, 0xFFFFFFFFu);
     }
 }
 
 void set_actor(std::vector<uint8_t>& m, const Layout& l, int slot,
                int16_t x, int16_t y, int16_t z, int16_t yaw, uint16_t h = 200,
-               uint16_t team = 2, uint16_t flags = 0) {
+               uint16_t team = 2, uint16_t flags = 0, uint16_t ap = 5000, uint16_t max_ap = 5000) {
     const uint32_t a = l.actor_base + uint32_t(slot) * l.actor_stride;
     put32(m, a, 0x801E0200u + uint32_t(slot) * 0x20u);
     put16(m, a + 8, uint16_t(x));
@@ -65,26 +97,27 @@ void set_actor(std::vector<uint8_t>& m, const Layout& l, int slot,
     put16(m, a + 0x16, 1);
     put16(m, a + 0x36, team);
     put16(m, a + 0x38, flags);
-    put16(m, a + 0x6c + l.actor_extra, h);
-    put16(m, a + 0x160 + l.actor_extra, 5000);
+    put16(m, a + l.off.actor_height, h);
+    put16(m, a + l.off.actor_ap, ap);
+    put16(m, a + l.off.actor_ap + 2u, max_ap);
 }
 
-void test_basic_divorce_and_auto_aim(const Layout& l) {
+void test_basic_divorce_and_auto_aim(const Profile& prof, const Layout& l) {
     std::vector<uint8_t> m(2 * 1024 * 1024);
     setup_layout(m, l);
+    const uint16_t* b = binds_for(l);
 
-    // Player at origin facing +Z (yaw = 0), level pitch (0).
     put16(m, l.actor_base + 8, 0);
     put16(m, l.actor_base + 10, 0);
     put16(m, l.actor_base + 12, 0);
     put16(m, l.actor_base + 18, 0);
-    put16(m, l.state + 544, 0);
+    put16(m, l.state + l.off.pitch, 0);
 
-    // Enemy 180 degrees BEHIND player (-Z = -2000) -> must NOT acquire on R3 (outside forward FOV)!
+    // Enemy 180 degrees BEHIND player (-Z = -2000) -> must NOT acquire on R3!
     set_actor(m, l, 1, 0, -800, -2000, 0, 200);
 
     Session s;
-    s.profile = &pp_profile;
+    s.profile = &prof;
     HostControls hc;
     uint32_t r[32]{};
     const uint8_t neutral[4] = {128, 128, 128, 128};
@@ -93,6 +126,13 @@ void test_basic_divorce_and_auto_aim(const Layout& l) {
     hc.note_middle_click();
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(!s.is_locked());
+
+    // Reticle must stay stock color when unlocked!
+    r[5] = 0x80000000u | (l.reticle_color_addr - 4u);
+    s.step(0x80000000u | l.reticle_pre_pc, r, m.data(), hc);
+    assert(get32(m, l.reticle_color_addr) == kStockReticleColor);
+    s.step(0x80000000u | l.reticle_post_pc, r, m.data(), hc);
+    assert(get32(m, l.reticle_color_addr) == kStockReticleColor);
 
     // Select+R3 must NOT toggle hard lock (rewind hotkey).
     hc.sample_pad(true, true, neutral);
@@ -105,92 +145,122 @@ void test_basic_divorce_and_auto_aim(const Layout& l) {
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(!s.is_locked());
 
-    // Place enemy IN FRONT (+Z = +2000, above at Y = -800) so it is within forward FOV & range.
+    // Place enemy IN FRONT (+Z = +2000, above at Y = -800).
     set_actor(m, l, 1, 0, -800, 2000, 0, 200);
-
-    // Pre-populate cam_struct+44/+46 with unsigned 12-bit wrapped negative values
-    // (the game's soft-lock writes e.g. 4095 for -1 and 4090 for -6).
     put16(m, l.cam_struct + 44, 4095);
     put16(m, l.cam_struct + 46, 4090);
+
+    // For MoA (16-bit input), seed prev_buttons at input+2 to verify we never clobber it!
+    if (l.off.input_is_u16) put16(m, l.state + l.off.input + 2u, 0xCAFEu);
 
     // Release and press R3 alone -> engages hard lock on slot 1.
     hc.sample_pad(false, false, neutral);
     hc.sample_pad(true, false, neutral);
-    put32(m, l.state + 8, 0);
+    write_in(m, l, 0);
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(s.is_locked());
     assert(s.locked_slot == 1);
     assert(s.cam_pitch <= 0 && s.cam_pitch >= -Session::kCamPitchLimit);
+    if (l.off.input_is_u16) assert(get16(m, l.state + l.off.input + 2u) == 0xCAFEu);
+
+    // While locked, targeting frame must switch to lighter red during draw_polyline and
+    // immediately restore to stock color at reticle_post_pc!
+    r[5] = 0x80000000u | (l.reticle_color_addr - 4u); // MoA green color ptr
+    s.step(0x80000000u | l.reticle_pre_pc, r, m.data(), hc);
+    assert(get32(m, l.reticle_color_addr) == Session::kLockedReticleColor);
+    if (l.reticle_redirect_a1)
+        assert(r[5] == (0x80000000u | l.reticle_color_addr));
+    s.step(0x80000000u | l.reticle_post_pc, r, m.data(), hc);
+    assert(get32(m, l.reticle_color_addr) == kStockReticleColor);
+
+    // Belt-and-suspenders: reset_live(m) also restores reticle color if interrupted mid-call.
+    s.step(0x80000000u | l.reticle_pre_pc, r, m.data(), hc);
+    assert(get32(m, l.reticle_color_addr) == Session::kLockedReticleColor);
+    s.restore_reticle_color(m.data());
+    assert(get32(m, l.reticle_color_addr) == kStockReticleColor);
 
     // Enemy boosts 180 deg BEHIND our AC while already locked: divorced camera tracks 360 deg!
     set_actor(m, l, 1, 0, -800, -2000, 0, 200);
-
-    // Run camera hook while AC is STILL facing yaw=0 (+Z): camera must diverge rapidly toward yaw=2048!
     for (int f = 0; f < 10; ++f) {
         hc.sample_pad(false, false, neutral);
-        put32(m, l.state + 8, 0);
+        write_in(m, l, 0);
         s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
         s.step(0x80000000u | l.cam3p_pc, r, m.data(), hc);
     }
     const int16_t cam_yaw_off = gets16(m, l.cam_struct + 46);
     const int16_t cam_pitch_off = gets16(m, l.cam_struct + 44);
-    // Camera should be pointing nearly 180 deg behind AC (|yaw_off| > 1800) and pitched UP (~-223)!
     assert(std::abs(int(cam_yaw_off)) > 1800);
     assert(cam_pitch_off < -200 && cam_pitch_off > -250);
-    // AC yaw itself was untouched by camera hook (still 0).
     assert(gets16(m, l.actor_base + 18) == 0);
 
-    // Input word should inject TURN LEFT or TURN RIGHT and LOOK UP (0x0001).
-    const uint32_t mod_in = get32(m, l.state + 8);
-    assert((mod_in & (0x8000u | 0x2000u)) != 0); // turning injected
-    assert((mod_in & 0x0001u) != 0);             // LOOK UP injected (target is above)
-    assert((mod_in & 0x0002u) == 0);             // LOOK DOWN NOT injected
+    const uint32_t mod_in = read_in(m, l);
+    assert((mod_in & uint32_t(b[2] | b[3])) != 0); // turning injected
+    assert((mod_in & b[9]) != 0);                   // LOOK UP injected
+    assert((mod_in & b[11]) == 0);                  // LOOK DOWN NOT injected
 
     // Post-physics movement between on_tick and on_camera must be reflected same-frame.
     const int16_t before_post_yaw = gets16(m, l.cam_struct + 46);
-    set_actor(m, l, 1, -600, -800, -2000, 0, 200); // strafes horizontally after on_tick
+    set_actor(m, l, 1, -600, -800, -2000, 0, 200);
     s.step(0x80000000u | l.cam3p_pc, r, m.data(), hc);
-    const int16_t after_post_yaw = gets16(m, l.cam_struct + 46);
-    assert(after_post_yaw != before_post_yaw);
-    set_actor(m, l, 1, 0, -800, -2000, 0, 200); // restore for remaining checks
+    assert(gets16(m, l.cam_struct + 46) != before_post_yaw);
+    set_actor(m, l, 1, 0, -800, -2000, 0, 200);
 
-    // Test camera-relative movement while divorced (cam_yaw ~ 2048, ac_yaw = 0):
-    // Holding Forward (0x1000) toward the enemy behind AC must remap to Back (0x4000)!
-    put32(m, l.state + 8, 0x1000u);
+    // Camera-relative movement while divorced (cam_yaw ~ 2048, ac_yaw = 0):
+    write_in(m, l, b[0]); // Forward -> Back
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
-    const uint32_t mov_in = get32(m, l.state + 8);
-    assert((mov_in & 0x4000u) != 0); // remapped Forward -> Back
-    assert((mov_in & 0x1000u) == 0);
+    const uint32_t mov_in = read_in(m, l);
+    assert((mov_in & b[1]) != 0 && (mov_in & b[0]) == 0);
 
-    // Holding Strafe Right (0x0008) while facing opposite camera must remap to Strafe Left (0x0004)!
-    put32(m, l.state + 8, 0x0008u);
+    write_in(m, l, b[10]); // Strafe Right -> Strafe Left
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
-    const uint32_t str_in = get32(m, l.state + 8);
-    assert((str_in & 0x0004u) != 0);
-    assert((str_in & 0x0008u) == 0);
+    const uint32_t str_in = read_in(m, l);
+    assert((str_in & b[8]) != 0 && (str_in & b[10]) == 0);
 
-    // Test anti-overshoot on pitch_add_pc: when pitch is 10 units below desired, vel=-48 clamps to -10!
-    put16(m, l.state + 544, uint16_t(s.desired_ac_pitch + 10));
-    put16(m, l.state + 546, uint16_t(-48));
+    // Auto-recenter suppression even when pitch_err == 0 on an elevated target!
+    put16(m, l.state + l.off.pitch, uint16_t(s.desired_ac_pitch));
+    put16(m, l.state + l.off.recenter, 15);
+    write_in(m, l, 0);
+    s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+    assert(gets16(m, l.state + l.off.recenter) == 0);
+
+    // Anti-overshoot on pitch_add_pc:
+    put16(m, l.state + l.off.pitch, uint16_t(s.desired_ac_pitch + 10));
+    put16(m, l.state + l.off.elev, uint16_t(-48));
     s.step(0x80000000u | l.pitch_add_pc, r, m.data(), hc);
-    assert(gets16(m, l.state + 546) == -10);
+    assert(gets16(m, l.state + l.off.elev) == -10);
 
-    // Test anti-overshoot on turn_add_pc: when AC is 12 units away from desired_yaw, vel=+38 clamps to +12!
+    // Anti-overshoot on turn_add_pc:
     put16(m, l.actor_base + 18, uint16_t(wrap_u12(s.desired_yaw - 12)));
     put16(m, l.actor_base + 26, 38);
     r[7] = 0x80000000u | l.actor_base;
     s.step(0x80000000u | l.turn_add_pc, r, m.data(), hc);
     assert(gets16(m, l.actor_base + 26) == 12);
 
-    // Test anti-overshoot on pivot_l_pc!
+    // Anti-overshoot on pivot_l_pc AND pivot_r_pc (AC1 has distinct pivot_r_insn!):
     put16(m, l.actor_base + 18, uint16_t(wrap_u12(s.desired_yaw - 7)));
-    put16(m, l.actor_base + 204, 38);
+    put16(m, l.actor_base + l.off.actor_pivot_vel, 38);
     r[16] = 0x80000000u | l.actor_base;
     s.step(0x80000000u | l.pivot_l_pc, r, m.data(), hc);
-    assert(gets16(m, l.actor_base + 204) == 7);
+    assert(gets16(m, l.actor_base + l.off.actor_pivot_vel) == 7);
 
-    // Test Middle Mouse toggle OFF while AC still divorced -> releases lock and starts smooth return.
+    put16(m, l.actor_base + 18, uint16_t(wrap_u12(s.desired_yaw + 5)));
+    put16(m, l.actor_base + l.off.actor_pivot_vel, uint16_t(-38));
+    r[16] = 0x80000000u | l.actor_base;
+    s.step(0x80000000u | l.pivot_r_pc, r, m.data(), hc);
+    assert(gets16(m, l.actor_base + l.off.actor_pivot_vel) == -5);
+
+    // Stale mouse motion & click accumulated during a long pause (> kPauseStaleVblanks)
+    // must NOT break or toggle lock on the first unpaused tick!
+    for (uint32_t v = 0; v <= Session::kPauseStaleVblanks + 2u; ++v)
+        hc.sample_pad(false, false, neutral);
+    hc.add_mouse_motion(120.0f, 0.0f);
+    hc.note_middle_click();
+    s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+    assert(s.is_locked());
+
+    // Middle Mouse toggle OFF while AC still divorced -> releases lock and starts smooth return.
     put16(m, l.actor_base + 18, 0);
+    hc.sample_pad(false, false, neutral);
     hc.note_middle_click();
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(!s.is_locked());
@@ -206,11 +276,9 @@ void test_target_switch_and_break_and_death() {
     std::vector<uint8_t> m(2 * 1024 * 1024);
     setup_layout(m, l);
 
-    // Player at origin facing +Z (yaw = 0).
-    // Remember: facing +Z, -X is LEFT (+yaw), +X is RIGHT (-yaw).
-    set_actor(m, l, 1,     0, 0, 2000, 0); // center (yaw = 0)
-    set_actor(m, l, 2, -1500, 0, 2000, 0); // left   (yaw > 0)
-    set_actor(m, l, 3,  1500, 0, 2000, 0); // right  (yaw < 0)
+    set_actor(m, l, 1,     0, 0, 2000, 0);
+    set_actor(m, l, 2, -1500, 0, 2000, 0);
+    set_actor(m, l, 3,  1500, 0, 2000, 0);
 
     Session s;
     s.profile = &pp_profile;
@@ -218,29 +286,40 @@ void test_target_switch_and_break_and_death() {
     uint32_t r[32]{};
     const uint8_t neutral[4] = {128, 128, 128, 128};
 
-    // First gameplay tick arms the active overlay (discards stale menu clicks).
     hc.sample_pad(false, false, neutral);
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
 
-    // Click R3 -> locks onto center enemy (slot 1).
     hc.sample_pad(true, false, neutral);
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(s.is_locked() && s.locked_slot == 1);
 
-    // Flick right stick LEFT (rx = 20) -> must switch to slot 2 (left enemy)!
+    // Wait past post-R3 engage grace before switching targets.
     const uint8_t stick_left[4] = {128, 128, 20, 128};
+    const uint8_t stick_right[4] = {128, 128, 235, 128};
+    const uint8_t stick_back[4] = {128, 128, 128, 235};
+
+    // Tilting stick immediately during post-R3 engage grace must NOT switch or cancel!
+    for (int i = 0; i < Session::kLockEngageGraceFrames; ++i) {
+        hc.sample_pad(false, false, stick_back);
+        s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+        assert(s.is_locked() && s.locked_slot == 1);
+    }
+    // Return stick to neutral to re-arm flick.
+    hc.sample_pad(false, false, neutral);
+    s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+
+    // Flick left -> switches to slot 2.
     hc.sample_pad(false, false, stick_left);
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(s.is_locked() && s.locked_slot == 2);
 
-    // Return stick to center & let switch cooldown expire.
     for (int i = 0; i < 12; ++i) {
         hc.sample_pad(false, false, neutral);
         s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     }
 
-    // Flick mouse RIGHT (+30 px) -> must switch right (back to slot 1)!
-    hc.add_mouse_motion(30.0f, 0.0f);
+    // Mouse flick right -> switches to slot 1.
+    hc.add_mouse_motion(36.0f, 0.0f);
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(s.is_locked() && s.locked_slot == 1);
 
@@ -249,8 +328,7 @@ void test_target_switch_and_break_and_death() {
         s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     }
 
-    // Flick right stick RIGHT (rx = 235) -> must switch to slot 3 (right enemy)!
-    const uint8_t stick_right[4] = {128, 128, 235, 128};
+    // Flick right -> switches to slot 3.
     hc.sample_pad(false, false, stick_right);
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(s.is_locked() && s.locked_slot == 3);
@@ -260,8 +338,8 @@ void test_target_switch_and_break_and_death() {
         s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     }
 
-    // Kill slot 3 (mark untargetable flag 0x10) -> must auto-reacquire live enemy!
-    put16(m, l.actor_base + 3 * l.actor_stride + 0x38, 0x0010);
+    // Kill slot 3 via AP == 0 (while max_ap > 0, before flag 0x10 is set!) -> auto-reacquire!
+    put16(m, l.actor_base + 3u * l.actor_stride + l.off.actor_ap, 0);
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(s.is_locked() && (s.locked_slot == 1 || s.locked_slot == 2));
 
@@ -270,32 +348,74 @@ void test_target_switch_and_break_and_death() {
         s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     }
 
-    // Sustained right-stick push RIGHT with NO enemy to the right -> breaks hard lock!
-    for (int i = 0; i < 6; ++i) {
+    // Pushing right stick RIGHT (or UP) with NO target in that direction must NOT cancel lock!
+    const uint8_t stick_up[4] = {128, 128, 128, 20};
+    for (int i = 0; i < 12; ++i) {
         hc.sample_pad(false, false, stick_right);
+        s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+        assert(s.is_locked());
+    }
+    for (int i = 0; i < 12; ++i) {
+        hc.sample_pad(false, false, stick_up);
+        s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+        assert(s.is_locked());
+    }
+    // Horizontal / upward / small desk-bump mouse motion must NOT cancel lock!
+    hc.add_mouse_motion(180.0f, 0.0f);
+    s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+    assert(s.is_locked());
+    hc.add_mouse_motion(0.0f, -180.0f);
+    s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+    assert(s.is_locked());
+    for (int i = 0; i < 5; ++i) {
+        hc.add_mouse_motion(0.0f, 20.0f); // tiny desk bump decays next tick
+        s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+        hc.sample_pad(false, false, neutral);
+        s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+        assert(s.is_locked());
+    }
+
+    // Separate brief backward stick nudges (< kBreakFrames) must reset and NOT accumulate to cancel!
+    for (int rep = 0; rep < 3; ++rep) {
+        for (int i = 0; i < Session::kBreakFrames - 1; ++i) {
+            hc.sample_pad(false, false, stick_back);
+            s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+            assert(s.is_locked());
+        }
+        hc.sample_pad(false, false, neutral);
+        s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+        assert(s.is_locked());
+    }
+
+    // Sustained pull-back on right stick (+ry) for kBreakFrames cancels hard lock!
+    for (int i = 0; i < Session::kBreakFrames; ++i) {
+        hc.sample_pad(false, false, stick_back);
         s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     }
     assert(!s.is_locked());
 
-    // Re-lock, then strong mouse movement with no target in direction -> breaks lock!
+    // Re-lock via Middle Mouse, wait past engage grace, then pull mouse back smoothly -> cancels!
     hc.sample_pad(false, false, neutral);
     hc.note_middle_click();
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(s.is_locked());
-    hc.add_mouse_motion(0.0f, -50.0f); // up, no enemies above
-    s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+    for (int i = 0; i < Session::kLockEngageGraceFrames; ++i) {
+        s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+    }
+    for (int i = 0; i < 3; ++i) {
+        hc.add_mouse_motion(0.0f, 40.0f); // 3 * 40 = 120 >= kMouseBreakPx (110)
+        s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+    }
     assert(!s.is_locked());
 }
 
-void test_arena_p2_isolation_and_guards(const Profile& profile, uint32_t p2_offset) {
-    assert(profile.count == 2);
-    const Layout& l = *profile.layouts[1];
+void test_arena_p2_isolation_and_guards(const Profile& prof, const Layout& l, uint32_t p2_offset) {
     std::vector<uint8_t> m(2 * 1024 * 1024);
     setup_layout(m, l);
     set_actor(m, l, 1, 500, -300, 1000, 0);
 
     Session s;
-    s.profile = &profile;
+    s.profile = &prof;
     HostControls hc;
     uint32_t r[32]{};
     const uint8_t neutral[4] = {128, 128, 128, 128};
@@ -313,11 +433,14 @@ void test_arena_p2_isolation_and_guards(const Profile& profile, uint32_t p2_offs
         assert(get32(m, l.cam_struct + 44) != 0);
     }
 
-    // When Arena switches active_state_ptr to P2 (AI opponent), pitch_add_pc must NOT touch P1!
+    // When Arena switches active_state_ptr to P2 (AI opponent), pitch_add_pc, camera and
+    // reticle must NOT touch P1!
     put32(m, l.active_state_ptr, 0x80000000u | (l.state + p2_offset));
-    put16(m, l.state + l.pitch + 2, 48);
+    put16(m, l.state + l.off.elev, 48);
     s.step(0x80000000u | l.pitch_add_pc, r, m.data(), hc);
-    assert(gets16(m, l.state + l.pitch + 2) == 48);
+    assert(gets16(m, l.state + l.off.elev) == 48);
+    s.step(0x80000000u | l.reticle_pre_pc, r, m.data(), hc);
+    assert(get32(m, l.reticle_color_addr) == kStockReticleColor);
 
     put32(m, l.cam_struct + 44, 0);
     s.step(l.cam3p_pc, r, m.data(), hc);
@@ -328,11 +451,38 @@ void test_arena_p2_isolation_and_guards(const Profile& profile, uint32_t p2_offs
     m[l.replay_flag] = 1;
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(!s.is_locked());
+
+    // A non-default camera mode must block a new lock.
     m[l.replay_flag] = 0;
     put32(m, l.cam_mode_addr, 1);
     hc.note_middle_click();
     s.step(l.tick_pc, r, m.data(), hc);
     assert(!s.is_locked());
+}
+
+// Mission overlays: lock engages, cutscene input lock releases it, and a cleared
+// player controller pointer invalidates the overlay.
+void test_mission_release_and_overlay_guard(const Profile& prof, const Layout& l) {
+    std::vector<uint8_t> m(2 * 1024 * 1024);
+    setup_layout(m, l);
+    set_actor(m, l, 1, 300, 0, 2000, 0);
+    Session s{};
+    s.profile = &prof;
+    HostControls hc{};
+    uint32_t r[32]{};
+    auto tick = [&] { s.step(l.tick_pc, r, m.data(), hc); };
+    tick();
+    hc.note_middle_click();
+    tick();
+    assert(s.is_locked() && s.locked_slot == 1);
+    assert(read_in(m, l) & binds_for(l)[3]); // turning right toward the target
+    s.step(l.cam3p_pc, r, m.data(), hc);
+    assert(get32(m, l.cam_struct + 44) != 0);
+    put32(m, l.lock_flags, 0x400);
+    tick();
+    assert(!s.is_locked());
+    put32(m, l.actor_base + l.off.actor_ctrl, 0);
+    assert(!Session::overlay_valid(l, m.data()));
 }
 
 void test_ac6_range_fov_and_los_rules() {
@@ -346,111 +496,230 @@ void test_ac6_range_fov_and_los_rules() {
     uint32_t r[32]{};
     const uint8_t neutral[4] = {128, 128, 128, 128};
 
-    // 1) Stat-driven range: short-range FCS (5000), no radar (0).
-    put16(m, l.state + 630, 0);
-    m[l.state + 734] = 1;
-    put16(m, l.state + 736 + 20, 5000);
-    assert(Session::acquire_range(l, m.data()) == 5000.0);
+    // Starter/short-range build gets generous AC6-style floor (kMinAcquireDist / kMinKeepDist).
+    put16(m, l.state + l.off.radar, 0);
+    m[l.state + l.off.wcnt] = 1;
+    put16(m, l.state + l.off.wtab + 20u, 5000);
+    assert(Session::acquire_range(l, m.data()) == Session::kMinAcquireDist);
+    assert(Session::keep_range(l, m.data()) == Session::kMinKeepDist);
 
-    // Enemy in front at dist=6500 (past 5000 FCS range) -> cannot acquire!
-    set_actor(m, l, 1, 0, 0, 6500, 0);
+    // Enemy beyond starter acquire_range (6000) cannot be acquired without radar.
+    set_actor(m, l, 1, 0, 0, 7500, 0);
     hc.sample_pad(false, false, neutral);
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     hc.note_middle_click();
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(!s.is_locked());
 
-    // Equip Head Radar (8650) -> acquire_range grows to 8650, enemy at 6500 locks!
-    put16(m, l.state + 630, 8650);
+    // Equipping radar (8650) extends acquire_range and keep_range (8650 * 1.35 = 11677.5).
+    put16(m, l.state + l.off.radar, 8650);
     assert(Session::acquire_range(l, m.data()) == 8650.0);
     hc.note_middle_click();
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(s.is_locked() && s.locked_slot == 1);
 
-    // Enemy kites past keep_range (8650 * 1.15 = 9947.5) -> breaks lock (no random reacquire).
+    // Escaping beyond keep_range (~11677.5) breaks lock cleanly.
     set_actor(m, l, 2, 0, 0, 2000, 0);
-    set_actor(m, l, 1, 0, 0, 10500, 0);
+    set_actor(m, l, 1, 0, 0, 12500, 0);
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(!s.is_locked());
 
-    // 2) Forward FOV gate: enemy 90 deg to side (X = 2000, Z = 0) -> cannot acquire.
-    put32(m, l.actor_base + 1 * l.actor_stride, 0);
+    // Enemy outside initial view cone (+90 deg) must NOT be acquired.
+    put32(m, l.actor_base + 1u * l.actor_stride, 0);
     set_actor(m, l, 2, 2000, 0, 0, 0);
     hc.note_middle_click();
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(!s.is_locked());
 
-    // 3) Sandboxed native raycast LOS gate + grace window.
-    // Install a minimal MIPS raycast stub at l.raycast_pc:
-    //   addiu sp, sp, -40  (0x27bdffd8 = l.raycast_insn)
-    //   lui   v0, 0x801d
-    //   ori   v0, v0, 0x4334   -> returns pointer to hit_buf (0x801d4334)
-    //   jr    ra
-    //   addiu sp, sp, 40
-    // Place face ptr at 0x801d4338 -> 0x80190000, face type at 0x80190006.
+    // Sandboxed native raycast LOS gate + AC6 Scan-alike radar persistence behind cover.
     set_actor(m, l, 2, 0, 0, 2000, 0);
     put32(m, l.raycast_pc + 0, l.raycast_insn);
-    put32(m, l.raycast_pc + 4, 0x3c02801du);  // lui v0, 0x801d
-    put32(m, l.raycast_pc + 8, 0x34424334u);  // ori v0, v0, 0x4334
-    put32(m, l.raycast_pc + 12, 0x03e00008u); // jr ra
-    put32(m, l.raycast_pc + 16, 0x27bd0028u); // addiu sp, sp, 40
+    put32(m, l.raycast_pc + 4, 0x3c02801du);
+    put32(m, l.raycast_pc + 8, 0x34424334u);
+    put32(m, l.raycast_pc + 12, 0x03e00008u);
+    put32(m, l.raycast_pc + 16, 0x27bd0028u);
     put32(m, l.raycast_hit_buf + 4, 0x80190000u);
-    put16(m, 0x190006u, 0x0001u); // solid wall face -> LOS BLOCKED!
+    put16(m, 0x190006u, 0x0001u);
 
+    // Initial acquire still requires clear LOS (refuses locking unseen enemy through wall).
     assert(!Session::has_los(l, m.data(), 2));
     hc.note_middle_click();
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
-    assert(!s.is_locked()); // blocked by solid cover!
+    assert(!s.is_locked());
 
-    // Transparent pass-through face (0x30) -> LOS CLEAR -> lock acquires!
+    // Clear LOS -> acquires slot 2!
     put16(m, 0x190006u, 0x0030u);
     assert(Session::has_los(l, m.data(), 2));
     hc.note_middle_click();
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(s.is_locked() && s.locked_slot == 2);
 
-    // Enemy ducks behind solid cover (face type 0x01): holds during grace window, breaks on tick 12!
+    // 1) Mission vis_mask flicker (portal seam) while within radar range must NOT drop lock on frame 1!
+    for (int i = 0; i < 8; ++i) put32(m, l.vis_mask + uint32_t(i) * 4u, 0u);
+    for (int f = 0; f < 30; ++f) {
+        s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+        assert(s.is_locked() && s.locked_slot == 2);
+    }
+    // Restoring vis_mask resets cover occlusion counter.
+    for (int i = 0; i < 8; ++i) put32(m, l.vis_mask + uint32_t(i) * 4u, 0xFFFFFFFFu);
+    s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+    assert(s.is_locked() && s.los_blocked_frames == 0);
+
+    // 2) Solid wall behind cover WITH radar (AC6 Scan-alike): holds lock for kRadarLosGraceFrames (300 ticks)!
+    put16(m, 0x190006u, 0x0001u);
+    for (int f = 0; f < Session::kRadarLosGraceFrames - 1; ++f) {
+        s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+        assert(s.is_locked() && s.locked_slot == 2);
+    }
+    s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+    assert(!s.is_locked());
+
+    // 3) Solid wall behind cover WITHOUT radar: holds lock for kLosGraceFrames (60 ticks = 2.0s)!
+    put16(m, l.state + l.off.radar, 0);
+    put16(m, 0x190006u, 0x0030u);
+    hc.note_middle_click();
+    s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
+    assert(s.is_locked() && s.locked_slot == 2);
+
     put16(m, 0x190006u, 0x0001u);
     for (int f = 0; f < Session::kLosGraceFrames - 1; ++f) {
         s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
-        assert(s.is_locked());
+        assert(s.is_locked() && s.locked_slot == 2);
     }
     s.step(0x80000000u | l.tick_pc, r, m.data(), hc);
     assert(!s.is_locked());
 }
 
+void test_arena_replay_sync(const Profile& prof, const Layout& l) {
+    std::vector<uint8_t> m(2 * 1024 * 1024);
+    setup_layout(m, l);
+    const uint16_t* b = binds_for(l);
+
+    put16(m, l.actor_base + 18, 0);
+    put16(m, l.state + l.off.pitch, 0);
+    set_actor(m, l, 1, -400, -500, 2000, 0, 200);
+
+    Session s;
+    s.profile = &prof;
+    HostControls hc;
+    uint32_t r[32]{};
+    const uint8_t neutral[4] = {128, 128, 128, 128};
+
+    // 1) Live match starts with Hard Lock OFF (testing mid-match toggle ON too!).
+    hc.note_middle_click();
+    m[l.replay_flag] = 0;
+    s.step(0x80000000u | l.replay_init_pc, r, m.data(), hc, false);
+    assert(!s.is_locked());
+    assert(!s.has_replay_log());
+
+    // Frame 0: Hard Lock OFF -> pushes unlocked placeholder frame, leaves pad untouched.
+    write_in(m, l, b[4]);
+    r[5] = b[4];
+    s.step(0x80000000u | l.replay_record_pc, r, m.data(), hc, false);
+    assert(!s.is_locked());
+    assert(!s.has_replay_log());
+    assert(r[5] == b[4]);
+    s.step(0x80000000u | l.tick_pc, r, m.data(), hc, false);
+
+    // Frame 1: User enables Hard Lock mid-match and presses R3 while holding Fire (b[4]).
+    hc.sample_pad(false, false, neutral);
+    hc.sample_pad(true, false, neutral);
+    write_in(m, l, b[4]);
+    put16(m, l.state + l.off.recenter, 9);
+    r[5] = b[4];
+    s.step(0x80000000u | l.replay_record_pc, r, m.data(), hc, true);
+    assert(s.is_locked());
+    assert(s.has_replay_log());
+    const uint32_t recorded_pad = r[5];
+    assert((recorded_pad & b[4]) != 0); // original Fire button preserved
+    assert((recorded_pad & b[2]) != 0); // Turn Left injected into RLE a1!
+    assert((recorded_pad & b[9]) != 0); // Look Up injected into RLE a1!
+    assert(recorded_pad == (read_in(m, l) & l.replay_record_mask));
+    assert(gets16(m, l.state + l.off.recenter) == 0);
+    const int live_desired_yaw = s.desired_yaw;
+    const int live_desired_pitch = s.desired_ac_pitch;
+
+    // Following tick_pc on the same frame must not double-tick or break lock.
+    s.step(0x80000000u | l.tick_pc, r, m.data(), hc, true);
+    assert(s.is_locked());
+
+    // 2) Replay playback #1 (live_enabled=true) and #2 (live_enabled=false).
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool live_en = (pass == 0);
+        m[l.replay_flag] = 1;
+        s.step(0x80000000u | l.replay_init_pc, r, m.data(), hc, live_en);
+        assert(!s.is_locked());
+        assert(s.has_replay_log());
+
+        // Frame 0 (was unlocked live) -> no recenter clear, no velocity clamp!
+        put16(m, l.state + l.off.recenter, 9);
+        s.step(0x80000000u | l.replay_play_pc, r, m.data(), hc, live_en);
+        assert(gets16(m, l.state + l.off.recenter) == 9);
+        put16(m, l.state + l.off.elev, uint16_t(-48));
+        s.step(0x80000000u | l.pitch_add_pc, r, m.data(), hc, live_en);
+        assert(gets16(m, l.state + l.off.elev) == -48);
+
+        // Frame 1 (was locked live) -> replays exact recenter clear and velocity clamps!
+        put16(m, l.state + l.off.recenter, 9);
+        s.step(0x80000000u | l.replay_play_pc, r, m.data(), hc, live_en);
+        assert(!s.is_locked());
+        assert(gets16(m, l.state + l.off.recenter) == 0);
+
+        s.step(0x80000000u | l.tick_pc, r, m.data(), hc, live_en);
+        assert(!s.is_locked());
+
+        // Reticle must NOT tint during replay!
+        s.step(0x80000000u | l.reticle_pre_pc, r, m.data(), hc, live_en);
+        assert(get32(m, l.reticle_color_addr) == kStockReticleColor);
+
+        // Replay must NOT override native replay cameras (VIEW CHANGE).
+        put16(m, l.cam_struct + 44, 123);
+        put16(m, l.cam_struct + 46, 456);
+        s.step(0x80000000u | l.cam3p_pc, r, m.data(), hc, live_en);
+        assert(gets16(m, l.cam_struct + 44) == 123);
+        assert(gets16(m, l.cam_struct + 46) == 456);
+
+        // Replay MUST apply the exact same anti-overshoot velocity clamps as live!
+        put16(m, l.state + l.off.pitch, uint16_t(live_desired_pitch + 9));
+        put16(m, l.state + l.off.elev, uint16_t(-48));
+        s.step(0x80000000u | l.pitch_add_pc, r, m.data(), hc, live_en);
+        assert(gets16(m, l.state + l.off.elev) == -9);
+
+        put16(m, l.actor_base + 18, uint16_t(wrap_u12(live_desired_yaw - 11)));
+        put16(m, l.actor_base + 26, 38);
+        r[7] = 0x80000000u | l.actor_base;
+        s.step(0x80000000u | l.turn_add_pc, r, m.data(), hc, live_en);
+        assert(gets16(m, l.actor_base + 26) == 11);
+
+        put16(m, l.actor_base + 18, uint16_t(wrap_u12(live_desired_yaw - 6)));
+        put16(m, l.actor_base + l.off.actor_pivot_vel, 38);
+        r[16] = 0x80000000u | l.actor_base;
+        s.step(0x80000000u | l.pivot_l_pc, r, m.data(), hc, live_en);
+        assert(gets16(m, l.actor_base + l.off.actor_pivot_vel) == 6);
+    }
+
+    // 3) Starting a new live match clears the previous replay log.
+    m[l.replay_flag] = 0;
+    s.step(0x80000000u | l.replay_init_pc, r, m.data(), hc, false);
+    assert(!s.has_replay_log());
+}
+
 } // namespace
 
 int main() {
-    for (auto* profile : {&ac1_profile, &moa_profile}) {
-        const auto& l = *profile->layouts[0];
-        std::vector<uint8_t> m(2097152);
-        setup_layout(m, l);
-        set_actor(m, l, 1, 300, 0, 2000, 0);
-        Session session{};
-        session.profile = profile;
-        HostControls controls{};
-        uint32_t regs[32]{};
-        auto tick = [&]{ session.step(l.tick_pc, regs, m.data(), controls); };
-        tick();
-        controls.note_middle_click();
-        tick();
-        assert(session.is_locked() && session.locked_slot == 1);
-        assert(get32(m, l.state + l.input) & 0x2000);
-        session.step(l.cam3p_pc, regs, m.data(), controls);
-        assert(get32(m, l.cam_struct + 44) != 0);
-        put32(m, l.lock_flags, 0x400);
-        tick();
-        assert(!session.is_locked());
-        put32(m, l.actor_base + 0x54 + l.actor_extra, 0);
-        assert(!Session::overlay_valid(l, m.data()));
-    }
-    test_basic_divorce_and_auto_aim(pp_mission);
-    test_basic_divorce_and_auto_aim(pp_arena);
+    test_basic_divorce_and_auto_aim(ac1_profile, ac1_mission);
+    test_basic_divorce_and_auto_aim(pp_profile, pp_mission);
+    test_basic_divorce_and_auto_aim(pp_profile, pp_arena);
+    test_basic_divorce_and_auto_aim(moa_profile, moa_mission);
+    test_basic_divorce_and_auto_aim(moa_profile, moa_arena);
     test_target_switch_and_break_and_death();
-    test_arena_p2_isolation_and_guards(pp_profile, 0x3a8);
-    test_arena_p2_isolation_and_guards(moa_profile, 0x3a0);
+    test_arena_p2_isolation_and_guards(pp_profile, pp_arena, 0x3a8);
+    test_arena_p2_isolation_and_guards(moa_profile, moa_arena, 0x3a0);
+    test_mission_release_and_overlay_guard(ac1_profile, ac1_mission);
+    test_mission_release_and_overlay_guard(moa_profile, moa_mission);
     test_ac6_range_fov_and_los_rules();
+    test_arena_replay_sync(pp_profile, pp_arena);
+    test_arena_replay_sync(moa_profile, moa_arena);
     std::puts("test_hard_lock: ALL PASSED");
     return 0;
 }

@@ -3,7 +3,7 @@
  *
  * Local rewind keeps whole-machine snapshots (2 MB RAM + 1 MB VRAM + 512 KB
  * SPU RAM each) on a frame cadence, so it is opt-in: enabling
- * mods/builtin/packages/psx.feature.rewind turns the ring on with the chosen
+ * runtime/features/builtin/packages/psx.feature.rewind turns the ring on with the chosen
  * buffer depth and capture interval. It is a host tool, not an enhancement of
  * the game's output, hence the psx.feature.* id. The Rewind hotkey stays in
  * the launcher's Hotkeys page; a title can still refuse it while a mode it

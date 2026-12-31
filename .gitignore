@@ -105,10 +105,62 @@ starvation_dump.jsonl
 *.xdelta
 *.vcdiff
 
-# Personal soundtracks
-/mods/music/
-/mods/*/dump/
-/mods/*/replacement/
-/mods/videos/
-/mods/texture-packs/*/fmvs/
-/mods/texture-packs/*/dumps/
+# User data and unpacked preview files
+/features/
+/runtime/
+/replacements/
+/mods/
+
+# Unity project sources only
+/unity/Bridge/Unity/Library/
+/unity/Bridge/Unity/Temp/
+/unity/Bridge/Unity/Logs/
+/unity/Bridge/Unity/UserSettings/
+/unity/Bridge/Unity/*.csproj
+/unity/Bridge/Unity/*.sln*
+/unity/build/
+/unity/.local/
+/unity/build-win/
+
+# Local research, scan inputs and reports
+/research/
+/findings/
+/runtime-scan/
+/Temp/
+/PRECACHE.md
+/PRELOAD_LOG.md
+/PSXRECOMP_SPEED_TODO.md
+/ROADMAP.md
+/SUMMARY.md
+/TODO.md
+/scripts/SCAN_*.md
+/scripts/RUNTIME_SCAN.md
+/scripts/scan_*
+/scripts/test_scan_*
+/scripts/build_scan_runtime.sh
+/scripts/runtime_scan.*
+/scripts/test_preload_player.sh
+/scripts/test_preload_combat.cpp
+/scripts/test_preload_undub.cpp
+/scripts/test_mission_entry.cpp
+/scripts/test_ac_preload.cpp
+/scripts/test_ac_preload_hd.sh
+/scripts/test_preload_shutdown.cpp
+/scripts/test_setup_overlays.py
+/scripts/test_precompile_offline.sh
+/scripts/ac1_cache.json
+/psxrecomp/accuracy/
+/psxrecomp/tools/mdec_pin/FINDING.md
+
+# Agent instructions, skills and handoff notes stay on the workstation.
+.codex/
+.agents/
+.claude/
+[Aa][Gg][Ee][Nn][Tt].[Mm][Dd]
+[Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]
+*-[Aa][Gg][Ee][Nn][Tt].[Mm][Dd]
+[Ss][Kk][Ii][Ll][Ll].[Mm][Dd]
+[Ss][Kk][Ii][Ll][Ll][Ss].[Mm][Dd]
+CLAUDE.md
+HANDOFF.md
+*_handoff.md

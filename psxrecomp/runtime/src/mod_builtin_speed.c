@@ -3,7 +3,7 @@
  *
  * Loading acceleration is a property of the emulated hardware, not of any
  * particular disc, so these two live here instead of being copied into each
- * title's mods/ tree. The manifests in mods/builtin/packages target game_id
+ * title's mods/ tree. The manifests in runtime/features/builtin/packages target game_id
  * "*", and runtime.cmake stages them beside every game's own catalog.
  *
  * The two are deliberately independent: host pacing is safe but speeds the

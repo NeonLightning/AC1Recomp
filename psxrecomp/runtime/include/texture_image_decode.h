@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <vector>
+#include <memory>
 
 enum class TextureImageFormat { Png, Jpeg, WebP };
 
@@ -17,7 +17,14 @@ struct TextureImageProbe {
 struct DecodedTextureImage {
     uint32_t width = 0;
     uint32_t height = 0;
-    std::vector<uint8_t> rgba;
+    // Retain the decoder allocation with its matching release function.
+    // The pack's shared image leases keep it alive across cache eviction.
+    using Pixels = std::unique_ptr<uint8_t[], void (*)(void*)>;
+    static void free_array(void* p) { delete[] static_cast<uint8_t*>(p); }
+    Pixels rgba{nullptr, free_array};
+
+    size_t byte_size() const { return size_t(width) * height * 4; }
+    void allocate() { rgba = Pixels(new uint8_t[byte_size()], free_array); }
 };
 
 constexpr size_t TEXTURE_IMAGE_MAX_ENCODED_BYTES = 64u * 1024u * 1024u;

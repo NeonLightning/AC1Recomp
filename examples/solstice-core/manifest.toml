@@ -1,0 +1,29 @@
+format_version = 11
+id = "example.solstice-core"
+name = "Solstice Core"
+author = "NeonLightning"
+version = "1.0.0"
+description = "A turquoise chest plate with a bright orange V on the back."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SCUS-94182"
+
+[[target]]
+game_id = "SLUS-00670"
+
+[[target]]
+game_id = "SLUS-01030"
+
+[[feature]]
+id = "solstice-core"
+name = "Solstice Core"
+group = "Appearance"
+description = "Changes the player's torso shell."
+default_enabled = true
+
+[[plugin]]
+feature = "solstice-core"
+id = "ac.model.parts.v1"
+netplay = "host_only"

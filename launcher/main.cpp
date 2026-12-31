@@ -2,6 +2,7 @@
 // shared by every game, then starts that game's own executable.
 
 #include <SDL3/SDL.h>
+#include "../psxrecomp/runtime/include/ac_keyboard_defaults.h"
 #if defined(__linux__) || defined(_WIN32)
 #include "../psxrecomp/runtime/include/link_pad.hpp"
 #endif
@@ -9,6 +10,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "cheats.hpp"
+#include "../psxrecomp/runtime/include/ac_linux_toolchain.hpp"
 #include "../psxrecomp/runtime/src/ac_pack_paths.hpp"
 #include "../psxrecomp/runtime/src/undub.hpp"
 #include "../psxrecomp/runtime/src/music.hpp"
@@ -17,6 +19,9 @@
 #include "imgui_impl_sdl3.h"
 #include "tinyfiledialogs.h"
 
+#ifdef AC1_TITLE_LAUNCHER
+#define STB_IMAGE_STATIC
+#endif
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_JPEG
 #define STBI_ONLY_BMP
@@ -49,12 +54,13 @@ struct GameDef {
     const char* title;
     const char* exe;
     const char* config_rel;  // folder (relative to the exe dir) holding the staged game.toml
+    const char* overlay_id;  // game.id: owns only this title's compiled overlays
 };
 
 static const GameDef kGames[] = {
-    {"armored-core", "Armored Core", "AC1", "games/armored-core"},
-    {"project-phantasma", "Project Phantasma", "ArmoredCoreProjectPhantasma", "games/project-phantasma"},
-    {"master-of-arena", "Master of Arena", "ArmoredCoreMasterOfArena", "games/master-of-arena"},
+    {"armored-core", "Armored Core", "AC1", "games/armored-core", "SCUS-94182"},
+    {"project-phantasma", "Project Phantasma", "ArmoredCoreProjectPhantasma", "games/project-phantasma", "SLUS-00670"},
+    {"master-of-arena", "Master of Arena", "ArmoredCoreMasterOfArena", "games/master-of-arena", "SLUS-01030"},
 };
 static const int kGameCount = (int)(sizeof(kGames) / sizeof(kGames[0]));
 static Music::Settings g_music[kGameCount];
@@ -67,7 +73,7 @@ static const int kPathCap = 1024;
 // Everything is an int so one table can load and save it.
 struct CommonSettings {
     int window = 1;  // index into kWindowW
-    int renderer = 1;  // 0 software, 1 opengl, 2 vulkan
+    int renderer = 2;  // Prefer the discrete GPU on new installs. Keep stored selections.
     int res = 1;       // 0..7 = Nx scale, 8.. = kResPresets
     int dynres = 0;
     int dynres_min = 0;  // same index scale as res
@@ -83,7 +89,7 @@ struct CommonSettings {
     int scanlines = 0;
     int scan_strength = 50;
     int vsync = 1;  // 0 immediate, 1 on, 2 adaptive
-    int interp = 0, lock_30fps = 0;
+    int interp = 0, lock_30fps = 1, dynamic_frame_skip = 0;
     int fov = 100;  // percent
     int lowlat = 1;
     int render_thread = 1;  // OpenGL runs GPU commands on its own worker by default.
@@ -96,12 +102,15 @@ struct CommonSettings {
     int spuhq = 0;
     int slot = 1;
     int fastboot = 0;
-    int bioshle = 0;
+    int bioshle = 1;
     int skipfmv = 0;
+    int mission_cache = 3; // Preserve the saved Quick (0), Full (1) and Build on load (2) values.
     int rewind = 0;
     int rewind_depth = 0;     // index into kRewindDepth
     int rewind_interval = 4;  // index into kRewindInterval
     int ff_speed = 4;
+    int mouse_aim = 0, mouse_aim_sensitivity = 100;
+    int mouse_left_action=7, mouse_right_action=5, mouse_middle_action=13;
     int dual = 0;
     int dual_dup = 0;
     int deadzone = 10;  // percent
@@ -120,14 +129,17 @@ struct GameState {
 
 #include "mod_settings.hpp"
 static std::vector<ModFeature> g_mod_features;
+static bool g_mod_preferences_migrated = false;
+static bool g_boot_preferences_migrated = false;
+static ModFeature* find_feature(const char* id);
 
 struct KeyDef {
     const char* key;
     const char* label;
-    SDL_Scancode def;
+    SDL_Scancode legacy;
 };
 
-// Same keys and defaults as the runtime's keybinds.ini (player 1).
+// Original launcher defaults are only used to recognize unmigrated profiles.
 static const KeyDef kKeys[] = {
     {"up", "D-pad Up", SDL_SCANCODE_UP},
     {"down", "D-pad Down", SDL_SCANCODE_DOWN},
@@ -155,6 +167,11 @@ static const KeyDef kKeys[] = {
     {"rs_right", "Right stick Right", SDL_SCANCODE_UNKNOWN},
 };
 static const int kKeyCount = (int)(sizeof(kKeys) / sizeof(kKeys[0]));
+
+#define AC_KEY_CODE(name, key) SDL_SCANCODE_##key,
+static constexpr SDL_Scancode kDefaultKeys[] = { AC_KEYBOARD_DEFAULTS(AC_KEY_CODE) };
+#undef AC_KEY_CODE
+static_assert(sizeof(kDefaultKeys)/sizeof(*kDefaultKeys) == kKeyCount);
 
 struct HotDef {
     const char* key;  // config.ini [KeyMap] name
@@ -198,7 +215,10 @@ static fs::path g_exe_dir;
 static fs::path g_root;
 static CommonSettings g_common;
 static GameState g_state[3];
-static SDL_Scancode g_binds[24];
+// Indexed by mouse_aim, independent of which physical pad is selected.
+using KeyLayout = std::array<SDL_Scancode, kKeyCount>;
+static KeyLayout g_binds[2];
+static int g_capture_layout = 0;
 static std::string g_hot[16];
 
 struct PadInfo {
@@ -246,15 +266,21 @@ static void init_fields() {
         {"texfilter", &c.texfilter, 0, 2}, {"aa", &c.aa, 0, 1}, {"fmv", &c.fmv, 0, 3},
         {"geometry", &c.geometry, 0, 1}, {"persp", &c.persp, 0, 1}, {"screen", &c.screen, 0, 3},
         {"scanlines", &c.scanlines, 0, 1}, {"scan_strength", &c.scan_strength, 0, 100},
-        {"vsync", &c.vsync, 0, 2}, {"interp", &c.interp, 0, 1}, {"lock_30fps", &c.lock_30fps, 0, 1}, {"fov", &c.fov, 50, 200},
+        {"vsync", &c.vsync, 0, 2}, {"interp", &c.interp, 0, 1},
+        {"dynamic_frame_skip", &c.dynamic_frame_skip, 0, 1}, {"lock_30fps", &c.lock_30fps, 0, 1}, {"fov", &c.fov, 50, 200},
         {"lowlat", &c.lowlat, 0, 1}, {"render_thread", &c.render_thread, 0, 1},
         {"present_thread", &c.present_thread, 0, 1}, {"frame_gen", &c.frame_gen, 0, 1},
         {"rate", &c.rate, 0, 3}, {"audio", &c.audio, 0, 1},
         {"ff_audio", &c.ff_audio, 0, 1}, {"volume", &c.volume, 0, 100},
         {"spuhq", &c.spuhq, 0, 1}, {"slot", &c.slot, 1, 12}, {"fastboot", &c.fastboot, 0, 1},
+        {"mission_cache", &c.mission_cache, 0, 3},
         {"bioshle", &c.bioshle, 0, 1}, {"skipfmv", &c.skipfmv, 0, 1}, {"rewind", &c.rewind, 0, 1},
         {"rewind_depth", &c.rewind_depth, 0, 3}, {"rewind_interval", &c.rewind_interval, 0, 4},
         {"ff_speed", &c.ff_speed, 2, 16}, {"dual", &c.dual, 0, 1}, {"dual_dup", &c.dual_dup, 0, 1},
+        {"mouse_aim", &c.mouse_aim, 0, 1}, {"mouse_aim_sensitivity", &c.mouse_aim_sensitivity, 25, 200},
+        {"mouse_left_action", &c.mouse_left_action, 0, 13},
+        {"mouse_right_action", &c.mouse_right_action, 0, 13},
+        {"mouse_middle_action", &c.mouse_middle_action, 0, 13},
         {"deadzone", &c.deadzone, 0, 50}, {"card1", &c.card1, 0, 1}, {"card2", &c.card2, 0, 1},
     };
 }
@@ -279,7 +305,7 @@ static void set_palette(bool light) {
     kAmberDim   = rgb(light ? 0x733500 : 0xBF7300);
     kCyan       = rgb(light ? 0x00647B : 0x00D1F2);
     kText       = rgb(light ? 0x172938 : 0xE0E7ED);
-    kMuted      = rgb(light ? 0x485D6D : 0x707D8A);
+    kMuted      = rgb(light ? 0x485D6D : 0x9AAABB);
     kGood       = rgb(light ? 0x006944 : 0x00EB94);
     kBad        = rgb(light ? 0xAF2415 : 0xFF3814);
 }
@@ -312,6 +338,26 @@ struct TomlDoc {
         if (t.rfind(key, 0) != 0) return false;
         const std::string rest = trim(t.substr(key.size()));
         return !rest.empty() && rest[0] == '=';
+    }
+    void set_root(const std::string& key, const std::string& val) {
+        size_t i=0;
+        for (; i<lines.size(); ++i) {
+            const auto t=trim(lines[i]);
+            if (!t.empty() && t[0]=='[') break;
+            if (is_key(t,key)) {
+                lines[i]=key+" = "+val;
+                return;
+            }
+        }
+        lines.insert(lines.begin()+static_cast<long>(i),key+" = "+val);
+    }
+    int root_integer(const std::string& key) const {
+        for (const auto& line:lines) {
+            const auto t=trim(line);
+            if (!t.empty() && t[0]=='[') break;
+            if (is_key(t,key)) return std::atoi(trim(t.substr(t.find('=')+1)).c_str());
+        }
+        return 0;
     }
     void set(const std::string& sec, const std::string& key, const std::string& val) {
         size_t hdr = lines.size();
@@ -354,9 +400,7 @@ static fs::path config_dir(int g) { return g_exe_dir / kGames[g].config_rel; }
 static fs::path settings_path(int g) { return config_dir(g) / "settings.toml"; }
 static fs::path hub_ini() { return g_exe_dir / "launcher.ini"; }
 static fs::path mod_state_path() {
-    const auto staged = g_exe_dir / "build-release" / "mods" / "state.toml";
-    if (fs::exists(staged) || fs::exists(g_exe_dir / "setup-files.json")) return staged;
-    return g_exe_dir / "mods" / "state.toml";
+    return g_exe_dir / "features" / "state.toml";
 }
 
 static fs::path find_root() {
@@ -372,25 +416,28 @@ static fs::path find_root() {
 
 static std::vector<std::string> read_roster(int g) {
     std::vector<std::string> out;
-    std::ifstream f(config_dir(g) / "game.toml");
-    std::string l;
-    bool in_list = false;
-    while (std::getline(f, l)) {
-        const std::string t = trim(l);
-        if (!in_list && t.rfind("discs", 0) == 0 && t.find('[') != std::string::npos) {
-            in_list = true;
-        } else if (!in_list && t.rfind("disc", 0) == 0 && t.find('"') != std::string::npos) {
-            const size_t a = t.find('"'), b = t.rfind('"');
-            if (b > a) out.push_back(t.substr(a + 1, b - a - 1));
-            break;
+    const auto path = config_dir(g) / "game.toml";
+    if (std::strcmp(kGames[g].id, "master-of-arena") == 0) {
+        out = MasterRoster::read(path);
+        if (out.empty()) {
+            // Retain both existing hub preferences. Never infer a partial roster.
+            out.resize(2);
+            std::fprintf(stderr, "launcher: cannot read the Master of Arena disc list\n");
         }
-        if (in_list) {
+    } else {
+        // The other two launchers use the original single-image setting.
+        std::ifstream f(path);
+        std::string l;
+        while (std::getline(f, l)) {
+            const std::string t = trim(l);
+            if (!TomlDoc::is_key(t, "disc")) continue;
             const size_t a = t.find('"'), b = t.rfind('"');
             if (a != std::string::npos && b > a) out.push_back(t.substr(a + 1, b - a - 1));
-            if (t.find(']') != std::string::npos) break;
+            break;
         }
     }
     for (auto& d : out) {
+        if (d.empty()) continue;
         fs::path p(d);
         if (p.is_relative()) p = g_root / p;
         d = p.string();
@@ -400,8 +447,17 @@ static std::vector<std::string> read_roster(int g) {
 
 static void set_buf(char* dst, const std::string& s) { std::snprintf(dst, kPathCap, "%s", s.c_str()); }
 
-static void reset_binds() {
-    for (int i = 0; i < kKeyCount; ++i) g_binds[i] = kKeys[i].def;
+static void reset_binds(int layout) {
+    std::copy_n(kDefaultKeys, kKeyCount, g_binds[layout].begin());
+}
+
+static void bind_key(KeyLayout& keys, int index, SDL_Scancode key) {
+    // Swap occupied keys so a movement key never silently triggers two actions.
+    if (key != SDL_SCANCODE_UNKNOWN && key != keys[index]) {
+        for (int i = 0; i < kKeyCount; ++i)
+            if (keys[i] == key) keys[i] = keys[index];
+    }
+    keys[index] = key;
 }
 static void reset_hotkeys() {
     for (int i = 0; i < kHotCount; ++i) {
@@ -465,8 +521,60 @@ static void enter_menu_panel(bool down) {
     }
 }
 
+// Keep the order and wording identical in the wizard and the two tabs.
+struct KeyAction { int index; const char* label; };
+static constexpr KeyAction kActions[] = {
+    {0, "Forward (Up)"}, {1, "Backward (Down)"}, {8, "Strafe left (L1)"}, {10, "Strafe right (R1)"},
+    {2, "Turn left (Left)"}, {3, "Turn right (Right)"}, {9, "Look up (L2)"}, {11, "Look down (R2)"},
+    {6, "Boost (Cross)"}, {7, "Fire (Square)"}, {4, "Weapon (Triangle)"}, {5, "Blade (Circle)"},
+    {13, "Target Assist (R3)"}, {12, "L3"}, {14, "Start"}, {15, "Select"}
+};
+static constexpr int kActionCount = int(std::size(kActions));
+
+// The Unity player forwards these keyboard scancodes to the native runtime.
+static bool playable_key(SDL_Scancode code) {
+    return (code >= SDL_SCANCODE_A && code <= SDL_SCANCODE_0) ||
+           (code >= SDL_SCANCODE_F1 && code <= SDL_SCANCODE_F12) ||
+           (code >= SDL_SCANCODE_RIGHT && code <= SDL_SCANCODE_UP) ||
+           code == SDL_SCANCODE_RETURN || code == SDL_SCANCODE_TAB ||
+           code == SDL_SCANCODE_SPACE || code == SDL_SCANCODE_MINUS ||
+           code == SDL_SCANCODE_EQUALS || code == SDL_SCANCODE_LSHIFT ||
+           code == SDL_SCANCODE_RSHIFT || code == SDL_SCANCODE_LCTRL ||
+           code == SDL_SCANCODE_RCTRL || code == SDL_SCANCODE_LALT;
+}
+
+struct KeyWizard {
+    bool open = false, cancel = false, apply = false, unsupported = false;
+    int step = 0;
+    // Undo must also restore the other side of any key swap.
+    KeyLayout history[kActionCount + 1]{};
+
+    void back() {
+        if (step) --step;
+        unsupported = false;
+    }
+    void next(SDL_Scancode key, bool skip = false) {
+        if (step == kActionCount) return;
+        history[step + 1] = history[step];
+        if (!skip) bind_key(history[step + 1], kActions[step].index, key);
+        ++step;
+        unsupported = false;
+    }
+    void press(SDL_Scancode key) {
+        if (key == SDL_SCANCODE_ESCAPE) cancel = true;
+        else if (key == SDL_SCANCODE_BACKSPACE) back();
+        else if (step == kActionCount) apply |= key == SDL_SCANCODE_RETURN;
+        else if (key == SDL_SCANCODE_TAB) next(SDL_SCANCODE_UNKNOWN, true);
+        else if (key == SDL_SCANCODE_DELETE) next(SDL_SCANCODE_UNKNOWN);
+        else if (playable_key(key)) next(key);
+        else unsupported = true;
+    }
+};
+static KeyWizard g_wizard;
+static bool g_unsupported_key = false;
+
 static bool capturing_binding() {
-    return g_capture >= 0 || g_pad_capture >= 0 || g_hot_capture >= 0;
+    return g_wizard.open || g_capture >= 0 || g_pad_capture >= 0 || g_hot_capture >= 0;
 }
 
 // Use the hub's existing SDL handles so every connected pad can drive the
@@ -514,17 +622,28 @@ static int g_link_port = 9418;
 
 static void load_hub() {
     std::ifstream f(hub_ini());
+    bool has_mouse_keys = false;
     std::string l;
     while (std::getline(f, l)) {
         const size_t eq = l.find('=');
         if (eq == std::string::npos) continue;
         const std::string k = trim(l.substr(0, eq)), v = trim(l.substr(eq + 1));
+        if (k == "lock_30fps" && v != "0" && v != "1") continue;
+#ifdef _WIN32
+        // Never start a full prebuild from a malformed profile value.
+        if (k == "mission_cache") {
+            g_common.mission_cache = v.size()==1 && v[0]>='0' && v[0]<='3' ? v[0]-'0' : 0;
+            continue;
+        }
+#endif
         const int n = std::atoi(v.c_str());
         bool done = false;
         for (auto& fld : g_fields)
             if (k == fld.name) { *fld.v = std::clamp(n, fld.lo, fld.hi); done = true; break; }
         if (done) continue;
-        if (k == "bios") set_buf(g_common.bios, v);
+        if (k == "mod_preferences_migrated") g_mod_preferences_migrated = n == 1;
+        else if (k == "boot_preferences_migrated") g_boot_preferences_migrated = n == 1;
+        else if (k == "bios") set_buf(g_common.bios, v);
         else if (k == "link_port" && n > 0 && n <= 65535) g_link_port = n;
         else if (k == "device_key") g_device_key = v;
         else if (k == "device") g_device = v.empty() ? "keyboard" : v;
@@ -533,10 +652,15 @@ static void load_hub() {
                 if (k == std::string("pad.") + kKeys[i].key) g_padmap[i] = v;
         }
         else if (k == "memcard_dir") set_buf(g_common.memcard_dir, v);
-        else if (k.rfind("bind.", 0) == 0) {
-            for (int i = 0; i < kKeyCount; ++i)
-                if (k == std::string("bind.") + kKeys[i].key)
-                    g_binds[i] = v == "None" ? SDL_SCANCODE_UNKNOWN : SDL_GetScancodeFromName(v.c_str());
+        else if (k.rfind("bind.", 0) == 0 || k.rfind("mouse_bind.", 0) == 0) {
+            const bool mouse = k.rfind("mouse_bind.", 0) == 0;
+            const auto name = k.substr(k.find('.') + 1);
+            for (int i = 0; i < kKeyCount; ++i) {
+                if (name != kKeys[i].key) continue;
+                has_mouse_keys |= mouse;
+                g_binds[mouse][i] = v == "None" ? SDL_SCANCODE_UNKNOWN : SDL_GetScancodeFromName(v.c_str());
+                break;
+            }
         } else if (k.rfind("hotpad.", 0) == 0) {
             for (int i = 0; i < kHotCount; ++i)
                 if (k == std::string("hotpad.") + kHot[i].key) g_hotpad[i] = n;
@@ -556,6 +680,28 @@ static void load_hub() {
                     if (k == "path." + id + "." + std::to_string(i + 1)) set_buf(g_state[g].edit[i].data(), v);
             }
     }
+    if (!has_mouse_keys) {
+        // Upgrade the untouched layout and the old WASD-only edit that left
+        // W/A/S doubled on R1, Triangle and Circle. Keep other custom layouts.
+        bool stock = true, overlap = true;
+        const SDL_Scancode wasd[] = {SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D};
+        for (int i = 0; i < kKeyCount; ++i) {
+            stock &= g_binds[0][i] == kKeys[i].legacy;
+            overlap &= g_binds[0][i] == (i < 4 ? wasd[i] : kKeys[i].legacy);
+        }
+        if (stock || overlap) reset_binds(0);
+        g_binds[1] = g_binds[0];
+    }
+    if (!g_boot_preferences_migrated) {
+        // Old launcher files always echoed false for HLE, which the runtime
+        // deliberately ignored. Preserve the active game default on upgrade
+        // unless the profile already contained explicit format-2 settings.
+        TomlDoc current;
+        current.load(g_exe_dir / "settings.toml");
+        if (current.root_integer("settings_format") < 2)
+            g_common.bioshle = 1;
+        g_boot_preferences_migrated = true;
+    }
 }
 
 static const char* bind_name(SDL_Scancode sc) {
@@ -568,10 +714,15 @@ static void save_hub() {
     std::ofstream f(hub_ini(), std::ios::trunc);
     f << "device_key=" << g_device_key << "\n";
     f << "link_port=" << g_link_port << "\n";
+    f << "mod_preferences_migrated=" << g_mod_preferences_migrated << "\n";
+    f << "boot_preferences_migrated=" << g_boot_preferences_migrated << "\n";
     for (auto& fld : g_fields) f << fld.name << "=" << *fld.v << "\n";
     f << "bios=" << g_common.bios << "\nmemcard_dir=" << g_common.memcard_dir << "\ndevice=" << g_device << "\n";
     for (int i = 0; i < kKeyCount; ++i) f << "pad." << kKeys[i].key << "=" << g_padmap[i] << "\n";
-    for (int i = 0; i < kKeyCount; ++i) f << "bind." << kKeys[i].key << "=" << bind_name(g_binds[i]) << "\n";
+    for (int i = 0; i < kKeyCount; ++i) {
+        f << "bind." << kKeys[i].key << "=" << bind_name(g_binds[0][i]) << "\n";
+        f << "mouse_bind." << kKeys[i].key << "=" << bind_name(g_binds[1][i]) << "\n";
+    }
     for (int i = 0; i < kHotCount; ++i) f << "hot." << kHot[i].key << "=" << g_hot[i] << "\n";
     for (int i = 0; i < kHotCount; ++i) f << "hotpad." << kHot[i].key << "=" << g_hotpad[i] << "\n";
     for (int g = 0; g < kGameCount; ++g) {
@@ -592,7 +743,7 @@ static void write_keybinds(int g) {
     f << "# Written by the Armored Core launcher; the same mapping is used by every game.\n\n[player1]\n";
     for (int i = 0; i < kKeyCount; ++i) {
         char line[96];
-        std::snprintf(line, sizeof(line), "%-10s= %s\n", kKeys[i].key, bind_name(g_binds[i]));
+        std::snprintf(line, sizeof(line), "%-10s= %s\n", kKeys[i].key, bind_name(g_binds[g_common.mouse_aim][i]));
         f << line;
     }
     f << "\n[player2]\n";
@@ -623,40 +774,63 @@ static void write_hotkeys() {
 
 static void load_mod_features() {
     auto root = mod_state_path().parent_path() / "bundled";
-    if (!fs::exists(root)) root = g_exe_dir / "mods/bundled";
-    if (!fs::exists(root)) root = g_root / "psxrecomp/mods/builtin/packages";
+    if (!fs::exists(root)) root = g_root / "psxrecomp/runtime/features/builtin/packages";
     g_mod_features = ModSettings::load(root, mod_state_path());
+    if (g_mod_preferences_migrated) return;
+
+    // Preferences that used to be written into settings.toml now belong to
+    // the built-in features. Preserve enabled mod configurations; otherwise
+    // carry the old launcher choices forward once.
+    auto enable = [](ModFeature& feature) {
+        feature.enabled = true;
+        feature.dirty = true;
+    };
+    auto set_option = [](ModFeature& feature, const char* id, const std::string& value) {
+        if (auto* option = feature.option(id); option && option->value != value) {
+            option->value = value;
+            option->dirty = feature.dirty = true;
+        }
+    };
+    const auto& c = g_common;
+    if (auto* f = find_feature("pgxp"); f && !f->enabled && (c.geometry || c.persp)) {
+        enable(*f);
+        set_option(*f, "geometry", tf(c.geometry));
+        set_option(*f, "perspective", tf(c.persp));
+    }
+    if (auto* f = find_feature("image-filtering"); f && !f->enabled &&
+            (c.texfilter != 1 || c.aa || c.fmv)) {
+        static const char* const texture[] = {"nearest", "bilinear", "xbr"};
+        static const char* const movie[] = {"nearest", "bilinear", "sharp", "bicubic"};
+        enable(*f);
+        set_option(*f, "texture_filtering", texture[c.texfilter]);
+        set_option(*f, "smoothing", c.aa ? "smooth" : "sharp");
+        set_option(*f, "fmv_filtering", movie[c.fmv]);
+    }
+    if (auto* f = find_feature("enhanced-audio"); f && !f->enabled && c.spuhq)
+        enable(*f);
+    if (auto* f = find_feature("rewind"); f && !f->enabled && c.rewind) {
+        enable(*f);
+        set_option(*f, "buffer", std::to_string(kRewindDepth[c.rewind_depth]));
+        set_option(*f, "interval", std::to_string(kRewindInterval[c.rewind_interval]));
+    }
 }
 
 static bool save_mod_features() {
-    if (ModSettings::save(mod_state_path(), g_mod_features)) return true;
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Mods",
-        "Could not save mods/state.toml. Check the file and folder permissions.", nullptr);
+    if (ModSettings::save(mod_state_path(), g_mod_features)) {
+        if (!g_mod_features.empty()) g_mod_preferences_migrated = true;
+        return true;
+    }
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Settings",
+        "Could not save features/state.toml. Check the file and folder permissions.", nullptr);
     return false;
 }
 
 // The runtime builds its disc roster from the staged game.toml, so the chosen images go there.
-static void rewrite_roster(int g) {
-    const fs::path path = config_dir(g) / "game.toml";
-    TomlDoc d;
-    d.load(path);
-    size_t a = d.lines.size(), b = a;
-    for (size_t i = 0; i < d.lines.size(); ++i) {
-        const std::string t = trim(d.lines[i]);
-        if (t.rfind("discs", 0) == 0 && t.find('[') != std::string::npos) {
-            a = i;
-            for (b = i; b < d.lines.size(); ++b)
-                if (d.lines[b].find(']') != std::string::npos) break;
-            break;
-        }
-    }
-    if (a >= d.lines.size() || b >= d.lines.size()) return;
-    std::vector<std::string> block{"discs = ["};
-    for (const auto& e : g_state[g].edit) block.push_back("    " + quote(e.data()) + ",");
-    block.push_back("]");
-    d.lines.erase(d.lines.begin() + (long)a, d.lines.begin() + (long)b + 1);
-    d.lines.insert(d.lines.begin() + (long)a, block.begin(), block.end());
-    d.save(path);
+static bool rewrite_roster(int g) {
+    if (std::strcmp(kGames[g].id, "master-of-arena") != 0) return false;
+    std::vector<std::string> paths;
+    for (const auto& e : g_state[g].edit) paths.emplace_back(e.data());
+    return MasterRoster::update(config_dir(g) / "game.toml", paths);
 }
 
 static void apply_to_game(int g) {
@@ -665,6 +839,9 @@ static void apply_to_game(int g) {
     d.load(path);
     const CommonSettings& c = g_common;
     char buf[32];
+    // Format 2 makes these explicitly chosen boot settings valid overrides.
+    if (d.root_integer("settings_format") < 2)
+        d.set_root("settings_format", "2");
 
     static const char* const kRenderer[] = {"\"software\"", "\"opengl\"", "\"vulkan\""};
     d.set("video", "renderer", kRenderer[c.renderer]);
@@ -682,41 +859,50 @@ static void apply_to_game(int g) {
     if (c.dynres_min < 8) d.set("video", "dynamic_resolution_min", std::to_string((c.dynres_min + 1) * 240));
     else d.set("video", "dynamic_resolution_min", quote(kResPresets[c.dynres_min - 8]));
     d.set("video", "vsync", c.vsync == 0 ? "\"immediate\"" : c.vsync == 2 ? "\"adaptive\"" : "\"on\"");
-    d.set("video", "texture_filtering",
-          c.texfilter == 2 ? "\"xbr\"" : c.texfilter == 1 ? "\"bilinear\"" : "\"nearest\"");
+    if (find_feature("image-filtering")) {
+        d.remove("video", "texture_filtering");
+        d.remove("video", "antialiasing");
+        d.remove("video", "fmv_filter");
+    }
     d.set("video", "texture_lod", quote(c.mipmap ? "mipmap" : "off"));
     d.set("video", "anisotropic_filtering", std::to_string(c.anisotropy));
-    d.set("video", "antialiasing", tf(c.aa));
-    static const char* const kFmv[] = {"\"nearest\"", "\"bilinear\"", "\"sharp\"", "\"bicubic\""};
-    d.set("video", "fmv_filter", kFmv[c.fmv]);
+    // The Image Filtering feature owns smoothing and FMV scaling.
     static const char* const kScreen[] = {"\"raw\"", "\"crt\"", "\"composite\"", "\"trinitron\""};
     d.set("video", "crt_filter", kScreen[c.screen]);
     d.set("video", "scanlines", tf(c.scanlines));
     std::snprintf(buf, sizeof(buf), "%.2f", c.scan_strength / 100.0);
     d.set("video", "scanline_strength", buf);
-    d.set("video", "frame_interpolation", tf(c.interp && !c.lock_30fps));
+    d.set("video", "frame_interpolation", tf(c.interp));
+    d.set("video", "dynamic_frame_skip", tf(c.dynamic_frame_skip));
     std::snprintf(buf, sizeof(buf), "%.2f", c.fov / 100.0);
     d.set("video", "fov_scale", buf);
-    d.set("video", "geometry_correction", tf(c.geometry));
-    d.set("video", "perspective_texturing", tf(c.persp));
+    if (find_feature("pgxp")) {
+        // A legacy explicit false overrides the PGXP feature. Remove both
+        // old overrides so the shared mod options are authoritative.
+        d.remove("video", "geometry_correction");
+        d.remove("video", "perspective_texturing");
+    } else {
+        d.set("video", "geometry_correction", tf(c.geometry));
+        d.set("video", "perspective_texturing", tf(c.persp));
+    }
     d.set("video", "low_latency_input", tf(c.lowlat));
     // Keep the user's preference in launcher.ini when switching to another
     // backend. Write only the active pipeline to the selected game.
-    const bool threaded = c.renderer == 1 && (!c.interp || c.lock_30fps) && c.render_thread;
+    const bool threaded = c.renderer == 1 && c.render_thread;
     d.set("video", "render_thread", tf(threaded));
     d.set("video", "present_thread", tf(threaded && c.present_thread));
-    d.set("video", "frame_generation", tf(threaded && c.frame_gen && !c.lock_30fps));
+    d.set("video", "frame_generation", tf(false));
     d.set("video", "fast_boot", tf(c.fastboot));
     d.set("video", "auto_skip_fmv", tf(c.skipfmv));
     d.set("video", "bios_hle", tf(c.bioshle));
-    d.set("video", "rewind", tf(c.rewind));
-    d.set("video", "rewind_depth", std::to_string(kRewindDepth[c.rewind_depth]));
-    d.set("video", "rewind_interval", std::to_string(kRewindInterval[c.rewind_interval]));
+    d.remove("video", "rewind");
+    d.remove("video", "rewind_depth");
+    d.remove("video", "rewind_interval");
     d.set("audio", "enabled", tf(c.audio));
     d.set("audio", "volume", std::to_string(c.volume));
     d.set("hotkeys", "fast_forward_audio", tf(c.ff_audio));
-    d.set("audio", "spu_hq", tf(c.spuhq));
-    d.set("audio", "frequency", std::to_string(kRates[c.rate]));
+    d.remove("audio", "spu_hq");
+    d.remove("audio", "frequency");
     d.set("savestate", "slot", std::to_string(c.slot));
     d.set("hotkeys", "fast_forward_speed", std::to_string(std::min(c.ff_speed, 5)));
     for (int i = 0; i < kHotCount; ++i) d.set("hotkeys", kHotPadKey[i], std::to_string(g_hotpad[i]));
@@ -724,20 +910,28 @@ static void apply_to_game(int g) {
     d.set("controller", "dual_analog_buttons", tf(c.dual));
     d.set("controller", "dual_analog_duplicate_face", tf(c.dual && c.dual_dup));
     d.set("controller", "hard_lock", tf(c.hard_lock));
+    d.set("controller", "mouse_aim", tf(c.mouse_aim));
+    d.set("controller", "mouse_aim_sensitivity", std::to_string(c.mouse_aim_sensitivity));
+    d.set("controller", "mouse_left_action", std::to_string(c.mouse_left_action));
+    d.set("controller", "mouse_right_action", std::to_string(c.mouse_right_action));
+    d.set("controller", "mouse_middle_action", std::to_string(c.mouse_middle_action));
     const int dz = c.deadzone * 32767 / 100;
     d.set("controller", "p1_deadzone", std::to_string(dz));
     d.set("controller", "p2_deadzone", std::to_string(dz));
     d.set("bios", "path", quote(c.bios));
-    d.set("memcard", "dir", quote(c.memcard_dir[0] ? std::string(c.memcard_dir) : (g_root / "saves").string()));
+    d.set("memcard", "dir", quote(c.memcard_dir[0] ? std::string(c.memcard_dir) : (AcPacks::user_dir(g_root) / "saves").string()));
     d.set("memcard", "enable1", tf(c.card1));
     d.set("memcard", "enable2", tf(c.card2));
 
     GameState& s = g_state[g];
     if (s.multi()) {
-        rewrite_roster(g);
-        const int idx = std::clamp(s.boot, 1, (int)s.edit.size());
-        d.set("disc", "selected", std::to_string(idx));
-        d.set("disc", "path", quote(s.edit[(size_t)idx - 1].data()));
+        if (rewrite_roster(g)) {
+            const int idx = std::clamp(s.boot, 1, (int)s.edit.size());
+            d.set("disc", "selected", std::to_string(idx));
+            d.set("disc", "path", quote(s.edit[(size_t)idx - 1].data()));
+        } else {
+            std::fprintf(stderr, "launcher: Master of Arena roster unchanged. Check game.toml.\n");
+        }
     } else if (!s.edit.empty() && s.edit[0][0]) {
         d.set("disc", "path", quote(s.edit[0].data()));
     }
@@ -810,22 +1004,22 @@ static void tooltip(const char* text) {
 }
 
 static GLuint load_texture(const fs::path&, int*, int*);
-#include "music.inc"
-#include "mod_panel.inc"
 
 static bool g_tip_label_hot = false;
 
 // Label on the left in muted text, control right-anchored (width ctrl_w), as in the game launchers.
 static void row_label(const char* s, float ctrl_w = -1.0f) {
-    if (ctrl_w < 0) ctrl_w = 150.0f * g_ui;
-    ImGui::AlignTextToFramePadding();
+    const float width = ImGui::GetContentRegionAvail().x;
+    if (ctrl_w < 0) ctrl_w = 190.0f * g_ui;
+    ctrl_w = std::min(width, ctrl_w);
+    const bool fits = ImGui::CalcTextSize(s).x + ImGui::GetStyle().ItemSpacing.x + ctrl_w <= width;
+    const float x = ImGui::GetCursorPosX();
+    if (fits) ImGui::AlignTextToFramePadding();
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextUnformatted(s);
+    ImGui::TextWrapped("%s", s);
     ImGui::PopStyleColor();
-    g_tip_label_hot = ImGui::IsItemHovered();
-    ImGui::SameLine(0, 0);
-    const float shift = std::max(ImGui::GetContentRegionAvail().x - ctrl_w, 16.0f * g_ui);
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + shift);
+    g_tip_label_hot = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+    if (fits) ImGui::SameLine(x + width - ctrl_w);
     ImGui::SetNextItemWidth(ctrl_w);
 }
 
@@ -931,15 +1125,27 @@ static bool panel_begin(const char* id, float w) {
     return open;
 }
 
-template<class Left>
-static void two_panels(Left left, void (*right)()) {
-    const float w = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+#include "music.inc"
+#include "mod_panel.inc"
+
+template<class Left, class Right>
+static void two_panels(Left left, Right right) {
+    const float available = ImGui::GetContentRegionAvail().x;
+    const bool stacked = available < 660 * g_ui;
+    const float w = stacked ? available : (available - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
     panel_begin("left", w);
     left();
-    ImGui::EndChild();
-    ImGui::SameLine();
-    panel_begin("right", w);
-    right();
+    if (stacked) {
+        ImGui::Spacing();
+        ImGui::PushID("right");
+        right();
+        ImGui::PopID();
+    } else {
+        ImGui::EndChild();
+        ImGui::SameLine();
+        panel_begin("right", w);
+        right();
+    }
     ImGui::EndChild();
 }
 
@@ -955,11 +1161,57 @@ static void panel_display(int selected) {
         wins[i] = win[i];
     }
     combo_row("Window size", &c.window, wins, 5, "Size of the game window when it is not fullscreen.");
-    static const char* const kRend[] = {"Software", "OpenGL (Recommended)", "Vulkan"};
+    static const char* const kRend[] = {"Software", "OpenGL", "Vulkan"};
     combo_row("Renderer", &c.renderer, kRend, 3,
-              "Graphics backend. OpenGL is recommended; Vulkan and Software are alternatives.");
+              "Vulkan is recommended. OpenGL and Software are also available.");
+    static const char* const kFull[] = {"Off", "Borderless", "Exclusive"};
+    combo_row("Fullscreen", &c.fullscreen, kFull, 3,
+              "Off: windowed. Borderless: a fullscreen window at desktop resolution. Exclusive: changes the display mode.");
+    static const char* const kAsp[] = {"4:3 (Standard)", "16:9 (Widescreen)", "21:9 (Ultrawide)"};
+    combo_row("Aspect ratio", &c.aspect, kAsp, 3,
+              "Shape of the picture. 16:9 and 21:9 widen the view in games that support widescreen.");
+    if (selected == 0) {
+        static const char* const distances[] = {"100% (Original)", "125%", "150%", "175%", "200%"};
+        combo_row("Camera distance", &c.camera_step, distances, 5,
+                  "Single-player chase camera. Try a different distance in Esc > Display during a mission.");
+    }
+    stepper_row("Field of view", &c.fov, 50, 200, 5,
+                "Widens or narrows the 3D projection. 100% matches the original game.");
+}
+
+static void panel_pacing() {
+    CommonSettings& c = g_common;
+    heading("FPS", "FRAME PACING");
+    static const char* const kVs[] = {"Off", "On", "Adaptive"};
+    combo_row("VSync", &c.vsync, kVs, 3,
+              "Syncs frames to your display to prevent tearing. Adaptive only syncs when running at full speed.");
+    check_row("Lock to 30 FPS", &c.lock_30fps,
+              "On by default. Show 30 frames per second at normal game speed. Turn this off for frame blending or dynamic frame skipping.");
+    ImGui::BeginDisabled(c.lock_30fps != 0);
+    check_row("Frame interpolation", &c.interp, "Blend subtle motion with up to 50% of the previous frame. Sharp changes use the new frame. The 30 FPS cap disables blending.");
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(c.lock_30fps != 0 || c.renderer == 0);
+    check_row("Dynamic frame skipping", &c.dynamic_frame_skip,
+              "Experimental. During offline combat, Vulkan can reuse an unchanged frame. Threaded OpenGL can skip a late frame when a newer one is queued. Game speed and audio stay unchanged. Turn off if motion looks uneven.");
+    ImGui::EndDisabled();
+    ImGui::Spacing();
+    heading("PIPE", "PIPELINE");
+    check_row("Low latency input", &c.lowlat, "Reads the controller as late as possible to reduce input lag.");
+    const bool available = c.renderer == 1;
+    if (!available) note("Threaded rendering requires OpenGL.");
+    ImGui::BeginDisabled(!available);
+    check_row("Render thread", &c.render_thread, "Runs OpenGL on a separate CPU thread starting next launch.");
+    ImGui::BeginDisabled(!c.render_thread);
+    check_row("Present thread", &c.present_thread, "Presents frames on a separate thread. Applies next launch.");
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+}
+
+static void panel_resolution() {
+    CommonSettings& c = g_common;
+    heading("RES", "RESOLUTION");
     if (auto* feature = find_feature("internal-resolution")) {
-        mod_controls(*feature, true);
+        feature_controls(*feature);
     } else {
         combo_row("Internal resolution", &c.res, kResNames, 16,
                   "Resolution the 3D scene is drawn at. Higher is sharper but needs a faster GPU.");
@@ -970,52 +1222,46 @@ static void panel_display(int selected) {
             combo_row("Minimum resolution", &c.dynres_min, kResNames, 16,
                       "The lowest resolution dynamic resolution is allowed to drop to.");
     }
-    static const char* const kFull[] = {"Off", "Borderless", "Exclusive"};
-    combo_row("Fullscreen", &c.fullscreen, kFull, 3,
-              "Off: windowed. Borderless: a fullscreen window at desktop resolution. Exclusive: changes the display mode.");
-    static const char* const kAsp[] = {"4:3 (Standard)", "16:9 (Widescreen)", "21:9 (Ultrawide)"};
-    combo_row("Aspect ratio", &c.aspect, kAsp, 3,
-              "Shape of the picture. 16:9 and 21:9 widen the view in games that support widescreen.");
-    if (selected == 0) {
-        static const char* const distances[] = {"100% (Original)", "125%", "150%", "175%", "200%"};
-        combo_row("Camera distance", &c.camera_step, distances, 5,
-                  "Experimental single-player chase camera. Try a different distance in Esc > Display during a mission.");
+    note("The render scale changes the 3D image. Set the window size under Display.");
+}
+
+static void panel_filtering() {
+    CommonSettings& c = g_common;
+    heading("IMG", "FILTERING");
+    if (auto* feature = find_feature("image-filtering")) {
+        feature_controls(*feature);
+        if (c.renderer != 1 && feature->enabled)
+            note("xBR filtering requires OpenGL. This renderer uses bilinear instead.");
+    } else note("Image filtering settings are missing.");
+}
+
+static void panel_graphics() {
+    CommonSettings& c = g_common;
+    heading("GFX", "GEOMETRY");
+    if (auto* feature = find_feature("pgxp")) {
+        feature_controls(*feature);
+    } else {
+        check_row("Geometry precision", &c.geometry,
+                  "Removes the wobbling polygon vertices of the original hardware (PGXP) for steadier 3D models.");
+        check_row("Perspective textures", &c.persp, "Corrects the warped, swimming textures of the original hardware.");
     }
-    static const char* const kTex[] = {"Nearest", "Bilinear", "xBR"};
-    combo_row("Texture filtering", &c.texfilter, kTex, 3,
-              "How textures are smoothed. Nearest keeps the original blocky look, Bilinear smooths, xBR sharpens edges.");
-    static const char* const kOff[] = {"Off", "On"};
     ImGui::BeginDisabled(c.renderer == 0);
     check_row("Mipmap emulation", &c.mipmap,
               "OpenGL and Vulkan average distant texture details to reduce shimmering. Higher filtering levels cost more GPU time.");
     slider_row("Anisotropic filtering", &c.anisotropy, 1, 16, "%dx",
                "Sharpens textures at shallow angles. Enable mipmap emulation for original textures. HD packs use the GPU limit. 1x disables it.");
     ImGui::EndDisabled();
-    combo_row("Antialiasing", &c.aa, kOff, 2, "Smooths jagged polygon edges.");
-    static const char* const kFmv[] = {"Nearest", "Bilinear", "Sharp", "Bicubic"};
-    combo_row("FMV filtering", &c.fmv, kFmv, 4, "Scaling filter used for pre-rendered movies.");
-    ImGui::BeginDisabled(c.renderer == 0);
-    check_row("Custom movies", &c.movies,
-              "OpenGL and Vulkan play local MP4 or WebM videos in mods/<game>/replacement/fmv with FFmpeg. Original sound, timing and skips stay active. Disable Skip FMVs.");
-    ImGui::EndDisabled();
-    static const char* const kVs[] = {"Off", "On", "Adaptive"};
-    combo_row("VSync", &c.vsync, kVs, 3,
-              "Syncs frames to your display to prevent tearing. Adaptive only syncs when running at full speed.");
-    check_row("Lock to 30 FPS", &c.lock_30fps,
-              "Show 30 frames per second at normal speed. A 60 FPS replacement movie plays every other frame and keeps its original duration and sound.");
-    ImGui::BeginDisabled(c.lock_30fps != 0);
-    check_row("Frame interpolation", &c.interp, "Blends frames for smoother motion on high refresh rate displays.");
-    ImGui::EndDisabled();
 }
 
-static void panel_graphics() {
+static void panel_effects() {
     CommonSettings& c = g_common;
-    heading("GFX", "GRAPHICS");
-    check_row("Geometry precision", &c.geometry,
-              "Removes the wobbling polygon vertices of the original hardware (PGXP) for steadier 3D models.");
-    check_row("Perspective textures", &c.persp, "Corrects the warped, swimming textures of the original hardware.");
+    heading("FX", "EFFECTS");
+    feature_controls("post-processing");
+    if (c.renderer != 1) note("FXAA, bloom and custom shaders require OpenGL.");
+    ImGui::Spacing();
+    heading("CRT", "SCREEN");
     if (auto* feature = find_feature("crt-filter")) {
-        mod_controls(*feature, true);
+        feature_controls(*feature);
     } else {
         static const char* const kScr[] = {"Raw", "CRT", "Composite", "Trinitron"};
         combo_row("Screen model", &c.screen, kScr, 4,
@@ -1024,71 +1270,71 @@ static void panel_graphics() {
         if (c.scanlines)
             stepper_row("Scanline strength", &c.scan_strength, 0, 100, 5, "How dark the scanlines are.");
     }
-    stepper_row("Field of view", &c.fov, 50, 200, 5,
-                "Widens or narrows the 3D projection. 100% matches the original game.");
-    ImGui::Spacing();
-    heading("PIPE", "PIPELINE");
-    check_row("Low latency input", &c.lowlat, "Reads the controller as late as possible to reduce input lag.");
-    const bool available = c.renderer == 1 && (!c.interp || c.lock_30fps);
-    if (!available) note("Threaded rendering requires OpenGL with frame interpolation off.");
-    ImGui::BeginDisabled(!available);
-    check_row("Render thread", &c.render_thread, "Runs OpenGL on a separate CPU thread starting next launch.");
-    ImGui::BeginDisabled(!c.render_thread);
-    check_row("Present thread", &c.present_thread, "Presents frames on a separate thread. Applies next launch.");
-    ImGui::BeginDisabled(c.lock_30fps != 0);
-    check_row("Frame generation", &c.frame_gen, "Generates extra frames for smoother motion. Experimental.");
-    ImGui::EndDisabled();
-    ImGui::EndDisabled();
-    ImGui::EndDisabled();
 }
 
 static void panel_audio() {
     CommonSettings& c = g_common;
     heading("AUD", "AUDIO");
-    char rate[4][16];
-    const char* rates[4];
-    for (int i = 0; i < 4; ++i) {
-        std::snprintf(rate[i], sizeof(rate[i]), "%d Hz", kRates[i]);
-        rates[i] = rate[i];
-    }
-    combo_row("Sample rate", &c.rate, rates, 4, "Audio output frequency. 44100 Hz is the PlayStation's native rate.");
+    note("Audio output runs at the PlayStation's native 44100 Hz.");
     check_row("Audio", &c.audio, "Turns all sound on or off.");
     check_row("Audio during fast-forward", &c.ff_audio,
               "Controls accelerated audio output. The game still advances its audio hardware.");
     stepper_row("Volume", &c.volume, 0, 100, 5, "Master volume.");
-    check_row("High-quality SPU", &c.spuhq, "Uses floating-point sound processing for cleaner audio.");
+    if (auto* feature = find_feature("enhanced-audio"))
+        feature_controls(*feature);
+    else note("Enhanced audio settings are missing.");
 }
 
-static void panel_system() {
+static int g_invalidate_game = -1;
+static std::string g_invalidate_error;
+
+static void panel_system(int selected) {
     CommonSettings& c = g_common;
     heading("SYS", "SYSTEM");
     slider_row("State slot", &c.slot, 1, 12, "%d", "Which of the 12 save-state slots quick save and load use.");
     check_row("Fast boot", &c.fastboot, "Skips the PlayStation boot logo.");
     check_row("HLE BIOS", &c.bioshle, "Uses faster emulated BIOS routines instead of running the real BIOS code.");
     check_row("Skip FMVs", &c.skipfmv, "Automatically skips pre-rendered movies.");
+    feature_controls("8mb-ram");
     ImGui::Spacing();
     path_row("BIOS image (empty = bundled OpenBIOS)", c.bios, false, false, "OpenBIOS",
              "Pick a retail BIOS image. Leave it empty to use the bundled OpenBIOS.");
     if (ImGui::Button("Use OpenBIOS")) c.bios[0] = 0;
+    ImGui::Spacing();
+    if (ImGui::Button("Invalidate Build Cache")) {
+        g_invalidate_game = selected;
+        g_invalidate_error.clear();
+    }
+    if (ImGui::IsItemHovered())
+        tooltip("Delete this title's generated C and overlay caches, then open its Generate & rebuild setup.");
+}
+
+static void panel_speed() {
+    heading("CD", "DISC SPEED");
+    feature_controls("cd-speed");
+    slider_row("Fast forward speed", &g_common.ff_speed, 2, 16, "%dx",
+               "Speed while the fast-forward hotkey is held.");
+    ImGui::Spacing();
+    if (ImGui::CollapsingHeader("Advanced")) {
+        feature_controls("fast-loading");
+        note("Legacy host pacing. Use CD Speed for regular play.");
+        feature_controls("debug-server");
+        note("The debug server allows local tools to change game memory. Leave it off for normal play.");
+    }
 }
 
 static void panel_saves() {
     CommonSettings& c = g_common;
     heading("SAV", "MEMORY CARDS");
     path_row("Memory card folder (shared by all games)", c.memcard_dir, false, true,
-             (g_root / "saves").string().c_str(), "Folder holding the memory card files. All games share it.");
+             (AcPacks::user_dir(g_root) / "saves").string().c_str(), "Folder holding the memory card files. All games share it.");
     check_row("Card 1", &c.card1, "Inserts memory card 1.");
     check_row("Card 2", &c.card2, "Inserts memory card 2.");
     ImGui::Spacing();
     heading("REW", "REWIND");
-    check_row("Rewind", &c.rewind, "Keeps a rolling history so you can rewind gameplay. Uses extra memory.");
-    char depth[4][16], interval[5][16];
-    const char *d[4], *iv[5];
-    for (int i = 0; i < 4; ++i) { std::snprintf(depth[i], sizeof(depth[i]), "%d", kRewindDepth[i]); d[i] = depth[i]; }
-    for (int i = 0; i < 5; ++i) { std::snprintf(interval[i], sizeof(interval[i]), "%d frames", kRewindInterval[i]); iv[i] = interval[i]; }
-    combo_row("Rewind depth", &c.rewind_depth, d, 4, "How many snapshots are kept. More means a longer rewind.");
-    combo_row("Rewind interval", &c.rewind_interval, iv, 5, "Frames between snapshots. Smaller is smoother but uses more memory.");
-    slider_row("Fast forward speed", &c.ff_speed, 2, 16, "%dx", "Speed while the fast-forward hotkey is used.");
+    if (auto* feature = find_feature("rewind"))
+        feature_controls(*feature);
+    else note("Rewind settings are missing.");
 }
 
 static std::string last_pressed;
@@ -1146,14 +1392,23 @@ static void panel_device() {
     }
     row_tip("Automatic uses the first pad for Host and the second for Client when two are connected.");
     ImGui::PopID();
+    check_row("Target Assist", &c.hard_lock,
+              "All games. Press R3 or your mapped mouse button to lock or release a target.");
+    ImGui::PushStyleColor(ImGuiCol_Text, kAmber);
+    ImGui::TextWrapped("Target Assist disables RetroAchievements for the entire session.");
+    ImGui::PopStyleColor();
     check_row("Dual analog buttons", &c.dual,
               "Maps the right stick to buttons so two-stick control works with a digital pad.");
     if (c.dual)
         check_row("Proportional sticks", &c.native_analog,
-                  "Experimental single-player controls. Stick travel adjusts walking, turning and vertical aim. Boost and menus keep their original behavior.");
+                  "Single-player controls. Stick travel adjusts walking, turning and vertical aim. Boost and menus keep their original behavior.");
     if (c.dual)
         check_row("Duplicate face on shoulders", &c.dual_dup,
-                  "Also presses L1 = Triangle, R1 = Cross, L2 = Circle, R2 = Square while dual analog is on.");
+                  "Maps controller shoulders to face buttons. Keyboard strafing and pitch stay independent.");
+    check_row("Mouse aiming", &c.mouse_aim,
+              "Move the mouse during combat to turn and aim vertically. Menus release the pointer.");
+    note(c.mouse_aim ? "Keyboard + Mouse is active. Adjust aiming and buttons on that tab."
+                     : "Keyboard is active. Enable mouse aiming to use Keyboard + Mouse.");
     slider_row("Stick deadzone", &c.deadzone, 0, 50, "%d%%",
                "How far a stick must move before it registers. Raise it if the stick drifts.");
     ImGui::Spacing();
@@ -1169,38 +1424,163 @@ static void panel_device() {
 
 static void panel_padmap() {
     heading("MAP", "CONTROLLER BUTTONS");
-    note("Select a binding, then press the control on your controller. Esc cancels, Delete unbinds.");
+    note("Select a controller button to remap it. Esc cancels and Delete unbinds. Edit fallback keys on the active keyboard tab.");
     ImGui::Spacing();
-    for (int i = 0; i < kKeyCount; ++i) {
-        ImGui::PushID(2000 + i);
-        row_label(kKeys[i].label);
-        const bool waiting = g_pad_capture == i;
-        if (waiting) ImGui::PushStyleColor(ImGuiCol_Button, kControlHot);
-        if (ImGui::Button((std::string(waiting ? "Press a control..." : g_padmap[i].c_str()) + "###binding").c_str(), ImVec2(-FLT_MIN, 0)))
-            g_pad_capture = waiting ? -1 : i;
-        if (waiting) ImGui::PopStyleColor();
-        ImGui::PopID();
+    if (ImGui::BeginTable("pad_bindings", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Pad input", ImGuiTableColumnFlags_WidthStretch, 1);
+        ImGui::TableSetupColumn(g_common.mouse_aim ? "Keyboard + Mouse fallback" : "Keyboard fallback",
+                                ImGuiTableColumnFlags_WidthStretch, 1.3f);
+        ImGui::TableSetupColumn("Controller", ImGuiTableColumnFlags_WidthStretch, 1);
+        ImGui::TableHeadersRow();
+        for (int i = 0; i < kKeyCount; ++i) {
+            ImGui::PushID(2000 + i);
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(kKeys[i].label);
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextDisabled("%s", bind_name(g_binds[g_common.mouse_aim][i]));
+            ImGui::TableSetColumnIndex(2);
+            const bool waiting = g_pad_capture == i;
+            if (waiting) ImGui::PushStyleColor(ImGuiCol_Button, kControlHot);
+            if (ImGui::Button((std::string(waiting ? "Press a control..." : g_padmap[i].c_str()) + "###binding").c_str(), ImVec2(-FLT_MIN, 0)))
+                g_pad_capture = waiting ? -1 : i;
+            if (waiting) ImGui::PopStyleColor();
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
     }
     ImGui::Spacing();
     if (ImGui::Button("Reset controller to defaults")) { reset_padmap(); g_pad_capture = -1; }
 }
 
-static void panel_input() {
-    heading("KBD", "KEYBOARD");
-    note("Keyboard controls are the same in every game. Select a binding, then press a key. Esc cancels, Delete or Backspace unbinds.");
+static void keyboard_wizard(int layout) {
+    auto& wizard = g_wizard;
+    if (ImGui::Button("Keyboard wizard")) {
+        g_capture = -1;
+        wizard = {};
+        wizard.open = true;
+        wizard.history[0] = g_binds[layout];
+        ImGui::OpenPopup("Keyboard wizard");
+    }
+    if (!wizard.open) return;
+    ImGui::SetNextWindowSize(ImVec2(std::min(620 * g_ui, ImGui::GetIO().DisplaySize.x - 30), 0));
+    if (!ImGui::BeginPopupModal("Keyboard wizard", nullptr,
+            ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    const bool review = wizard.step == kActionCount;
+    const auto& draft = wizard.history[wizard.step];
+    ImGui::TextColored(kCyan, "%s", layout ? "KEYBOARD + MOUSE" : "KEYBOARD");
+    ImGui::SameLine();
+    ImGui::TextDisabled("%d / %d", std::min(wizard.step + 1, kActionCount), kActionCount);
+    ImGui::ProgressBar(float(wizard.step) / kActionCount, ImVec2(-FLT_MIN, 6 * g_ui), "");
     ImGui::Spacing();
-    for (int i = 0; i < kKeyCount; ++i) {
-        ImGui::PushID(i);
-        row_label(kKeys[i].label);
-        const bool waiting = g_capture == i;
-        if (waiting) ImGui::PushStyleColor(ImGuiCol_Button, kControlHot);
-        if (ImGui::Button((std::string(waiting ? "Press a key..." : bind_name(g_binds[i])) + "###binding").c_str(), ImVec2(-FLT_MIN, 0)))
-            g_capture = waiting ? -1 : i;
-        if (waiting) ImGui::PopStyleColor();
-        ImGui::PopID();
+    if (review) {
+        ImGui::TextUnformatted("Review your keys");
+        if (ImGui::BeginTable("review", 4, ImGuiTableFlags_RowBg)) {
+            for (int col = 0; col < 4; ++col)
+                ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, col % 2 ? 1.f : 2.f);
+            for (int row = 0; row < kActionCount / 2; ++row) {
+                for (int i : {row, row + kActionCount / 2}) {
+                    const auto& action = kActions[i];
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(action.label);
+                    ImGui::TableNextColumn();
+                    ImGui::TextColored(kCyan, "%s", bind_name(draft[action.index]));
+                }
+            }
+            ImGui::EndTable();
+        }
+        note("Enter applies this layout. Backspace goes back. Esc discards changes.");
+    } else {
+        const auto& action = kActions[wizard.step];
+        ImGui::Text("Press a key for %s", action.label);
+        ImGui::TextColored(kCyan, "Current key    %s", bind_name(draft[action.index]));
+        note("Occupied keys swap. Tab skips this action. Backspace goes back. Delete clears the key. Esc cancels.");
+        if (wizard.unsupported) ImGui::TextColored(kBad, "This key is unavailable in Unity. Try another key.");
     }
     ImGui::Spacing();
-    if (ImGui::Button("Reset keyboard to defaults")) { reset_binds(); g_capture = -1; }
+    ImGui::BeginDisabled(!wizard.step);
+    if (ImGui::Button("Back")) wizard.back();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (review) {
+        if (ImGui::Button("Apply layout")) wizard.apply = true;
+    } else {
+        if (ImGui::Button("Skip")) wizard.next(SDL_SCANCODE_UNKNOWN, true);
+        ImGui::SameLine();
+        if (ImGui::Button("Clear")) wizard.next(SDL_SCANCODE_UNKNOWN);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) wizard.cancel = true;
+    if (wizard.apply || wizard.cancel) {
+        if (wizard.apply && !wizard.cancel) {
+            g_binds[layout] = draft;
+            g_common.mouse_aim = layout;
+        }
+        wizard.open = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+static void panel_input(int layout) {
+    auto& c = g_common;
+    if (g_capture_layout != layout) g_capture = -1;
+    g_capture_layout = layout;
+    if (ImGui::RadioButton(layout ? "Use keyboard + mouse" : "Use keyboard layout", c.mouse_aim == layout))
+        c.mouse_aim = layout;
+    ImGui::SameLine();
+    keyboard_wizard(layout);
+    ImGui::SameLine();
+    if (ImGui::Button("Reset this layout")) {
+        reset_binds(layout);
+        g_capture = -1;
+        if (layout) {
+            const CommonSettings defaults;
+            c.mouse_aim_sensitivity = defaults.mouse_aim_sensitivity;
+            c.mouse_left_action = defaults.mouse_left_action;
+            c.mouse_right_action = defaults.mouse_right_action;
+            c.mouse_middle_action = defaults.mouse_middle_action;
+        }
+    }
+    note("Shared by all games. Select a key to change it. Occupied keys swap. Esc cancels and Delete clears.");
+    if (g_capture >= 0 && g_unsupported_key)
+        ImGui::TextColored(kBad, "This key is unavailable in Unity. Try another key.");
+    if (layout) {
+        heading("AIM", "MOUSE");
+        slider_row("Mouse aim sensitivity", &c.mouse_aim_sensitivity, 25, 200, "%d%%",
+                   "Adjust mouse response. Enable Proportional sticks for variable-speed turning where supported.");
+        static const char* const actions[] = {"Disabled", "Move forward", "Move backward", "Turn left", "Turn right", "Change weapon", "Boost", "Fire", "Energy blade", "Strafe left", "Look up", "Strafe right", "Look down", "Target Assist"};
+        combo_row("Left mouse button", &c.mouse_left_action, actions, 14);
+        combo_row("Right mouse button", &c.mouse_right_action, actions, 14);
+        combo_row("Middle mouse button", &c.mouse_middle_action, actions, 14,
+                  "Target Assist toggles a target lock only when that feature is enabled.");
+    }
+    auto key = [&](int i, const char* action) {
+        ImGui::PushID(i);
+        row_label(action);
+        const bool waiting = g_capture == i;
+        if (waiting) ImGui::PushStyleColor(ImGuiCol_Button, kControlHot);
+        const char* label = waiting ? "Press a key..." : bind_name(g_binds[layout][i]);
+        if (ImGui::Button((std::string(label) + "###binding").c_str(), ImVec2(-FLT_MIN, 0))) {
+            g_capture = waiting ? -1 : i;
+            g_unsupported_key = false;
+        }
+        if (waiting) ImGui::PopStyleColor();
+        ImGui::PopID();
+    };
+    if (ImGui::BeginTable("key_layout", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV)) {
+        for (int i = 0; i < kActionCount; ++i) {
+            if (i == 0 || i == kActionCount / 2) {
+                ImGui::TableNextColumn();
+                heading(i ? "02" : "01", i ? "ACTIONS" : "MOVEMENT");
+            }
+            key(kActions[i].index, kActions[i].label);
+        }
+        ImGui::EndTable();
+    }
+    if (ImGui::CollapsingHeader("Stick directions"))
+        for (int i = 16; i < kKeyCount; ++i) key(i, kKeys[i].label);
 }
 
 static std::string hotpad_label(int v) {
@@ -1291,6 +1671,12 @@ static void panel_hotkeys() {
     if (ImGui::Button("Reset hotkeys to defaults")) { reset_hotkeys(); g_hot_capture = -1; }
 }
 
+// The same panels are compiled into each Unity game and the multi-game hub.
+#ifdef AC1_TITLE_LAUNCHER
+static constexpr bool single_title = true;
+#else
+static constexpr bool single_title = false;
+#endif
 static bool g_own_launcher = false;
 static int g_launch = -1;
 
@@ -1330,9 +1716,68 @@ static void panel_game(int g) {
         path_row("Disc image", s.edit[0].data(), true, false, "Select a CUE, BIN, raw ISO or CHD");
     }
     ImGui::Spacing();
+#if defined(__linux__) || defined(_WIN32)
+    {
+        constexpr auto label = "Mission cache";
+        constexpr auto combat = "Combat focused##hub_cache";
+        constexpr auto quick = "Quick setup##hub_cache";
+        constexpr auto load = "Build on load##hub_cache";
+        constexpr auto full = "Full setup##hub_cache";
+        const auto& style = ImGui::GetStyle();
+        const float gap = style.ItemSpacing.x;
+        const auto width = [&](const char* title) {
+            return std::ceil(ImGui::GetFrameHeight() + style.ItemInnerSpacing.x +
+                             ImGui::CalcTextSize(title, nullptr, true).x);
+        };
+        const float row = width(combat) + width(quick) + width(load) + width(full) + 3 * gap;
+        const float available = ImGui::GetContentRegionAvail().x;
+        if (available >= ImGui::CalcTextSize(label).x + 16 * g_ui + row)
+            row_label(label, row);
+        else
+            note(label);
+        float remaining=ImGui::GetContentRegionAvail().x;
+        const auto option=[&](const char* title, int value, bool first=false) {
+            const float button=width(title);
+            if (!first && remaining >= gap + button) {
+                ImGui::SameLine(0, gap);
+                remaining-=gap;
+            } else if (!first) {
+                remaining=ImGui::GetContentRegionAvail().x;
+            }
+            ImGui::RadioButton(title, &g_common.mission_cache, value);
+            remaining-=button;
+        };
+        option(combat, 3, true);
+        option(quick, 0);
+        option(load, 2);
+        option(full, 1);
+        if (g==2) note(g_common.mission_cache == 3 ?
+            "Prepare shared combat code from Disc 1 for missions and both Arena discs." :
+            g_common.mission_cache == 2 ?
+            "Build missing code on combat loads. First visits may take several minutes." :
+            g_common.mission_cache == 1 ?
+            "Prepare all mapped Master of Arena modules from Disc 1 for both discs." :
+            "Read map data ahead and reuse existing modules on both discs.");
+        else if (g==1) note(g_common.mission_cache == 3 ?
+            "Prepare the common A.C. Test, mission and Arena code during setup." :
+            g_common.mission_cache == 2 ?
+            "Build missing code on combat loads. First visits may take several minutes." :
+            g_common.mission_cache == 1 ?
+            "Prepare all mapped Project Phantasma combat modules during setup." :
+            "Read map data ahead and reuse existing modules. Skip the setup build.");
+        else note(g_common.mission_cache == 3 ?
+            "Prepare common combat code at setup. US 1.0 covers missions. US 1.1 covers the pilot test." :
+            g_common.mission_cache == 2 ?
+            "Build missing code at load time for US 1.0 missions or the US 1.1 pilot test." :
+            g_common.mission_cache == 1 ?
+            "Build the pilot test at setup for either US disc, plus all US 1.0 missions." :
+            "Reuse cached code without waiting for builds. US 1.1 covers the pilot test only.");
+    }
+#endif
     if (g == 0) undub_disc_status();
-    if (g_undub[g]) note("For live Undub, select an original US disc and import Xdelta under Mods. Already patched images work with Undub off.");
-    if (ImGui::Button("Open this game's own launcher") && undub_ready(g)) {
+    if (g_undub[g]) note("For live Undub, select an original US disc and import Xdelta under System > General & Undub. Already patched images work with Undub off.");
+    if (ImGui::Button(single_title ? "Advanced disc and memory card tools" :
+                      "Open this game's own launcher") && undub_ready(g)) {
         g_launch = g;
         g_own_launcher = true;
     }
@@ -1371,6 +1816,86 @@ static bool needs_first_run(int g) {
     return !fs::is_regular_file(game, ec);
 }
 
+static bool remove_build_cache_path(const fs::path& path, std::string& error) {
+    std::error_code ec;
+    fs::remove_all(path, ec);
+    if (!ec) return true;
+    error = "Could not remove " + path.string() + ": " + ec.message();
+    return false;
+}
+
+static bool invalidate_build_cache(int g, std::string& error) {
+    static const char* const build_env[] = {
+        "AC1_BUILD_DIR", "ACPP_BUILD_DIR", "ACMOA_BUILD_DIR"
+    };
+    fs::path build_dir;
+    if (const char* custom = std::getenv(build_env[g]); custom && *custom) {
+        build_dir = custom;
+        if (build_dir.is_relative()) build_dir = g_root / build_dir;
+    } else {
+        std::error_code ec;
+        const bool packaged = fs::is_regular_file(g_exe_dir / "setup-files.json", ec);
+        build_dir = packaged ? g_root / "build-release" : g_exe_dir;
+    }
+    fs::path overlay_root = build_dir / "cache";
+    if (const char* configured = std::getenv("PSX_OVERLAY_CACHE_DIR");
+        configured && *configured) {
+        overlay_root = configured;
+        if (overlay_root.is_relative()) overlay_root = g_root / overlay_root;
+    }
+    if (!remove_build_cache_path(g_root / kGames[g].config_rel / "generated", error) ||
+        !remove_build_cache_path(overlay_root / kGames[g].overlay_id, error))
+        return false;
+
+    std::error_code ec;
+    fs::remove(g_root / ".psxrecomp_last_generate", ec);
+    if (ec) {
+        error = "Could not clear the generate marker: " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+static void draw_invalidate_build_modal() {
+    if (g_invalidate_game < 0) return;
+    const int game = g_invalidate_game;
+    ImGui::OpenPopup("Invalidate Build Cache?");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
+                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal("Invalidate Build Cache?", nullptr,
+                                ImGuiWindowFlags_AlwaysAutoResize))
+        return;
+    ImGui::TextWrapped(
+        "This deletes generated game C and compiled overlay caches for %s, "
+        "then opens that title's Generate & rebuild setup.", kGames[game].title);
+    ImGui::Spacing();
+    ImGui::TextColored(kMuted,
+                       "Disc images, saves, settings and the portable compiler are preserved.");
+    if (!g_invalidate_error.empty()) {
+        ImGui::Spacing();
+        ImGui::TextColored(kBad, "%s", g_invalidate_error.c_str());
+    }
+    ImGui::Spacing();
+    if (ImGui::Button("Invalidate & rebuild")) {
+        std::string error;
+        if (invalidate_build_cache(game, error)) {
+            g_invalidate_game = -1;
+            g_launch = game;
+            g_own_launcher = true;
+            ImGui::CloseCurrentPopup();
+        } else {
+            g_invalidate_error = error;
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) {
+        g_invalidate_game = -1;
+        g_invalidate_error.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
 // Draw both symbols at the UI scale without relying on icon fonts.
 static void launch_icon(ImDrawList* draw, ImVec2 c, bool setup) {
     const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
@@ -1398,9 +1923,9 @@ static bool launch_game(int g, bool own_launcher) {
     const auto camera = std::to_string(g == 0 ? g_common.camera_step : 0);
     const bool analog = g_common.dual && g_common.native_analog;
     const bool hard_lock = g_common.hard_lock != 0;
-    const auto pack = game_mod_folder(g);
-    const auto videos = pack / "replacement/fmv";
-    const auto soundtrack = (pack / "replacement/music").u8string();
+    const auto pack = game_pack_folder(g);
+    const auto videos = pack / "fmv";
+    const auto soundtrack = (pack / "music").u8string();
     const bool movies = g_common.movies && g_common.renderer!=0 && !g_common.skipfmv;
     if (movies) {
         std::error_code ec;
@@ -1413,7 +1938,9 @@ static bool launch_game(int g, bool own_launcher) {
     }
     const auto choice = std::string(profile.serial) + ":" + std::to_string(mask);
 #ifdef _WIN32
-    if (_putenv_s("AC1_LOCK_30FPS",g_common.lock_30fps?"1":"0") ||
+    if (_putenv_s("AC1_MISSION_CACHE",g_common.mission_cache == 3 ? "combat" :
+                  g_common.mission_cache == 2 ? "load" : g_common.mission_cache == 1 ? "full" : "quick") ||
+        _putenv_s("AC1_LOCK_30FPS",g_common.lock_30fps?"1":"0") ||
         _putenv_s("AC1_CAMERA_STEP",camera.c_str()) ||
         _putenv_s("AC1_NATIVE_ANALOG",analog?"1":"0") ||
         _putenv_s("AC1_VIDEO_ROOT", videos.u8string().c_str()) ||
@@ -1424,6 +1951,8 @@ static bool launch_game(int g, bool own_launcher) {
     if (_putenv_s("AC1_UNDUB", undub.c_str()) != 0) return false;
     if (_putenv_s("AC1_CHEATS", choice.c_str()) != 0) return false;
 #else
+    if (setenv("AC1_MISSION_CACHE",g_common.mission_cache == 3 ? "combat" :
+                       g_common.mission_cache == 2 ? "load" : g_common.mission_cache == 1 ? "full" : "quick",1)) return false;
     if (setenv("AC1_LOCK_30FPS",g_common.lock_30fps?"1":"0",1) ||
         setenv("AC1_CAMERA_STEP",camera.c_str(),1) ||
         setenv("AC1_NATIVE_ANALOG",analog?"1":"0",1) ||
@@ -1435,7 +1964,7 @@ static bool launch_game(int g, bool own_launcher) {
     if (setenv("AC1_UNDUB", undub.c_str(), 1) != 0) return false;
     if (setenv("AC1_CHEATS", choice.c_str(), 1) != 0) return false;
 #endif
-    const fs::path exe = g_exe_dir / (std::string(kGames[g].exe)
+    const fs::path exe = AcPacks::user_dir(g_exe_dir) / (std::string(kGames[g].exe)
 #ifdef _WIN32
                                       + ".exe"
 #endif
@@ -1464,6 +1993,14 @@ static bool launch_game(int g, bool own_launcher) {
         fs::current_path(g_exe_dir, ec);
         if (ec) return false;
     }
+#ifdef AC1_TITLE_LAUNCHER
+    // Leave the original disc verifier, card editor and low-level options reachable.
+#ifdef _WIN32
+    if (own_launcher && _putenv_s("AC1_DISC_TOOLS", "1") != 0) return false;
+#else
+    if (own_launcher && setenv("AC1_DISC_TOOLS", "1", 1) != 0) return false;
+#endif
+#endif
     const char* flag = own_launcher ? "--launcher" : "--no-launcher";
 #ifdef _WIN32
     if (!disc_arg.empty()) {
@@ -1571,6 +2108,58 @@ static void set_window_icon(SDL_Window* win) {
     stbi_image_free(px);
 }
 
+static void load_launcher_settings(int argc, char** argv, int selected) {
+    std::error_code ec;
+    for (const auto& dir : {AcPacks::user_dir(g_exe_dir) / "mods/installed",
+                            AcPacks::user_dir(g_exe_dir) / "saves", g_exe_dir / "undub"}) {
+        fs::create_directories(dir, ec);
+        if (ec) std::fprintf(stderr, "Could not create %s: %s\n", dir.u8string().c_str(), ec.message().c_str());
+    }
+    ensure_music_guides();
+    g_root = find_root();
+    for (const auto* serial : {"SCUS-94182", "SLUS-01323", "SLUS-00670", "SLUS-01030"}) {
+        const auto pack = AcPacks::media(g_exe_dir) / AcPacks::name(serial);
+        for (const auto* subdir : {"dump/fmv", "dump/textures", "dump/music", "fmv", "textures"}) {
+            std::error_code ec;
+            fs::create_directories(pack / subdir, ec);
+            if (ec) std::fprintf(stderr, "Could not create %s: %s\n",
+                                 (pack / subdir).u8string().c_str(), ec.message().c_str());
+        }
+    }
+    for (int g = 0; g < kGameCount; ++g) {
+        GameState& s = g_state[g];
+        s.default_roster = read_roster(g);
+        const size_t n = std::max<size_t>(1, s.default_roster.size());
+        s.edit.resize(n);
+        for (size_t i = 0; i < n; ++i) {
+            s.edit[i].fill(0);
+            if (i < s.default_roster.size()) set_buf(s.edit[i].data(), s.default_roster[i]);
+        }
+    }
+    set_buf(g_common.memcard_dir, (AcPacks::user_dir(g_root) / "saves").string());
+    init_fields();
+    reset_binds(0);
+    reset_binds(1);
+    reset_padmap();
+    reset_hotkeys();
+    load_hub();
+    if (single_title) {
+        auto& game = g_state[selected];
+        for (int i = 1; i + 1 < argc; ++i) {
+            if (std::strcmp(argv[i], "--disc") != 0) continue;
+            const auto disc = fs::absolute(argv[++i], ec).lexically_normal();
+            if (ec) continue;
+            int slot = std::clamp(game.boot, 1, (int)game.edit.size()) - 1;
+            for (size_t j = 0; j < game.edit.size(); ++j) {
+                if (fs::equivalent(disc, game.edit[j].data(), ec)) slot = (int)j;
+            }
+            game.boot = slot + 1;
+            set_buf(game.edit[slot].data(), disc.string());
+        }
+    }
+    load_mod_features();
+}
+
 // RecompLauncher owns updates and the process lifetime. Run the packaged
 // adapter directly without initializing a window or using a command shell.
 static int managed_main(int argc, char** argv) {
@@ -1595,46 +2184,46 @@ static int managed_main(int argc, char** argv) {
     return waited ? result : 1;
 }
 
+#ifdef AC1_TITLE_LAUNCHER
+int ac_title_launcher(int argc, char** argv, const fs::path& exe) {
+    int selected = 0;
+    while (selected < kGameCount && exe.stem() != kGames[selected].exe) ++selected;
+    if (selected == kGameCount) return -1;
+    const auto root = AcPacks::project(exe.parent_path());
+    // Preserve custom game configs and CLI arguments for the runtime launcher.
+    for (int i = 1; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--launcher")) continue;
+        if (i + 1 >= argc) return -1;
+        if (!std::strcmp(argv[i], "--game")) {
+            std::error_code error;
+            if (!fs::equivalent(argv[++i], root / kGames[selected].config_rel / "game.toml", error))
+                return -1;
+        } else if (!std::strcmp(argv[i], "--disc")) {
+            ++i;
+        } else return -1;
+    }
+#else
 int main(int argc, char** argv) {
+    int selected = 0;
+#endif
     const char* base = SDL_GetBasePath();
     g_exe_dir = base ? fs::path(base) : fs::current_path();
     if (g_exe_dir.filename().empty()) g_exe_dir = g_exe_dir.parent_path();
-    // Extracted distributions put the writable setup project in runtime/.
-    // Development builds and the AppImage use the original flat project.
-    std::error_code ec;
-    const auto runtime = g_exe_dir / "runtime";
-    if (fs::is_regular_file(runtime / "setup-files.json", ec))
-        g_exe_dir = runtime;
-    ensure_music_guides();
+    g_exe_dir = AcPacks::project(g_exe_dir);
+#ifdef __linux__
+    if (g_exe_dir.filename() == "runtime") ac_linux_toolchain(g_exe_dir);
+#endif
     const char* managed = std::getenv("RECOMPLAUNCHER_DATA");
-    if (managed && *managed) return managed_main(argc, argv);
-    g_root = find_root();
-    for (const auto* serial : {"SCUS-94182", "SLUS-01323", "SLUS-00670", "SLUS-01030"}) {
-        const auto pack = g_exe_dir / "mods" / AcPacks::name(serial);
-        for (const auto* subdir : {"dump/fmv", "dump/textures", "dump/music", "replacement/fmv", "replacement/textures"}) {
-            std::error_code ec;
-            fs::create_directories(pack / subdir, ec);
-            if (ec) std::fprintf(stderr, "Could not create %s: %s\n",
-                                 (pack / subdir).u8string().c_str(), ec.message().c_str());
-        }
+    const bool local_editor = !single_title && argc == 3 && !std::strcmp(argv[1], "--edit-local-mods");
+    if (!single_title && managed && *managed && !local_editor) return managed_main(argc, argv);
+    if (local_editor) {
+        while (selected < kGameCount && std::strcmp(kGames[selected].id, argv[2])) ++selected;
+        if (selected == kGameCount) return 1;
+        g_root = managed && *managed ? fs::u8path(managed) : AcPacks::user_dir(g_exe_dir);
+        if (!g_root.is_absolute()) return 1;
+    } else {
+        load_launcher_settings(argc, argv, selected);
     }
-    for (int g = 0; g < kGameCount; ++g) {
-        GameState& s = g_state[g];
-        s.default_roster = read_roster(g);
-        const size_t n = std::max<size_t>(1, s.default_roster.size());
-        s.edit.resize(n);
-        for (size_t i = 0; i < n; ++i) {
-            s.edit[i].fill(0);
-            if (i < s.default_roster.size()) set_buf(s.edit[i].data(), s.default_roster[i]);
-        }
-    }
-    set_buf(g_common.memcard_dir, (g_root / "saves").string());
-    init_fields();
-    reset_binds();
-    reset_padmap();
-    reset_hotkeys();
-    load_hub();
-    load_mod_features();
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::fprintf(stderr, "launcher: SDL_Init failed: %s\n", SDL_GetError());
@@ -1643,7 +2232,19 @@ int main(int argc, char** argv) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_Window* win = SDL_CreateWindow("Armored Core - Launcher", 1180, 800,
+    const auto caption = std::string(single_title || local_editor ? kGames[selected].title : "Armored Core") +
+                         (local_editor ? " - Local Mods" : " - Launcher");
+    // Keep the Set Up footer and title reachable on a 720p desktop. Fit
+    // each axis independently so a short display still gets a wide form.
+    int initial_width = 1180, initial_height = 800;
+    const SDL_DisplayID display = SDL_GetPrimaryDisplay();
+    SDL_Rect usable{};
+    if (display && (SDL_GetDisplayUsableBounds(display, &usable) ||
+                    SDL_GetDisplayBounds(display, &usable))) {
+        if (usable.w > 32) initial_width = std::min(initial_width, usable.w - 32);
+        if (usable.h > 64) initial_height = std::min(initial_height, usable.h - 64);
+    }
+    SDL_Window* win = SDL_CreateWindow(caption.c_str(), initial_width, initial_height,
                                        SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     SDL_GLContext gl = win ? SDL_GL_CreateContext(win) : nullptr;
     if (!win || !gl) {
@@ -1683,16 +2284,26 @@ int main(int argc, char** argv) {
     int brand_w = 0, brand_h = 0;
     const GLuint brand = load_texture(g_exe_dir / "assets/ac1.png", &brand_w, &brand_h);
 
-    int selected = 0;
+    const auto apply_settings = [&] {
+        if (single_title) apply_to_game(selected);
+        else for (int g = 0; g < kGameCount; ++g) apply_to_game(g);
+    };
     int active_tab = 0;
     int first_tab = std::getenv("AC_HUB_TAB") ? std::atoi(std::getenv("AC_HUB_TAB")) : -1;
     bool initial_focus = true;
     bool running = true;
+    LocalModMenu local_mods;
+    local_mods.can_play = local_editor && managed && *managed;
+    local_mods.runtime = local_mods.can_play ? g_root / "runtime" : g_exe_dir;
+    bool editing_mods = local_editor, focus_mods_button = false;
+    if (editing_mods) local_mods.load(selected);
+    auto local_result = LocalModMenu::Result::Cancel;
     refresh_pads();
     while (running && g_launch < 0) {
 #ifdef AC1_RETROACHIEVEMENTS
         Achievements::pump();
 #endif
+        bool keyboard_visible = false, pad_visible = false, hotkeys_visible = false;
         bool linking = false;
 #if defined(__linux__) || defined(_WIN32)
         LinkVS::update(LinkVS::lookup);
@@ -1703,6 +2314,15 @@ int main(int argc, char** argv) {
         bool pads_changed = false;
         const bool was_capturing = capturing_binding();
         while (SDL_PollEvent(&ev)) {
+            if (g_wizard.open && ev.type == SDL_EVENT_KEY_DOWN) {
+                if (!ev.key.repeat) g_wizard.press(ev.key.scancode);
+                continue;
+            }
+            if (g_wizard.open && ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                ev.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) {
+                g_wizard.cancel = true;
+                continue;
+            }
             if (ev.type == SDL_EVENT_GAMEPAD_ADDED || ev.type == SDL_EVENT_GAMEPAD_REMOVED) pads_changed = true;
             if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) identify_pad(ev.gbutton.which);
             if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && ev.gbutton.button == SDL_GAMEPAD_BUTTON_EAST &&
@@ -1775,8 +2395,13 @@ int main(int argc, char** argv) {
             }
             if (g_capture >= 0 && ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
                 const SDL_Scancode sc = ev.key.scancode;
-                if (sc == SDL_SCANCODE_DELETE || sc == SDL_SCANCODE_BACKSPACE) g_binds[g_capture] = SDL_SCANCODE_UNKNOWN;
-                else if (sc != SDL_SCANCODE_ESCAPE) g_binds[g_capture] = sc;
+                const bool clear = sc == SDL_SCANCODE_DELETE || sc == SDL_SCANCODE_BACKSPACE;
+                if (!clear && sc != SDL_SCANCODE_ESCAPE && !playable_key(sc)) {
+                    g_unsupported_key = true;
+                    continue;
+                }
+                if (sc != SDL_SCANCODE_ESCAPE)
+                    bind_key(g_binds[g_capture_layout], g_capture, clear ? SDL_SCANCODE_UNKNOWN : sc);
                 g_capture = -1;
                 continue;
             }
@@ -1815,9 +2440,10 @@ int main(int argc, char** argv) {
         const bool focus_play = pressed(ImGuiKey_F5, ImGuiKey_GamepadStart);
         const int step = int(pressed(ImGuiKey_F2, ImGuiKey_GamepadR1)) -
                          int(pressed(ImGuiKey_F1, ImGuiKey_GamepadL1));
-        if (step) {
+        if (step && !editing_mods) {
             do {
                 active_tab = (active_tab + step + 8) % 8;
+                if (single_title && selected != 0 && active_tab == 6) continue;
 #if !defined(__linux__) && !defined(_WIN32)
                 if (active_tab == 6) continue;
 #endif
@@ -1842,6 +2468,24 @@ int main(int argc, char** argv) {
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_NoBackground);
 
+        if (editing_mods) {
+            local_result = back || !running ? LocalModMenu::Result::Cancel : local_mods.draw(selected);
+            if (local_result != LocalModMenu::Result::Editing) {
+                if (local_editor) running = false;
+                else {
+                    editing_mods = false;
+                    focus_mods_button = true;
+                    first_tab = 0;
+                }
+            }
+            ImGui::End();
+            ImGui::Render();
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            SDL_GL_SwapWindow(win);
+            if (!(SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS)) SDL_Delay(45);
+            continue;
+        }
+
         // Header: brand mark, title, subtitle, cyan rule.
         {
             const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -1863,7 +2507,9 @@ int main(int argc, char** argv) {
             ImGui::SetCursorScreenPos(ImVec2(tx, p.y + 28 * g_ui));
             ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
             ImGui::TextUnformatted("PLAYSTATION");
-            const char* hints = "F1/F2 or LB/RB  Tabs     Esc or B  Games     F5 or Start  Focus Play";
+            const char* hints = single_title
+                ? "F1/F2 or LB/RB  Tabs     Esc or B  Back to tabs     F5 or Start  Focus Play"
+                : "F1/F2 or LB/RB  Tabs     Esc or B  Games     F5 or Start  Focus Play";
             const float hint_x = left - ImGui::CalcTextSize(hints).x - ImGui::GetStyle().ItemSpacing.x;
             if (hint_x > tx + 160 * g_ui) {
                 ImGui::SameLine(hint_x);
@@ -1909,36 +2555,39 @@ int main(int argc, char** argv) {
         }
 
         const float footer = 76.0f * g_ui;
-        ImGui::BeginChild("games", ImVec2(230.0f * g_ui, -footer), ImGuiChildFlags_NavFlattened);
-        ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-        const bool focus_tab = ImGui::IsWindowFocused() &&
-                               pressed(ImGuiKey_RightArrow, ImGuiKey_GamepadDpadRight);
-        ImGui::TextUnformatted("SELECT GAME");
-        ImGui::PopStyleColor();
-        ImGui::Spacing();
-        for (int g = 0; g < kGameCount; ++g) {
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            const float h = ImGui::GetFrameHeight() * 1.6f;
-            // Keep the focus rectangle inside the child. ImGui clears gamepad
-            // focus on movement if a full-width selectable extends past its edge.
-            if (ImGui::Selectable(kGames[g].title, selected == g,
-                                  ImGuiSelectableFlags_NoPadWithHalfSpacing, ImVec2(0, h)))
-                selected = g;
-            if (g == selected && (initial_focus || back)) focus_menu_item();
-            if (selected == g)
-                ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + 3 * g_ui, p.y + h), u32(kAmber));
-        }
-        ImGui::EndChild();
+        bool focus_tab = back || (initial_focus && first_tab < 0);
+        if (!single_title) {
+            ImGui::BeginChild("games", ImVec2(230.0f * g_ui, -footer), ImGuiChildFlags_NavFlattened);
+            ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+            focus_tab = ImGui::IsWindowFocused() &&
+                                   pressed(ImGuiKey_RightArrow, ImGuiKey_GamepadDpadRight);
+            ImGui::TextUnformatted("SELECT GAME");
+            ImGui::PopStyleColor();
+            ImGui::Spacing();
+            for (int g = 0; g < kGameCount; ++g) {
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                const float h = ImGui::GetFrameHeight() * 1.6f;
+                // Keep the focus rectangle inside the child. ImGui clears gamepad
+                // focus on movement if a full-width selectable extends past its edge.
+                if (ImGui::Selectable(kGames[g].title, selected == g,
+                                      ImGuiSelectableFlags_NoPadWithHalfSpacing, ImVec2(0, h)))
+                    selected = g;
+                if (g == selected && (initial_focus || back)) focus_menu_item();
+                if (selected == g)
+                    ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + 3 * g_ui, p.y + h), u32(kAmber));
+            }
+            ImGui::EndChild();
 
+            ImGui::SameLine();
+        }
         initial_focus = false;
-        ImGui::SameLine();
         ImGui::BeginChild("detail", ImVec2(0, -footer), ImGuiChildFlags_NavFlattened);
         bool link_tab = false;
         if (ImGui::BeginTabBar("tabs")) {
             auto tab = [&](const char* label, int i) {
                 const bool open = ImGui::BeginTabItem(label, nullptr,
                     first_tab == i ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None);
-                if ((step && first_tab == i) || (focus_tab && open)) focus_menu_item();
+                if ((first_tab == i && (step || single_title)) || (focus_tab && open)) focus_menu_item();
                 if (open) {
                     active_tab = i;
                     enter_menu_panel(down);
@@ -1950,16 +2599,57 @@ int main(int argc, char** argv) {
                 g_row_x = ImGui::GetContentRegionAvail().x * 0.48f;
                 ImGui::BeginDisabled(linking);
                 panel_game(selected);
+                const float mod_width = ImGui::CalcTextSize("Local Mods").x + 2 * ImGui::GetStyle().FramePadding.x;
+                if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + mod_width <=
+                    ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x)
+                    ImGui::SameLine();
+                if (ImGui::Button("Local Mods")) {
+                    local_mods.load(selected);
+                    editing_mods = true;
+                }
+                if (focus_mods_button) {
+                    focus_menu_item();
+                    focus_mods_button = false;
+                }
+                if (ImGui::IsItemHovered())
+                    tooltip("Open the mods folder and configure installed add-ons for this game.");
                 ImGui::EndDisabled();
                 ImGui::EndChild();
                 ImGui::EndTabItem();
             }
             if (tab("Video", 1)) {
-                two_panels([&] { panel_display(selected); }, panel_graphics);
+                if (ImGui::BeginTabBar("video", ImGuiTabBarFlags_FittingPolicyScroll)) {
+                    if (ImGui::BeginTabItem("Display")) {
+                        enter_menu_panel(down);
+                        two_panels([&] { panel_display(selected); }, panel_pacing);
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem("Resolution & PGXP")) {
+                        enter_menu_panel(down);
+                        two_panels(panel_resolution, panel_graphics);
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem("Filters & CRT")) {
+                        enter_menu_panel(down);
+                        two_panels(panel_filtering, panel_effects);
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem("Textures & Bezels")) {
+                        enter_menu_panel(down);
+                        two_panels([&] { texture_controls(selected); }, bezel_controls);
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem("Custom FMVs")) {
+                        enter_menu_panel(down);
+                        two_panels([&] { fmv_controls(selected); }, [&] { fmv_dump_controls(selected); });
+                        ImGui::EndTabItem();
+                    }
+                    ImGui::EndTabBar();
+                }
                 ImGui::EndTabItem();
             }
             if (tab("Audio", 2)) {
-                two_panels(panel_audio, [] {});
+                two_panels(panel_audio, [&] { music_controls(selected); });
                 ImGui::EndTabItem();
             }
             if (tab("Controls", 3)) {
@@ -1974,16 +2664,26 @@ int main(int argc, char** argv) {
                         ImGui::EndChild();
                         ImGui::EndTabItem();
                     }
-                    if (ImGui::BeginTabItem("Keyboard")) {
+                    if (ImGui::BeginTabItem("Keyboard", nullptr, sub(1))) {
                         enter_menu_panel(down);
                         panel_begin("p_kbd", fw);
-                        panel_input();
+                        keyboard_visible = true;
+                        panel_input(0);
                         ImGui::EndChild();
                         ImGui::EndTabItem();
                     }
-                    if (ImGui::BeginTabItem("Controller")) {
+                    if (ImGui::BeginTabItem("Keyboard + Mouse", nullptr, sub(4))) {
+                        enter_menu_panel(down);
+                        panel_begin("p_mouse", fw);
+                        keyboard_visible = true;
+                        panel_input(1);
+                        ImGui::EndChild();
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem("Controller", nullptr, sub(2))) {
                         enter_menu_panel(down);
                         panel_begin("p_pad", fw);
+                        pad_visible = true;
                         panel_padmap();
                         ImGui::EndChild();
                         ImGui::EndTabItem();
@@ -1991,6 +2691,7 @@ int main(int argc, char** argv) {
                     if (ImGui::BeginTabItem("Hotkeys", nullptr, sub(3))) {
                         enter_menu_panel(down);
                         panel_begin("p_hot", fw);
+                        hotkeys_visible = true;
                         panel_hotkeys();
                         ImGui::EndChild();
                         ImGui::EndTabItem();
@@ -2000,18 +2701,28 @@ int main(int argc, char** argv) {
                 }
                 ImGui::EndTabItem();
             }
-            if (tab("Mods", 4)) {
-                panel_begin("p_mods", ImGui::GetContentRegionAvail().x);
-                panel_mods(selected);
-                ImGui::EndChild();
+            if (tab("Cheats", 4)) {
+                two_panels([&] { cheat_controls(selected); }, [&] { cheat_options(selected); });
                 ImGui::EndTabItem();
             }
             if (tab("System", 5)) {
-                two_panels(panel_system, panel_saves);
+                if (ImGui::BeginTabBar("system", ImGuiTabBarFlags_FittingPolicyScroll)) {
+                    if (ImGui::BeginTabItem("General & Undub")) {
+                        enter_menu_panel(down);
+                        two_panels([&] { panel_system(selected); }, [&] { undub_controls(selected); });
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem("Saves & Speed")) {
+                        enter_menu_panel(down);
+                        two_panels(panel_saves, panel_speed);
+                        ImGui::EndTabItem();
+                    }
+                    ImGui::EndTabBar();
+                }
                 ImGui::EndTabItem();
             }
 #if defined(__linux__) || defined(_WIN32)
-            if (tab("Link VS", 6)) {
+            if ((!single_title || selected == 0) && tab("Link VS", 6)) {
                 link_tab = true;
                 panel_begin("p_link", ImGui::GetContentRegionAvail().x);
                 LinkVS::panel(selected);
@@ -2032,6 +2743,12 @@ int main(int argc, char** argv) {
         }
         ImGui::EndChild();
 
+        // Switching tabs with the pointer cancels a pending capture. Never
+        // let a hidden field consume a key intended for the new panel.
+        if (!keyboard_visible) g_capture = -1;
+        if (!pad_visible) g_pad_capture = -1;
+        if (!hotkeys_visible) g_hot_capture = -1;
+
         // Footer rule, Quit, and the amber PLAY button with a glow.
         {
             const ImVec2 r = ImGui::GetCursorScreenPos();
@@ -2040,18 +2757,19 @@ int main(int argc, char** argv) {
             ImGui::Dummy(ImVec2(0, 8 * g_ui));
             if (ImGui::Button("Quit")) running = false;
             ImGui::SameLine();
-            if (ImGui::Button("Sync settings to games")) {
-                save_hub();
+            if (ImGui::Button(single_title ? "Save settings" : "Sync settings to games")) {
                 const bool saved = save_mod_features();
-                for (int g = 0; g < kGameCount; ++g) apply_to_game(g);
+                save_hub();
+                apply_settings();
                 if (saved) g_synced_until = SDL_GetTicks() / 1000.0 + 3.0;
             }
             if (ImGui::IsItemHovered())
-                tooltip("Writes these settings, controls and hotkeys into every game's own launcher settings now.");
+                tooltip(single_title ? "Save shared launcher preferences and apply them to this game." :
+                        "Writes these settings, controls and hotkeys into every game's own launcher settings now.");
             if (SDL_GetTicks() / 1000.0 < g_synced_until) {
                 ImGui::SameLine();
                 ImGui::AlignTextToFramePadding();
-                ImGui::TextColored(kGood, "Settings synced to all games");
+                ImGui::TextColored(kGood, "%s", single_title ? "Settings saved" : "Settings synced to all games");
             }
             ImGui::SameLine();
             const float bw = 260 * g_ui, bh = 48 * g_ui;
@@ -2088,6 +2806,8 @@ int main(int argc, char** argv) {
         }
         ImGui::End();
 
+        draw_invalidate_build_modal();
+
         // Keep the CRT overlay on the dark theme only.
         if (!light) {
             ImDrawList* fg = ImGui::GetForegroundDrawList();
@@ -2108,9 +2828,11 @@ int main(int argc, char** argv) {
 #ifdef AC1_RETROACHIEVEMENTS
     Achievements::shutdown();
 #endif
-    save_hub();
-    save_mod_features();
-    for (int g = 0; g < kGameCount; ++g) apply_to_game(g);
+    if (!local_editor) {
+        save_mod_features();
+        save_hub();
+        apply_settings();
+    }
 
 #if defined(__linux__) || defined(_WIN32)
     LinkVS::lookup.close();
@@ -2127,6 +2849,12 @@ int main(int argc, char** argv) {
     if (fmv_dump) SDL_DestroyProcess(fmv_dump);
     SDL_Quit();
 
+    if (local_editor) {
+        // A managed launch proceeds only on Save & Play. Saving in the
+        // standalone command-line editor is also a successful operation.
+        const bool saved = local_result == LocalModMenu::Result::Saved && !local_mods.can_play;
+        return saved || local_result == LocalModMenu::Result::Play ? 0 : 2;
+    }
     if (g_launch >= 0 && !launch_game(g_launch, g_own_launcher)) {
         std::fprintf(stderr, "launcher: could not start %s in %s\n", kGames[g_launch].exe,
                      g_exe_dir.string().c_str());

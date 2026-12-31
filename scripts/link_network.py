@@ -14,9 +14,9 @@ import time
 
 WINDOWS = os.name == 'nt'
 EXE = 'AC1.exe' if WINDOWS else 'AC1'
+# Packaged interpreters run in isolated mode. Only use our sibling helpers.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 if WINDOWS:
-    # The embeddable Windows interpreter runs in isolated mode.
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     import msvcrt
     import link_windows
 else:
@@ -52,20 +52,20 @@ def addresses():
     except OSError:
         pass
     report('LAN', ', '.join(dict.fromkeys(lan)) or 'Unavailable')
+
+
+def public_address():
+    # Only the dedicated WAN button requests the public service. LAN
+    # discovery and Serve must work without an internet connection.
+    import urllib.request
     try:
-        if WINDOWS:
-            import urllib.request
-            with urllib.request.urlopen('https://api.ipify.org', timeout=5) as response:
-                raw = response.read(64)
-        else:
-            raw = subprocess.check_output(['curl', '-q', '-4fsS', '--max-time', '4',
-                                       '--max-filesize', '64', 'https://api.ipify.org'],
-                                      stderr=subprocess.DEVNULL, timeout=5)
+        with urllib.request.urlopen('https://api.ipify.org', timeout=5) as response:
+            raw = response.read(64)
         wan = ipaddress.IPv4Address(raw.decode().strip())
         if not wan.is_global:
             raise ValueError()
         report('WAN', wan)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError):
         report('WAN', 'Unavailable')
 
 
@@ -199,6 +199,8 @@ def play(peer, folder, disc, controller, cards):
 def main():
     if sys.argv[1:] == ['addresses']:
         return addresses()
+    if sys.argv[1:] == ['wan']:
+        return public_address()
     parser = argparse.ArgumentParser()
     parser.add_argument('role', choices=['host', 'client'])
     parser.add_argument('port', type=int)

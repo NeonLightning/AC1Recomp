@@ -1,5 +1,8 @@
 #include <cmath>
 #include "gte.h"
+#ifdef AC1_MODEL_MODS
+#include "ac_model.h"
+#endif
 #include "gte_presentation.h"
 #include "gte_projection_publication.hpp"
 #include "gte_view.h"
@@ -2402,6 +2405,11 @@ static void gte_execute_impl(CPUState* cpu, uint32_t cmd, bool charge_latency) {
     }
 #endif
     gte_run_command(&gte, cmd);
+#ifdef AC1_MODEL_MODS
+    if (ac_model_enabled && (func == 0x01 || func == 0x30) &&
+        !s_gte_replay_sandbox && !s_speculative_depth && !psx_overlay_shadow_diff_active())
+        acmodel::project(cpu->gpr, gte, func == 0x01);
+#endif
     pgxp_gte_op_end(func);               /* IR / MAC scalars the op overwrote */
 
 #ifndef PSX_NO_DEBUG_TOOLS

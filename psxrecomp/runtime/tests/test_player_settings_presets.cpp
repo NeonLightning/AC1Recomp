@@ -67,7 +67,7 @@ int main(int argc,char** argv) {
     assert(argc==3);const auto root=std::filesystem::u8path(argv[1]);const auto src=std::filesystem::u8path(argv[2]);
     std::filesystem::create_directories(root/"mods/bundled");
     // Test inputs are the exact shipped manifests, not hand-written copies.
-    for (const auto& pkg:std::filesystem::directory_iterator(src/"mods/builtin/packages"))
+    for (const auto& pkg:std::filesystem::directory_iterator(src/"runtime/features/builtin/packages"))
         std::filesystem::copy(pkg.path(),root/"mods/bundled"/pkg.path().filename(),std::filesystem::copy_options::recursive|std::filesystem::copy_options::overwrite_existing);
     std::filesystem::create_directories(root/"mods/installed/fixture.custom/1.0.0");
     {std::ofstream f(root/"mods/installed/fixture.custom/1.0.0/manifest.toml");

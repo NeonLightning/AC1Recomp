@@ -1,0 +1,29 @@
+format_version = 11
+id = "example.solstice-weapon-arms"
+name = "Solstice Weapon Arms"
+author = "NeonLightning"
+version = "1.0.0"
+description = "Twin barrels, turquoise armor and a recessed orange chevron on each weapon arm."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SCUS-94182"
+
+[[target]]
+game_id = "SLUS-00670"
+
+[[target]]
+game_id = "SLUS-01030"
+
+[[feature]]
+id = "solstice-weapon-arms"
+name = "Solstice Weapon Arms"
+group = "Appearance"
+description = "Changes the look of integrated and articulated weapon arms in combat."
+default_enabled = true
+
+[[plugin]]
+feature = "solstice-weapon-arms"
+id = "ac.model.parts.v1"
+netplay = "host_only"

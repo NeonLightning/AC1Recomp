@@ -2395,6 +2395,12 @@ typedef struct RecompLauncherCGameInfo {
     int  has_state_slot;
     int  has_vsync_vrr;
     int  frame_generation_hidden;
+
+    /* Optional: delete generated sources and compiled overlay caches so the
+     * setup wizard must generate and rebuild them. Preserve discs, saves,
+     * settings and build tools. Return 1 on success; on failure return 0 and
+     * optionally fill err_msg. Appended for ABI stability. */
+    int (*invalidate_build)(char* err_msg, size_t err_cap);
 } RecompLauncherCGameInfo;
 #define RECOMP_LAUNCHER_HAS_NETPLAY_VIEW 1
 #define RECOMP_LAUNCHER_HAS_ROM_PATTERNS 1

@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "labels": [
+    {
+      "when": ["!loading", "!paused", "!error"],
+      "anchor": "$corner",
+      "fontSize": 14,
+      "margin": 10,
+      "color": "#f2f7ff",
+      "background": "#080d12db",
+      "accent": "#ffa629",
+      "text": "RUN  {uptime.hours}:{uptime.minutes}:{uptime.seconds}",
+      "variants": [
+        { "option": "mode", "equals": "local", "text": "LOCAL  {local.hour}:{local.minute}" },
+        { "option": "mode", "equals": "both", "text": "RUN  {uptime.hours}:{uptime.minutes}:{uptime.seconds}    LOCAL  {local.hour}:{local.minute}" }
+      ],
+      "avoid": [
+        { "target": "cache-slot", "edge": "left", "gap": 8 },
+        { "target": "cache", "edge": "above", "gap": 8 },
+        { "target": "fps", "edge": "below", "gap": 8 },
+        { "target": "labels", "edge": "above", "gap": 8 }
+      ]
+    }
+  ]
+}

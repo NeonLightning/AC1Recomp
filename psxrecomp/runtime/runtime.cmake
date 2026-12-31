@@ -1103,22 +1103,22 @@ endfunction()
 # ---------------------------------------------------------------------------
 # Mod catalog staging -- THE FRAMEWORK OWNS THE LAYOUT
 # ---------------------------------------------------------------------------
-# docs/MOD_PACKAGES.md defines <exe-dir>/mods/bundled as "build output -- the
-# framework's mods/builtin/packages plus the title's mods/preloaded/packages".
+# docs/MOD_PACKAGES.md defines <exe-dir>/features/bundled as "build output -- the
+# framework's runtime/features/builtin/packages plus the title's psxrecomp/runtime/features/preloaded/packages".
 # Until now only the first half of that sentence was implemented here, and the
 # second half was implemented five times, once per title, as a hand-written
 #
 #     add_custom_command(TARGET psx-runtime POST_BUILD
 #         COMMAND ${CMAKE_COMMAND} -E copy_directory
-#             "${<TITLE>_PRELOADED_MODS}" "$<TARGET_FILE_DIR:psx-runtime>/mods")
+#             "${<TITLE>_PRELOADED_MODS}" "$<TARGET_FILE_DIR:psx-runtime>/features")
 #
 # in ApeEscapeRecomp, Tomba2Recomp, MegaManX4/5/6Recomp. Because those blocks
 # name the destination as a STRING, framework commit 4cc04be3 -- which renamed
-# the staged directory from mods/packages to mods/bundled so a rebuild could
+# the staged directory from mods/packages to features/bundled so a rebuild could
 # stop deleting the player's installed mods -- broke all five without breaking
 # anything a compiler, linker or configure step can see. The titles kept
 # writing mods/packages; the launcher and the release packager had moved to
-# mods/bundled. Discovery was deferred to whichever title next ran a release
+# features/bundled. Discovery was deferred to whichever title next ran a release
 # packager (bead beads-eio.3.101).
 #
 # So the layout string now appears in exactly one place. A title declares WHERE
@@ -1126,13 +1126,13 @@ endfunction()
 # future rename touches this file only.
 #
 # Two guards keep it that way:
-#   * configure time -- a title that has mods/preloaded/packages in its source
+#   * configure time -- a title that has psxrecomp/runtime/features/preloaded/packages in its source
 #     tree but did not declare it is a hard configure error, because that is
 #     exactly the missed-title state, and it is detectable before any build.
 #   * build time -- a small catalog-staging target runs before its game target.
 #     It re-stages only package files, never recompiles or relinks the game,
 #     then runs runtime/psx_check_mod_catalog.cmake and fails if a declared
-#     package did not reach mods/bundled, or if any package this build stages
+#     package did not reach features/bundled, or if any package this build stages
 #     turned up in the legacy mods/packages instead.
 #
 # A title may also decline individual framework builtins with
@@ -1223,7 +1223,7 @@ function(_psxrt_finalize_mod_catalog_guards)
 
         # Sibling runtime targets in this directory. Two of them can share one
         # output directory (Tomba 2's US and Italian runtimes both land in the
-        # build root), in which case mods/bundled holds whichever linked last.
+        # build root), in which case features/bundled holds whichever linked last.
         set(_alts "")
         foreach(_j RANGE 0 ${_last_here})
             if(NOT _j EQUAL _i)
@@ -1238,7 +1238,7 @@ function(_psxrt_finalize_mod_catalog_guards)
         set(_guard_target "${_t}_mod_catalog_check")
         add_custom_target("${_guard_target}"
             COMMAND ${CMAKE_COMMAND}
-                "-DPSX_MODS_DIR=$<TARGET_FILE_DIR:${_t}>/mods"
+                "-DPSX_MODS_DIR=$<TARGET_FILE_DIR:${_t}>/features"
                 "-DPSX_CATALOG_MANIFEST=${_own}"
                 "-DPSX_CATALOG_EXCLUDED=${_own_excluded}"
                 "-DPSX_CATALOG_ALT_MANIFESTS=${_alts_joined}"
@@ -1251,7 +1251,7 @@ function(_psxrt_finalize_mod_catalog_guards)
         add_dependencies(${_t} "${_guard_target}")
         # Siblings can share one output directory (above; and every
         # PSX_PGXP_VARIANT clone sits beside its base). Each staging step
-        # wipes and rewrites mods/bundled, so under a parallel build one
+        # wipes and rewrites features/bundled, so under a parallel build one
         # sibling's wipe raced the other's staging or check. Stage siblings
         # one after another: each after the previous one staged and verified.
         if(_i GREATER 0)
@@ -1281,7 +1281,7 @@ function(_psxrt_finalize_mod_catalog_guards)
         list(JOIN _first_alts "|" _first_alts_joined)
         add_test(NAME psx_staged_mod_catalog_test
             COMMAND ${CMAKE_COMMAND}
-                "-DPSX_MODS_DIR=$<TARGET_FILE_DIR:${_first}>/mods"
+                "-DPSX_MODS_DIR=$<TARGET_FILE_DIR:${_first}>/features"
                 "-DPSX_CATALOG_MANIFEST=${_first_manifest}"
                 "-DPSX_CATALOG_EXCLUDED=${_first_excluded}"
                 "-DPSX_CATALOG_ALT_MANIFESTS=${_first_alts_joined}"
@@ -1292,7 +1292,7 @@ function(_psxrt_finalize_mod_catalog_guards)
 endfunction()
 
 # Stage the framework's builtin packages and the title's own packages into
-# <exe-dir>/mods/bundled, and register the guards described above.
+# <exe-dir>/features/bundled, and register the guards described above.
 #
 # Trailing arguments are the target's EXCLUDE_BUILTIN_MODS: framework builtins
 # this title declines to ship (runtime/psx_mod_catalog_select.cmake).
@@ -1304,7 +1304,7 @@ function(_psxrt_stage_mod_catalog target preloaded_dir)
     # the release packager, rather than listed as a switch that does nothing.
     # A title that overrides the id with its own package keeps it.
     if(NOT PSXRECOMP_HAS_RBENGINE_SNAP AND
-       EXISTS "${PSXRECOMP_ROOT}/mods/builtin/packages/psx.feature.rewind" AND
+       EXISTS "${PSXRECOMP_ROOT}/runtime/features/builtin/packages/psx.feature.rewind" AND
        NOT "psx.feature.rewind" IN_LIST _excluded_builtins AND
        NOT (NOT preloaded_dir STREQUAL "" AND NOT preloaded_dir STREQUAL "NONE" AND
             IS_DIRECTORY "${preloaded_dir}/packages/psx.feature.rewind"))
@@ -1327,30 +1327,30 @@ function(_psxrt_stage_mod_catalog target preloaded_dir)
         # wrong directory and find out at release time; now it cannot configure.
         #
         # Requires at least one package: the project scaffold creates an EMPTY
-        # mods/preloaded/packages (with a .gitkeep), and a title that has not
+        # psxrecomp/runtime/features/preloaded/packages (with a .gitkeep), and a title that has not
         # written a mod yet must still configure.
         set(_undeclared_ids "")
-        if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/mods/preloaded/packages")
+        if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/psxrecomp/runtime/features/preloaded/packages")
             _psxrt_package_ids(
-                "${CMAKE_SOURCE_DIR}/mods/preloaded/packages" _undeclared_ids)
+                "${CMAKE_SOURCE_DIR}/psxrecomp/runtime/features/preloaded/packages" _undeclared_ids)
         endif()
         if(_undeclared_ids)
             list(JOIN _undeclared_ids "\n    " _undeclared_pretty)
             message(FATAL_ERROR
                 "This project has a mod catalog at "
-                "${CMAKE_SOURCE_DIR}/mods/preloaded/packages:\n"
+                "${CMAKE_SOURCE_DIR}/psxrecomp/runtime/features/preloaded/packages:\n"
                 "    ${_undeclared_pretty}\n"
                 "but target '${target}' did not declare it, so those packages "
-                "would not be staged into <exe-dir>/mods/bundled and would not "
+                "would not be staged into <exe-dir>/features/bundled and would not "
                 "appear on the Mods page or in a release.\n\n"
                 "Add it to the psxrecomp_add_runtime_target() call:\n\n"
                 "    psxrecomp_add_runtime_target(${target}\n"
                 "        ...\n"
-                "        PRELOADED_MODS_DIR \"\${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded\"\n"
+                "        PRELOADED_MODS_DIR \"\${CMAKE_CURRENT_SOURCE_DIR}/psxrecomp/runtime/features/preloaded\"\n"
                 "    )\n\n"
                 "and DELETE any add_custom_command(TARGET ${target} POST_BUILD "
                 "... copy_directory ... /mods) block: the framework now stages "
-                "both its own mods/builtin/packages and the title's packages, "
+                "both its own runtime/features/builtin/packages and the title's packages, "
                 "so the layout lives in one place instead of six repositories. "
                 "Pass PRELOADED_MODS_DIR NONE if this target genuinely ships "
                 "no game catalog.\n\n"
@@ -1378,16 +1378,16 @@ function(_psxrt_stage_mod_catalog target preloaded_dir)
             list(APPEND _game_copy
                 COMMAND ${CMAKE_COMMAND} -E copy_directory
                     "${preloaded_dir}/packages/${_id}"
-                    "${_out}/mods/bundled/${_id}")
+                    "${_out}/features/bundled/${_id}")
         endforeach()
         # mods/README.md used to arrive only as a side effect of copying the
-        # whole mods/preloaded tree into mods/. Now that only packages/ is
+        # whole psxrecomp/runtime/features/preloaded tree into mods/. Now that only packages/ is
         # staged, it has to be copied on purpose or it silently disappears.
         if(EXISTS "${preloaded_dir}/README.md")
             set(_readme_copy
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     "${preloaded_dir}/README.md"
-                    "${_out}/mods/README.md")
+                    "${_out}/features/README.md")
         endif()
     endif()
 
@@ -1395,7 +1395,7 @@ function(_psxrt_stage_mod_catalog target preloaded_dir)
     # These target game_id "*" -- emulated-hardware features rather than
     # per-disc content -- so every game gets them without carrying a copy of
     # the manifests, minus any the title declines with EXCLUDE_BUILTIN_MODS.
-    set(_builtin_root "${PSXRECOMP_ROOT}/mods/builtin/packages")
+    set(_builtin_root "${PSXRECOMP_ROOT}/runtime/features/builtin/packages")
     set(_available_builtins "")
     if(EXISTS "${_builtin_root}")
         _psxrt_package_ids("${_builtin_root}" _available_builtins)
@@ -1424,7 +1424,7 @@ function(_psxrt_stage_mod_catalog target preloaded_dir)
         list(APPEND _builtin_copy
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${_builtin_root}/${_id}"
-                "${_out}/mods/bundled/${_id}")
+                "${_out}/features/bundled/${_id}")
     endforeach()
     list(APPEND _ids ${_game_ids})
     # Framework first, title second: the title's copy of a shared id wins.
@@ -1452,7 +1452,7 @@ function(_psxrt_stage_mod_catalog target preloaded_dir)
     # migrate_legacy_root() relocates those into mods/installed on next launch.
     set(_purge "")
     foreach(_id IN LISTS _ids)
-        list(APPEND _purge "${_out}/mods/packages/${_id}")
+        list(APPEND _purge "${_out}/features/packages/${_id}")
     endforeach()
 
     # The id list the build-time guard and the ctest assert against.
@@ -1487,18 +1487,18 @@ function(_psxrt_stage_mod_catalog target preloaded_dir)
         # would otherwise survive in the build output forever and keep
         # appearing on the Mods page (and inflate release catalog assertions).
         #
-        # Scoped to mods/bundled, which is build output and nothing else.
+        # Scoped to features/bundled, which is build output and nothing else.
         # mods/installed/ is the launcher's (player-installed .psxmod archives)
-        # and mods/state.toml is user selection state; a build must never touch
+        # and features/state.toml is user selection state; a build must never touch
         # either. Before the split this wipe was scoped to mods/packages, which
         # ALSO held everything the player had installed -- so a rebuild,
         # including the one a self-compiling setup release runs on the player's
         # own machine, deleted their mods without a word.
-        COMMAND ${CMAKE_COMMAND} -E rm -rf "${_out}/mods/bundled"
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${_out}/features/bundled"
         COMMAND ${CMAKE_COMMAND} -E rm -rf ${_purge}
         ${_copy}
         ${_readme_copy}
-        COMMENT "Staging mod catalog for ${target} (${_n_ids} package(s) -> mods/bundled)"
+        COMMENT "Staging mod catalog for ${target} (${_n_ids} package(s) -> features/bundled)"
         VERBATIM)
     # Every trusted plugin the executable registers must be selectable by an
     # authored manifest [[plugin]] id; the resolved plan activates plugins by
@@ -1507,7 +1507,7 @@ function(_psxrt_stage_mod_catalog target preloaded_dir)
     # Audits the AUTHORED trees, so developer packages a release catalog
     # strips still count as declarations.
     if(BUILD_TESTING)
-        set(_audit_roots "${PSXRECOMP_ROOT}/mods/builtin")
+        set(_audit_roots "${PSXRECOMP_ROOT}/runtime/features/builtin")
         if(NOT preloaded_dir STREQUAL "" AND NOT preloaded_dir STREQUAL "NONE"
            AND IS_DIRECTORY "${preloaded_dir}")
             list(APPEND _audit_roots "${preloaded_dir}")
@@ -1576,9 +1576,9 @@ function(psxrecomp_add_runtime_target target)
         MEMCARD_SLOTS
         APP_ICON
         # The title's own mod catalog source directory -- the one shaped like
-        # <repo>/mods/preloaded, holding packages/<id>/<version>/manifest.toml
+        # <repo>/psxrecomp/runtime/features/preloaded, holding packages/<id>/<version>/manifest.toml
         # and an optional README.md. The FRAMEWORK stages it, together with its
-        # own mods/builtin/packages, into <exe-dir>/mods/bundled. Titles must
+        # own runtime/features/builtin/packages, into <exe-dir>/features/bundled. Titles must
         # not stage it themselves; see _psxrt_stage_mod_catalog below for why
         # that is now a build error rather than a convention. Pass the literal
         # NONE to declare, explicitly, that this target ships no game catalog.
@@ -1591,8 +1591,8 @@ function(psxrecomp_add_runtime_target target)
     # unaffected.
     #
     # EXCLUDE_BUILTIN_MODS names framework builtin packages (ids under
-    # mods/builtin/packages) this target does not ship. They are left out of
-    # <exe-dir>/mods/bundled entirely -- absent, not hidden -- so no packager
+    # runtime/features/builtin/packages) this target does not ship. They are left out of
+    # <exe-dir>/features/bundled entirely -- absent, not hidden -- so no packager
     # can ship them either. An id that is not a builtin fails configure.
     #
     # AUDIT_MOD_DIRS names further authored package trees (manifest.toml files
@@ -2293,7 +2293,7 @@ function(psxrecomp_add_runtime_target target)
         endif()
 
     # Mod catalog: the framework's builtin packages AND the title's own, both
-    # staged into mods/bundled by _psxrt_stage_mod_catalog (see its header).
+    # staged into features/bundled by _psxrt_stage_mod_catalog (see its header).
     # Skipped for cosim oracles: they have no launcher and no Mods page, and
     # because a cosim exe lands in the same output directory as the runtime,
     # letting it stage would have it wipe and re-stage the runtime's catalog
@@ -2825,7 +2825,7 @@ endfunction()
 #     MEMCARD_SLOTS 1          # optional; title only uses memory card port 1
 #     ENABLE_NETPLAY_IF_PRESENT
 #     ENABLE_SETUP_WIZARD
-#     PRELOADED_MODS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded"
+#     PRELOADED_MODS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/psxrecomp/runtime/features/preloaded"
 #     EXCLUDE_BUILTIN_MODS psx.presentation.bezel   # optional; builtins not shipped
 #     PGXP                     # optional; the runtime is the PGXP hook flavor
 #   )

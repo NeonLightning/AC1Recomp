@@ -31,4 +31,24 @@ assert "0x00010000u" in window, "config floor must keep the kernel-window clamp"
 assert "build_toolchain_cmd(\"gcc\")" in MAIN, "bundled toolchain must be able to drive gcc"
 assert "build_toolchain_cmd(\"tcc\")" in MAIN
 assert "(deferred_has_overlay_ac || tk_present)" in MAIN, "gcc availability must count the bundle"
-print("overlay_region_floor config + bundled-gcc guards: OK")
+assert 'std::getenv("PSX_OVERLAY_CACHE_DIR")' in MAIN, "stable AppImage cache root must reach the loader"
+assert '" --out-dir " + cmd_quote(cache_dir)' in MAIN, "compiler and loader must share the selected cache"
+assert '" --jobs 2"' in MAIN, "live overlay compilation must leave CPU headroom"
+startup = MAIN.index("autocompile_configure(ac_cmd->c_str()")
+# A worker launched by the short-lived initializer receives PDEATHSIG on
+# Linux. The initializer selects work, then the game thread launches it.
+start_flag = MAIN.index("prewarm_overlays = true;", startup)
+join = MAIN.index("if (overlay_init_thread.joinable()) {", start_flag)
+joined = MAIN.index("overlay_init_thread.join();", join)
+launch = MAIN.index("if (prewarm_overlays)", joined)
+request = MAIN.index("autocompile_request();", launch)
+disc_check = MAIN.index("resolve_disc_for_runtime(", joined)
+assert "bool prewarm_overlays = false;" in MAIN[:startup]
+assert "if (!prepared && std::filesystem::is_regular_file(captures_path" in MAIN[startup:start_flag]
+assert "std::filesystem::file_size(captures_path, captures_ec) > 2" in MAIN[startup:start_flag]
+assert "autocompile_request();" not in MAIN[startup:launch], "prewarm must wait for the initializer"
+assert MAIN[launch:request].strip() == "if (prewarm_overlays)" and request < disc_check
+APPIMAGE = (ROOT.parent / "scripts/build_appimage.sh").read_text(encoding="utf-8")
+assert 'export PSX_OVERLAY_CACHE_DIR="\\$TOOLS/overlays/cache"' in APPIMAGE
+assert 'export PSX_OVERLAY_CAPTURE_ROOT="\\$TOOLS/overlays/captures"' in APPIMAGE
+print("overlay cache policy + bundled-gcc guards: OK")

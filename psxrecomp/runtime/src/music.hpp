@@ -1,4 +1,5 @@
 #pragma once
+#include "ac_pack_paths.hpp"
 #include "music_decoder.h"
 #include <algorithm>
 #include <array>
@@ -254,7 +255,7 @@ class Player {
         static const char *ids[] = {"armored-core-1.0", "project-phantasma", "master-of-arena"};
         if (!settings.folder.empty()) folder = fs::u8path(settings.folder);
         else if (dir && *dir) folder = fs::u8path(dir);
-        else folder = ini.parent_path() / "mods" / ids[game] / "replacement/music";
+        else folder = AcPacks::media(ini.parent_path()) / ids[game] / "music";
         auto files = scan(folder);
         if (settings.shuffle) {
             // Stable assignments when polling the same directory.
@@ -465,6 +466,8 @@ class Player {
         int index = env[0] - '0';
         loadSettings(ini, index, settings);
         if (overrideSettings) overrideSettings(settings);
+        if (const char* enabled = std::getenv("AC1_RL_MUSIC"); enabled && std::getenv("RECOMPLAUNCHER_DATA"))
+            settings.enabled = std::string_view(enabled) == "on";
         if (!settings.enabled) return;
         rng.seed(unsigned(Clock::now().time_since_epoch().count()));
         shuffleSeed = rng();

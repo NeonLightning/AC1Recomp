@@ -1,0 +1,29 @@
+format_version = 11
+id = "example.solstice-back-right"
+name = "Solstice Right Back Weapon"
+author = "NeonLightning"
+version = "1.0.0"
+description = "A four-cell right shoulder launcher and a compact auxiliary box."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SCUS-94182"
+
+[[target]]
+game_id = "SLUS-00670"
+
+[[target]]
+game_id = "SLUS-01030"
+
+[[feature]]
+id = "solstice-back-right"
+name = "Solstice Right Back Weapon"
+group = "Appearance"
+description = "Changes compatible weapon sections on the player's right back mount."
+default_enabled = true
+
+[[plugin]]
+feature = "solstice-back-right"
+id = "ac.model.parts.v1"
+netplay = "host_only"

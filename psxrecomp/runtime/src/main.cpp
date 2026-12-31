@@ -64,6 +64,11 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #include "png_write.h"       /* png_write_rgb — present_shot readback */
 #include "overlay_capture.h"
 #include "overlay_loader.h"
+#include "ac_preload.hpp"
+#include "ac_preload_combat.hpp"
+#include "ac_preload_boot.hpp"
+#include "ac_preload_render.hpp"
+#include "overlay_api.h"
 #include "autocompile.h"
 #include "code_provider.h"
 #include "host_span_ring.h"
@@ -171,6 +176,9 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "host_enhancements.h"
 #include "func_override.h"
 #include "mod_runtime.h"
+#ifdef AC1_MODEL_MODS
+#include "ac_model.h"
+#endif
 #include "video_texture_filter.h"
 #include "video_telemetry.h"
 #include "host_launch_timing.h"
@@ -687,6 +695,8 @@ static void present_session_reset(void) {
     gpu_vblank_clear_deferred_present();
 }
 
+static void runtime_perf_enable_for_overlay();
+
 static int fps_telemetry_enabled(void) {
     if (s_fps_telemetry_enabled < 0) {
         const char *e = std::getenv("PSX_FPS_TELEMETRY");
@@ -698,6 +708,7 @@ static int fps_telemetry_enabled(void) {
 static void fps_telemetry_toggle(void) {
     const int enabled = fps_telemetry_enabled() ? 0 : 1;
     s_fps_telemetry_enabled = enabled;
+    if (enabled) runtime_perf_enable_for_overlay();
     s_fps_last_time = 0;
     s_fps_last_frame = 0;
     if (!enabled && sdl_window && !s_fps_base_title.empty())
@@ -705,7 +716,7 @@ static void fps_telemetry_toggle(void) {
     if (!enabled)
         host_osd_set_status(NULL);
     s_fps_base_title.clear();
-    host_osd_push(enabled ? "FPS readout on" : "FPS readout off", 1500);
+    host_osd_push(enabled ? "Performance log on" : "Performance log off", 1500);
 }
 
 /* Hold-to-act host hotkeys must not fire while the game window does not hold
@@ -1121,13 +1132,46 @@ static const AcCheats::Profile* ac_cheat_profile;
 static int ac_floor_override = PSX_IR_UNSET;
 static int ac_fmv_override = -1;
 static std::atomic<int> ac_movies_on{0};
-static std::atomic<int> ac_lock_30fps{0};
+// A direct start can bypass both launchers. Match Unity's explicit override,
+// then read only the shared preference. A missing preference starts capped.
+static bool ac_display_cap(std::filesystem::path root) {
+    if (const char* override_value = std::getenv("AC1_LOCK_30FPS")) {
+        if (!std::strcmp(override_value, "0")) return false;
+        if (!std::strcmp(override_value, "1")) return true;
+    }
+    if (root.filename() == "build-release") root = root.parent_path();
+    std::ifstream settings(root / "launcher.ini");
+    bool cap = true;
+    std::string line;
+    while (std::getline(settings, line)) {
+        const auto first = line.find_first_not_of(" \t");
+        if (first == std::string::npos) continue;
+        if (line[first] == '[') break;
+        if (line.compare(first, 10, "lock_30fps") != 0) continue;
+        const auto eq = line.find_first_not_of(" \t", first + 10);
+        if (eq == std::string::npos || line[eq] != '=') continue;
+        const auto value = line.find_first_not_of(" \t", eq + 1);
+        if (value != std::string::npos && line.find_first_not_of(" \t\r", value + 1) == std::string::npos &&
+            (line[value] == '0' || line[value] == '1')) cap = line[value] == '1';
+    }
+    return cap;
+}
+static std::atomic<int> ac_lock_30fps{1};
+// The launcher owns the saved preference. Display menu edits last for one session.
+static bool ac_dynamic_frame_skip = false;
 extern "C" int ac_movie_output_fps(void) { return ac_lock_30fps.load() ? 30 : 60; }
 extern "C" int ac_menu_movies_enabled(void) { return ac_movies_on.load(); }
 #include "../../../launcher/hard_lock.hpp"
 // -1 hides this control on unsupported discs and in multiplayer.
 static std::atomic<int> ac_hard_lock_setting{-1};
 static std::atomic<int> g_ovl_sess_hard_lock{-1};
+// Action indices are the game's configurable twelve pad actions, plus
+// zero (disabled) and thirteen (Target Assist).
+static int g_player_mouse_left_action=7;
+static int g_player_mouse_right_action=5;
+static int g_player_mouse_middle_action=13;
+static bool g_player_mouse_aim=false;
+static int g_player_mouse_aim_sensitivity=100;
 static bool ac_hard_lock_user_pref = false;
 static AcHardLock::Session ac_hard_lock;
 static AcHardLock::HostControls ac_hard_lock_input;
@@ -1159,11 +1203,102 @@ static void ac_camera_tick(uint8_t* ram, int step) {
 }
 extern "C" void overlay_set_game_slice(int (*)(CPUState*,uint32_t,uint32_t,int));
 extern "C" void (*psx_input_step)(CPUState*,uint32_t);
+static AcPreload::Cache ac_preload_cache;
+static void ac_preload_set_cache(const std::filesystem::path& root,
+                                 const std::string& game, unsigned config) {
+    ac_preload_cache = {};
+    if ((game != "SCUS-94182" && game != "SLUS-00670" && game != "SLUS-01030") || !overlay_loader_codegen_hash() || !root.is_absolute()) return;
+    // Match the existing cache identity. No speculative loads or changes to
+    // the machine-time contract, manifest or serialized execution identity.
+    char key[96], marker[32];
+    std::snprintf(key,sizeof key,"cg%d_%08x_gc%08x_f%u",PSX_OVERLAY_CODEGEN_VER,
+                  overlay_loader_codegen_hash(),config,unsigned(PSX_OVERLAY_FLAVOR));
+    std::snprintf(marker,sizeof marker,".abi_%08x.ok",unsigned(PSX_OVERLAY_ABI_TAG));
+    ac_preload_cache = {root.lexically_normal() / game / "gcc" / overlay_loader_arch_abi() / key, marker};
+}
+static AcPreload::Signals ac_preload_signals;
+static unsigned ac_preload_revision = 0;
+static uint64_t ac_master_mount=0;
+
+static void ac_preload_cancel() {
+    ac_preload_signals.resume();
+    if (ac_preload_revision) AcPreload::dispatch(AcPreload::Event::Cancel,0);
+}
+
+static void ac_preload_disable() {
+    ac_preload_signals.clear();
+    ac_preload_revision = 0;
+    ac_master_mount=0;
+    AcPreload::stop();
+}
+
+// A Master session can temporarily lose a verified mount (the tray,
+// a failed restore). A fresh reader must use the current roster path and
+// directory fingerprint, even when the original handle comes back.
+static void ac_preload_rebind_master() {
+    if (!ac_master_mount || ac_master_mount==AcPreload::mountEpoch()) return;
+    ac_master_mount=AcPreload::mountEpoch();
+    ac_preload_cancel();
+    ac_preload_signals.clear();
+    ac_preload_revision=0;
+    const auto revision=AcPreload::mountedRevision();
+    const int selected=cdrom_disc_selected();
+    if (!AcPreload::Combat::master(revision) || selected<=0) return;
+    const char* path=cdrom_disc_roster_path(selected);
+    if (path && *path && AcPreload::start(path,revision,ac_preload_cache))
+        ac_preload_revision=revision;
+}
+
+static void ac_preload_step(const CPUState* cpu, uint32_t pc) {
+    // The input-site page filter can have aliases. Test the physical PC
+    // and return register as well, without writing any guest bytes.
+    const uint32_t pos = pc & 0x1fffffffu;
+    // Only a live mission or arena overlay from this game's profile
+    // may hand control back. Independent of the Target Assist setting.
+    if (AcPreload::Combat::mapped(ac_preload_revision)) {
+        if (!g_psx_ram || sio1_link_active || !ac_hard_lock.profile) return;
+        const auto& layouts=ac_hard_lock.profile->layouts;
+        const auto* live=pos==layouts[0]->tick_pc ? layouts[0] :
+                         layouts[1] && pos==layouts[1]->tick_pc ? layouts[1] : nullptr;
+        if (!live || !AcPreload::loadingStatus() ||
+            !AcHardLock::Session::overlay_valid(*live,g_psx_ram)) return;
+        AcPreload::dispatch(AcPreload::Event::Control,0);
+        return;
+    }
+    if (!AcPreload::candidates.contains(pos)) return;
+    if (!g_psx_ram || sio1_link_active) return;
+    const uint32_t ra = cpu->gpr[31] & 0x1fffffffu;
+    unsigned selected = 255, latched = 255;
+    bool controlled = false;
+    if (pos == 0x79610) {
+        if (!ac_preload_signals.awaitingControl()) return;
+        const auto& layout = AcHardLock::ac1_mission;
+        const bool valid = AcHardLock::Session::overlay_valid(layout,g_psx_ram);
+        controlled = valid && AcHardLock::Session::can_lock_now(layout,g_psx_ram);
+    } else if (pos == 0x883e4 || pos == 0x8a5b0 || pos == 0x8a640 || pos == 0x8a698) {
+        const unsigned row = g_psx_ram[0x1f37c9];
+        selected = AcPreload::boardSelection(g_psx_ram+0x1f37d4,row);
+        latched = g_psx_ram[0x1f3751];
+    }
+    const auto e = ac_preload_signals.observe(ac_preload_revision,pos,ra,selected,latched,controlled);
+    if (e == AcPreload::Event::None) return;
+    const unsigned request = ac_preload_signals.request;
+    uint32_t kit = 0;
+    if ((ac_preload_revision == 10 && e == AcPreload::Event::Sortie) ||
+        (e == AcPreload::Event::Menu && request == AcPreload::Plan::testStart))
+        kit = crc32_compute(g_psx_ram + AcPreload::Plan::kitStart,AcPreload::Plan::kitLength);
+    AcPreload::dispatch(e,request,kit);
+}
+
 static void ac_input_step(CPUState* cpu, uint32_t pc) {
+    if (ac_preload_revision) ac_preload_step(cpu,pc);
     const bool hl_on = ac_hard_lock_setting.load(std::memory_order_relaxed) == 1;
     if (sio1_link_active) return;
-    if (hl_on && g_psx_ram)
-        ac_hard_lock.step(pc, cpu->gpr, g_psx_ram, ac_hard_lock_input);
+    const bool hl_active = ac_hard_lock.profile &&
+                           (hl_on || ac_hard_lock.profile->has_replay ||
+                            ac_hard_lock.has_replay_log());
+    if (hl_active && g_psx_ram)
+        ac_hard_lock.step(pc, cpu->gpr, g_psx_ram, ac_hard_lock_input, hl_on);
     if (ac_native_analog && g_psx_ram) {
         if (!hl_on || !ac_hard_lock.is_locked()) {
             AcAnalog::adjust(*ac_native_analog, pc, cpu->gpr, g_psx_ram, ac_axes);
@@ -1176,23 +1311,40 @@ static void ac_input_step(CPUState* cpu, uint32_t pc) {
 }
 extern "C" uint8_t psx_input_sites[1024];
 static void ac_refresh_input_step(void) {
+    const bool hl_need = ac_hard_lock.profile &&
+                         (ac_hard_lock_setting.load(std::memory_order_relaxed) == 1 ||
+                          ac_hard_lock.profile->has_replay ||
+                          ac_hard_lock.has_replay_log());
     std::memset(psx_input_sites, 0, sizeof psx_input_sites);
-    auto include = [](uint32_t pc) { psx_input_sites[(pc >> 2) & 1023u] = 1; };
+    auto include = [](uint32_t pc) { if (pc) psx_input_sites[(pc >> 2) & 1023u] = 1; };
     if (ac_native_analog) {
         const auto& a = *ac_native_analog;
         for (auto pc : {a.turn, a.pitch, a.left, a.right, a.stepX, a.stepZ}) include(pc);
     }
-    if (ac_hard_lock_setting.load() == 1 && ac_hard_lock.profile) {
+    if (hl_need) {
+        // Every block leader AcHardLock::Session::step() reacts to.
         for (int i = 0; i < ac_hard_lock.profile->count; ++i) {
             const auto& l = *ac_hard_lock.profile->layouts[i];
             for (auto pc : {l.tick_pc, l.pitch_add_pc, l.turn_add_pc, l.pivot_l_pc,
-                            l.pivot_r_pc, l.cam3p_pc, l.cam1p_pc}) include(pc);
+                            l.pivot_r_pc, l.cam3p_pc, l.cam1p_pc,
+                            l.replay_init_pc, l.replay_record_pc, l.replay_play_pc,
+                            l.reticle_pre_pc, l.reticle_post_pc}) include(pc);
         }
     }
-    psx_input_step = (ac_native_analog ||
-                      ac_hard_lock_setting.load(std::memory_order_relaxed) == 1)
-                         ? ac_input_step
-                         : nullptr;
+    if (AcPreload::Combat::mapped(ac_preload_revision)) {
+        if (ac_hard_lock.profile && !hl_need)
+            for (int i=0;i<ac_hard_lock.profile->count;++i)
+                include(ac_hard_lock.profile->layouts[i]->tick_pc);
+    } else if (ac_preload_revision) {
+        for (uint32_t pc : AcPreload::sites) include(pc);
+        if (ac_preload_revision == 10) {
+            for (auto& m : AcPreload::Plan::menus) include(m.pc);
+        } else if (ac_preload_revision == 11) {
+            include(AcPreload::Plan::menus[AcPreload::Plan::testStart-1].pc);
+        }
+        for (auto& x : AcPreload::Plan::exits) include(x.pc);
+    }
+    psx_input_step = (ac_native_analog || hl_need || ac_preload_revision) ? ac_input_step : nullptr;
 }
 static int ac_input_slice(CPUState* cpu, uint32_t pc, uint32_t cycles, int effects) {
     if (psx_slice_block_impl(cpu, pc, cycles, effects)) return 1;
@@ -1213,8 +1365,9 @@ extern "C" void psx_frontend_on_savestate_notify(int is_load, int slot, int ok) 
         psx_savestate_menu_note_slots_changed();
     if (is_load && ok) {
         savestate_input_guard_arm();
-        ac_hard_lock.reset();
+        ac_hard_lock.reset(g_psx_ram);
         ac_hard_lock_input.reset();
+        ac_refresh_input_step();
     }
     if (slot == SAVESTATE_QUICK_SLOT) {
         snprintf(buf, sizeof(buf), "%s", is_load
@@ -1241,6 +1394,7 @@ extern "C" void psx_frontend_on_savestate_refused(int is_load, int slot,
 }
 
 extern "C" void psx_frontend_on_savestate_loaded(void) {
+    ac_preload_cancel();
 #ifdef AC1_RETROACHIEVEMENTS
     if (Achievements::ready) rl_ra_reset();
 #endif
@@ -1287,6 +1441,10 @@ extern "C" void psx_frontend_on_savestate_loaded(void) {
  * is already in FMV/media, mirror the disk cutover reset so resume into
  * FMV entry does not treat the tip as a fresh gap (permanent black blank). */
 extern "C" void psx_frontend_on_rb_snap_loaded(void) {
+    ac_preload_cancel();
+#ifdef AC1_MODEL_MODS
+    acmodel::invalidate();
+#endif
     ++s_fmv_timeline_epoch;
     const int media = gpu_display_is_depth24() || mdec_recently_active(8) ||
                       cdrom_fmv_stream_pending() || cdrom_xa_stream_active();
@@ -3002,6 +3160,11 @@ static std::filesystem::path exe_dir_from_argv(const char* argv0) {
     // Last-ditch only (should be unreachable on a normal launch); a bare "." so
     // we never silently resolve against an unrelated cwd deeper in the tree.
     if (exe_dir.empty()) exe_dir = fs::path(".");
+#if defined(PSX_GAME_SETUP_HOST)
+    // The four public executables share one private runtime directory.
+    if (fs::is_regular_file(exe_dir / "runtime/setup-files.json", ec))
+        exe_dir /= "runtime";
+#endif
     return exe_dir;
 }
 
@@ -3506,12 +3669,29 @@ static std::filesystem::path resolve_overlay_compiler_path(
         if (entries.bad() || !compiler_listed) reject(manifest);
         return compiler;
     }
-    if (configured.empty()) return {};
+    const auto shared_clang = [] {
+        /* A freshly staged package has no compiler.txt until its first
+         * rebuild. An absolute compiler.txt path can also go stale after
+         * relocating a product or its XDG cache. In either case, use the
+         * active bundled setup toolchain instead of host GCC or TinyCC. */
+        const char* shared = std::getenv("RETCOMM_TOOLCHAIN_DIR");
+        if (!shared || !*shared) return std::filesystem::path();
+#ifdef _WIN32
+        std::filesystem::path clang = std::filesystem::path(shared) / "bin" / "clang.exe";
+#else
+        std::filesystem::path clang = std::filesystem::path(shared) / "bin" / "clang";
+#endif
+        std::error_code error;
+        return std::filesystem::is_regular_file(clang, error) && !error
+            ? clang : std::filesystem::path();
+    };
+    if (configured.empty()) return shared_clang();
     std::filesystem::path path(configured);
     if (path.is_relative()) path = toolchain / path;
     std::error_code error;
     path = std::filesystem::absolute(path, error).lexically_normal();
-    if (error || !std::filesystem::is_regular_file(path, error)) return {};
+    if (error || !std::filesystem::is_regular_file(path, error))
+        return path.is_absolute() ? shared_clang() : std::filesystem::path();
     return path;
 }
 
@@ -4196,6 +4376,20 @@ static int host_driver_vsync_unreliable(void) {
         cached = 1;
         return cached;
     }
+    /* Wayland and Xwayland: the compositor owns presentation and a driver
+     * swap interval can delay frames below the guest rate. On AC1's 24-bit
+     * FMV, driver vsync held swaps to ~57-58 Hz; the SPU then produced only
+     * ~42.5 kHz while the DRC pulled 44.1 kHz and the ring drained to
+     * underruns. Immediate swaps under the wall-clock pacer held 60.0 Hz
+     * and a stable ring. */
+    {
+        const char *session = std::getenv("XDG_SESSION_TYPE");
+        if (std::getenv("WAYLAND_DISPLAY") ||
+            (session && std::strcmp(session, "wayland") == 0)) {
+            cached = 1;
+            return cached;
+        }
+    }
     cached = 0;
     if (FILE *f = std::fopen("/proc/version", "rb")) {
         char buf[512];
@@ -4319,7 +4513,7 @@ static void log_present_cadence(void) {
 #ifdef _WIN32
                             "Windows GL, NVIDIA render thread: DWM composes"
 #else
-                            "under WSL"
+                            "under WSL or Wayland/Xwayland"
 #endif
                             );
             } else if (present_effective_swap_interval() != 0) {
@@ -4883,10 +5077,6 @@ static bool runtime_perf_parse_window(const char *text, uint64_t *start,
 static void runtime_perf_init() {
     if (g_runtime_perf.initialized) return;
     g_runtime_perf.initialized = true;
-    const char *enabled = std::getenv("PSX_RUNTIME_PERF_DIAG");
-    g_runtime_perf.enabled = enabled && enabled[0] && enabled[0] != '0';
-    if (!g_runtime_perf.enabled) return;
-
     g_runtime_perf.frequency = SDL_GetPerformanceFrequency();
     if (!g_runtime_perf.frequency) g_runtime_perf.frequency = 1;
     if (const char *interval = std::getenv("PSX_RUNTIME_PERF_DIAG_MS")) {
@@ -4913,6 +5103,9 @@ static void runtime_perf_init() {
                 "(expected start:end, start >= 1, end > start)\n", window);
         }
     }
+    const char *enabled = std::getenv("PSX_RUNTIME_PERF_DIAG");
+    g_runtime_perf.enabled = enabled && enabled[0] && enabled[0] != '0';
+    if (!g_runtime_perf.enabled) return;
     std::fprintf(stdout, "psxrecomp: runtime perf diagnostics enabled: interval=%u ms",
                  g_runtime_perf.interval_ms);
     if (g_runtime_perf.bench_configured)
@@ -4920,6 +5113,15 @@ static void runtime_perf_init() {
                      (unsigned long long)g_runtime_perf.bench_start_frame,
                      (unsigned long long)g_runtime_perf.bench_end_frame);
     std::fprintf(stdout, "\n");
+    std::fflush(stdout);
+}
+
+static void runtime_perf_enable_for_overlay() {
+    runtime_perf_init();
+    if (g_runtime_perf.enabled) return;
+    g_runtime_perf.enabled = true;
+    g_runtime_perf.last_frame_exit_counter = 0;
+    std::fprintf(stdout, "psxrecomp: full performance log enabled by F\n");
     std::fflush(stdout);
 }
 
@@ -6468,18 +6670,16 @@ static bool controller_source_pressed_h(SDL_GameController* h, const ControllerS
     }
 }
 
-/* Keyboard -> PSX button word for `player` (1 or 2), via the configurable
- * keybinds.ini map (psx_keybinds). Defaults reproduce the old hardcoded layout
- * (arrows=d-pad, X/S/Z/A=Cross/Circle/Square/Triangle, Q/W/E/R=L1/R1/L2/R2,
- * Return=Start, RShift=Select) plus T/Y=L3/R3 stick clicks. */
+/* Both the keyboard seat and a controller's fallback read keybinds.ini.
+ * Shoulder duplication is a physical controller option. Applying it to the
+ * keyboard would turn strafing and pitch into face button presses. */
 static uint16_t pad_from_keyboard(int player, bool suppress_stick_axes = false) {
     /* Without input focus the keyboard reads as released: SDL's cached key
      * array can hold keys pressed while another application had focus. */
     if (!host_hotkey_input_focused()) return 0xFFFF;
     const Uint8* keys = SDL_GetKeyboardState(NULL);
     const int da = (dual_analog_buttons && !suppress_stick_axes) ? 1 : 0;
-    const int dup = (da && dual_analog_duplicate_face) ? 1 : 0;
-    return psx_keybinds_pad_word_ex(keys, player, da, dup);
+    return psx_keybinds_pad_word_ex(keys, player, da, 0);
 }
 
 /* A left/right ANALOG-STICK axis source (LEFTX/LEFTY/RIGHTX/RIGHTY), as opposed
@@ -9883,12 +10083,16 @@ static bool drain_host_events() {
         } else if (ev.type == SDL_MOUSEBUTTONDOWN) {
             latch_mouse_button_down(ev.button);
             if (ev.button.button == SDL_BUTTON_MIDDLE &&
+                host_hotkey_input_focused() &&
                 ac_hard_lock_setting.load(std::memory_order_relaxed) == 1 &&
+                !sio1_link_active && !psx_netplay_active() &&
                 !psx_host_ui_capture_active() && !savestate_input_guard_active()) {
                 ac_hard_lock_input.note_middle_click();
             }
         } else if (ev.type == SDL_MOUSEMOTION) {
-            if (ac_hard_lock_setting.load(std::memory_order_relaxed) == 1 &&
+            if (host_hotkey_input_focused() &&
+                ac_hard_lock_setting.load(std::memory_order_relaxed) == 1 &&
+                !sio1_link_active && !psx_netplay_active() &&
                 !psx_host_ui_capture_active() && !savestate_input_guard_active() &&
                 ac_hard_lock.is_locked()) {
                 ac_hard_lock_input.add_mouse_motion((float)ev.motion.xrel, (float)ev.motion.yrel);
@@ -10100,6 +10304,10 @@ static void audio_buffer_diagnostics_tick() {
 
 static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     NetplayVblankEpilogue ep{};
+#ifdef AC1_UNITY_FRAME_SKIP
+    AcTimingScope skip_scope;
+    ac_timing = {};
+#endif
     /* Guest quantum for this vblank is complete. Drop top-level-resume armed
      * by any resume_at (savestate / selfcheck / RB) during that quantum — the
      * next tick has a live native chain under its dispatch again. */
@@ -10139,6 +10347,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     extern uint64_t s_frame_count;
     s_frame_count++;
 #endif
+    if ((ac_preload_revision || ac_master_mount) && (sio1_link_active || psx_netplay_active() ||
+        psx_selfcheck_input_locked() || psx_start_consumer_enabled())) ac_preload_disable();
+    if (ac_master_mount) ac_preload_rebind_master();
     debug_server_history_frame();
     /* TCP input commands are available in lean builds too. Consume each
      * port once per guest frame so acknowledged presses reach the pads. */
@@ -10184,7 +10395,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                 const char *title = SDL_GetWindowTitle(sdl_window);
                 if (title) s_fps_base_title = title;
             }
-        } else if (frequency && now - s_fps_last_time >= frequency) {
+        } else if (frequency && now - s_fps_last_time >= frequency / 2) {
             const double seconds = (double)(now - s_fps_last_time) / (double)frequency;
             const double fps = (double)(s_frame_count - s_fps_last_frame) / seconds;
             const double speed = fps / guest_video_standard_hz();
@@ -10913,6 +11124,41 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
 #endif
             return ep;
         }
+#ifdef AC1_UNITY_FRAME_SKIP
+        // The stock cap, turbo batch, load, movie and rollback decisions
+        // above run first. Avoid extra skips immediately after a restore,
+        // across a change of speed, or while a host overlay needs a draw.
+        static bool force_delivery = false;
+        const bool eligible = ac_dynamic_frame_skip && ac_io && ac_combat_active &&
+            (g_gl_active || g_vk_active) && !ac_lock_30fps.load() &&
+            !s_force_present_after_load && !di.depth24 && !mdec_recently_active(2) &&
+            !turbo_loads_active && !fmv_skip_active && !sio1_link_active &&
+            !psx_netplay_active() && !psx_selfcheck_resim_active() &&
+            !psx_host_ui_capture_active() && !psx_host_pause_depth() &&
+            !host_osd_needs_present() && !__atomic_load_n(&ac_io->loading,__ATOMIC_ACQUIRE);
+        if (eligible != ac_watch_completion.load(std::memory_order_relaxed)) {
+            ac_completed_at.store(0,std::memory_order_relaxed);
+            ac_watch_completion.store(eligible,std::memory_order_relaxed);
+            force_delivery = true;
+        }
+        if (eligible && !force_delivery && g_guest_frame_period_ms > 0.0) {
+            const uint64_t now = SDL_GetPerformanceCounter();
+            const uint64_t period = (uint64_t)(SDL_GetPerformanceFrequency() *
+                (g_guest_frame_period_ms / 1000.0));
+            const uint64_t next = !manual_turbo_active && present_should_wall_pace()
+                ? s_frame_pacer.next_deadline : now + period;
+            ac_timing = {period, next, manual_turbo_active ? 1 : 0};
+            ac_skip_event(AC_SKIP_SCHEDULED,ac_timing.turbo);
+            if (manual_turbo_active && ac_skip_unconsumed(ac_timing,
+                __atomic_load_n(&ac_io->frames.state,__ATOMIC_ACQUIRE)==AC1_READY,
+                force_delivery,ac_last_picture(),now)) {
+                ac_skip_event(AC_SKIP_UNREAD,1);
+                force_delivery = true;
+                return ep;
+            }
+        }
+        force_delivery = false;
+#endif
         s_disabled_frame_presented = false;
         s_force_present_after_load = false;
         w = di.width; h = di.height;
@@ -17965,8 +18211,8 @@ namespace {
     std::string g_rui_config_ini_path;
     static const char* const kPsxRendererLabels[] = {
         "Software",
-        "OpenGL (Recommended)",
-        "Vulkan",
+        "OpenGL",
+        "Vulkan (Recommended)",
     };
     static const char* const kPsxHostShortcutLabels[] = {
         "Rewind",
@@ -18340,7 +18586,7 @@ struct OvlModSet { std::string p, f, o, v; };
 std::vector<OvlModSet> g_ovl_mod_posts;
 /* The provider never touches the mod catalogue itself (it may run on the GL
  * thread): every change is posted here, recorded in the catalogue and saved
- * to mods/state.toml on the main thread, and handed to a live-capable plugin.
+ * to features/state.toml on the main thread, and handed to a live-capable plugin.
  * option == NULL is the feature switch (value "true"/"false"): restart.
  * During netplay the plan is negotiated with the peers, so nothing changes --
  * except an option of a host-only feature (CRT Filter, Image Filtering,
@@ -18516,7 +18762,7 @@ std::atomic<int> g_ovl_sess_scale{0}, g_ovl_sess_volume{-1}, g_ovl_sess_port{-1}
 /* Restart game: the next relaunch is a cold boot. */
 std::atomic<int> g_ovl_restart_cold{0};
 /* The look rows. Each is one mod feature or option, or one runtime [video]
- * setting; every change is saved (mods/state.toml, settings.toml) as the
+ * setting; every change is saved (features/state.toml, settings.toml) as the
  * launcher would save it. A row answers its posted value until the session
  * ends, so a change that waits for the restart does not jump back. */
 struct OvlLookRow { const char* p; const char* f; const char* o; const char* const* values; int n; };
@@ -18889,7 +19135,7 @@ void ovl_session_service(void) {
         ac_hard_lock_setting.store(hl_val);
         ac_hard_lock_user_pref = (hl_val != 0);
         if (!hl_val) {
-            ac_hard_lock.reset();
+            ac_hard_lock.reset_live(g_psx_ram);
             ac_hard_lock_input.reset();
         }
         ac_refresh_input_step();
@@ -19043,7 +19289,11 @@ extern "C" int psx_debug_menu_host_json(char* out, size_t cap) {
         psx_host_ui_capture_active(), mh_netplay_active(), v.internal_resolution,
         v.fullscreen, v.render_thread, v.frame_generation, mh_disc_count(),
         mh_disc_mounted(), host_volume_get(), g_players[0].deadzone,
+#if PSX_MAX_PLAYERS > 1
         g_players[1].kind,
+#else
+        0,
+#endif
         (int)psx_keybinds_get()->player[0].cross,
         controller_map[4].sources.empty() || controller_map[4].sources[0].kind != ControllerSource::Kind::Button
             ? -1 : controller_map[4].sources[0].id);
@@ -19354,7 +19604,24 @@ static const PsxRuntimeMenuHost kRuntimeMenuHost = {
     nullptr, runtime_menu_setting_get, runtime_menu_setting_set, runtime_menu_setting_enabled,
 };
 
+#if defined(__linux__) && defined(PSX_GAME_SETUP_HOST)
+#include "ac_linux_toolchain.hpp"
+#endif
 int main(int argc, char** argv) {
+#if defined(PSX_GAME_SETUP_HOST)
+    const auto setup_dir = exe_dir_from_argv(argv[0]);
+    std::error_code path_error;
+    if (std::filesystem::is_regular_file(setup_dir / "setup-files.json", path_error)) {
+        std::filesystem::current_path(setup_dir, path_error);
+        if (path_error) {
+            std::fprintf(stderr, "Cannot open runtime folder: %s\n", path_error.message().c_str());
+            return 1;
+        }
+    }
+#ifdef __linux__
+    ac_linux_toolchain(setup_dir);
+#endif
+#endif
     psx_disc_warning_set("");
     g_main_argc = argc;
     g_main_argv = argv;
@@ -20513,6 +20780,7 @@ int main(int argc, char** argv) {
 #endif
         PSXRecompV4::UserSettings us =
             PSXRecompV4::load_user_settings(settings_path);
+        ac_dynamic_frame_skip = us.has_dynamic_frame_skip && us.dynamic_frame_skip;
         if (us.has_volume) host_volume_set(us.volume);
         user_settings_has_renderer = us.has_renderer;
         g_player_title_select_allowed=g_title_select_shortcuts;
@@ -20717,8 +20985,6 @@ int main(int argc, char** argv) {
             settings_has_hard_lock = true;
             settings_hard_lock = us.hard_lock;
         }
-        if (const char* env_hl = std::getenv("AC1_HARD_LOCK"); env_hl && env_hl[0] != '\0')
-            ac_hard_lock_user_pref = (env_hl[0] == '1' && env_hl[1] == '\0');
         if (us.has_language) resolved_language = us.language;
         {
             const int n = std::min(PSX_MAX_PLAYERS,
@@ -20749,6 +21015,8 @@ int main(int argc, char** argv) {
         if (us.has_frame_interpolation_fps)
             g_frame_interpolation_fps = us.frame_interpolation_fps;
     }
+    if (const char* env_hl = std::getenv("AC1_HARD_LOCK"); env_hl && env_hl[0] != '\0')
+        ac_hard_lock_user_pref = (env_hl[0] == '1' && env_hl[1] == '\0');
 
     /* lock_mode: the game supports exactly ONE pad type (e.g. X4 / Tomba 2 are
      * digital-only — X4's pre-DualShock libpad silently discards input from a
@@ -20917,8 +21185,12 @@ int main(int argc, char** argv) {
             if (!disc.empty())
                 ac_rerelease = PSXRecompV4::identify_disc(disc, game_id, 0, false, false).detected_serial == "SLUS-01323";
         }
+        // A generated binary lives one directory below the launcher and Unity.
+        // Keep player content and feature state in the same place for both.
+        auto project = exe_dir_from_argv(argv[0]);
+        if (project.filename() == "build-release") project = project.parent_path();
         if (!PSXRecompV4::mod_runtime_initialize(
-                exe_dir_from_argv(argv[0]) / "mods", game_id,
+                project / "mods", game_id,
                 game_entry_pc, text_guard_exe_path, &mod_error, ac_rerelease)) {
             std::fprintf(stderr, "psxrecomp: mods unavailable: %s\n",
                          mod_error.c_str());
@@ -20932,11 +21204,26 @@ int main(int argc, char** argv) {
      * launcher can open immediately and init overlaps with UI time. Join before
      * guest boot. When the launcher is skipped, the join still runs below. */
     std::thread overlay_init_thread;
+    bool prewarm_overlays = false;
     std::exception_ptr overlay_init_exc;
     auto run_deferred_overlay_init = [&]() {
         PSXRecompV4::HostLaunchTimingScope timing(HOST_LAUNCH_OVERLAY_WORKER);
         std::filesystem::path exe_dir = exe_dir_from_argv(argv[0]);
-        std::string cache_dir = (exe_dir / "cache").string();
+        std::filesystem::path cache_path = exe_dir / "cache";
+        if (const char* configured = std::getenv("PSX_OVERLAY_CACHE_DIR");
+            configured && configured[0]) {
+            cache_path = configured;
+            if (!PSXRecompV4::host_path_is_absolute(cache_path))
+                cache_path = deferred_overlay_project_root / cache_path;
+        }
+        std::error_code cache_ec;
+        std::filesystem::create_directories(cache_path, cache_ec);
+        if (cache_ec) {
+            std::fprintf(stderr, "psxrecomp: cannot create overlay cache %s: %s; using executable cache\n",
+                         cache_path.string().c_str(), cache_ec.message().c_str());
+            cache_path = exe_dir / "cache";
+        }
+        const std::string cache_dir = cache_path.lexically_normal().string();
         std::filesystem::path captures_path =
             resolve_overlay_capture_path(deferred_overlay_project_root, exe_dir, game_id);
         if (!overlay_capture_set_path(captures_path.string().c_str())) {
@@ -20974,6 +21261,7 @@ int main(int argc, char** argv) {
         overlay_set_game_slice(ac_input_slice);
         overlay_loader_init(cache_dir.c_str(), game_id.c_str(),
                             deferred_overlay_config_hash);
+        ac_preload_set_cache(cache_path,game_id,deferred_overlay_config_hash);
         for (uint32_t addr : deferred_overlay_native_block) {
             overlay_loader_native_block_add(addr);
         }
@@ -21056,7 +21344,7 @@ int main(int argc, char** argv) {
                 return std::string("\"") + s + "\"";
             };
             std::string c =
-                cmd_quote(tk_py.string()) + " " +
+                cmd_quote(tk_py.string()) + " -u " +
                 cmd_quote((tk_dir / "compile_overlays.py").string()) +
                 " --captures " + cmd_quote(captures_path.string()) +
                 " --game-toml " + cmd_quote(std::string(
@@ -21064,7 +21352,8 @@ int main(int argc, char** argv) {
                 " --recompiler " + cmd_quote((tk_dir / tk_recompiler).string()) +
                 " --runtime-include " + cmd_quote((tk_dir / "include").string()) +
                 " --project-root " + cmd_quote(tk_dir.string()) +
-                " --out-dir " + cmd_quote((tk_xd / "cache").string()) +
+                " --out-dir " + cmd_quote(cache_dir) +
+                " --jobs 2" +
                 (g_psx_cps_mode ? " --cps" : "") +
                 " --compiler " + compiler;
             if (std::string(compiler) == "gcc" && !tk_compiler.empty())
@@ -21131,6 +21420,21 @@ int main(int argc, char** argv) {
             }
             autocompile_configure(ac_cmd->c_str(), ac_cwd.c_str());
             overlay_autocapture_set_enabled(1);
+            std::error_code captures_ec;
+            bool prepared = false;
+#if defined(__linux__)
+            if (eff == OVERLAY_BACKEND_GCC && env_ac_cmd.empty() && game_id == "SCUS-94182") {
+                const auto signature = AcPreload::prepared_intro(
+                    ac_preload_cache.folder, source_stateio_file_sha256);
+                prepared = overlay_autocapture_prepared(signature) != 0;
+                if (prepared)
+                    std::fprintf(stdout, "psxrecomp: startup capture matches the prepared intro\n");
+            }
+#endif
+            if (!prepared && std::filesystem::is_regular_file(captures_path, captures_ec) &&
+                !captures_ec && std::filesystem::file_size(captures_path, captures_ec) > 2 &&
+                !captures_ec)
+                prewarm_overlays = true;
             std::fprintf(stdout,
                 "psxrecomp: overlay autocompile enabled (%s); cache=%s; captures=%s\n",
                 overlay_backend_name(eff), cache_dir.c_str(),
@@ -21265,6 +21569,8 @@ int main(int argc, char** argv) {
             seed.fullscreen = g_fullscreen;                seed.has_fullscreen = true;
             seed.frame_interpolation = (g_frame_interpolation != 0);
             seed.has_frame_interpolation = true;
+            seed.dynamic_frame_skip = ac_dynamic_frame_skip;
+            seed.has_dynamic_frame_skip = true;
             seed.frame_interpolation_fps = g_frame_interpolation_fps;
             seed.has_frame_interpolation_fps = true;
             seed.aspect_num = g_video_aspect_num;
@@ -22203,6 +22509,11 @@ int main(int argc, char** argv) {
         timing.success();
     }
 
+    // Linux delivers PDEATHSIG when the spawning thread exits. Start the
+    // compiler on the game thread after joining the cache initializer.
+    if (prewarm_overlays)
+        autocompile_request();
+
     if (game_config_path || disc_override_path || !resolved_disc.empty()) {
         /* The disc check shows its own box for an image it cannot open or
          * that lacks its .sbi; a cancelled picker shows none. */
@@ -22856,8 +23167,7 @@ session_reboot:
     ac_fmv_override = -1;
     const char* ac_video_dir = std::getenv("AC1_VIDEO_DIR");
     ac_movies_on = ac_video_dir && *ac_video_dir;
-    const char* lock30 = std::getenv("AC1_LOCK_30FPS");
-    ac_lock_30fps = lock30 && !std::strcmp(lock30, "1");
+    ac_lock_30fps = ac_display_cap(exe_dir_from_argv(argv[0]));
     cdrom_init(disc_path_str.empty() ? NULL : disc_path_str.c_str());
 
     /* A disc was requested but nothing mounted. cdrom_init() is non-fatal here
@@ -22969,11 +23279,16 @@ session_reboot:
     ac_cheats = {};
     ac_cheat_profile = nullptr;
     ac_analog_layout = nullptr;
+#ifdef AC1_MODEL_MODS
+    acmodel::bind(acmodel::Disc::Unknown);
+#endif
     ac_camera_step = -1;
     ac_hard_lock_setting = -1;
     g_ovl_sess_hard_lock = -1;
+    ac_hard_lock.reset(g_psx_ram);
     ac_hard_lock = {};
     ac_hard_lock_input.reset();
+    ac_preload_disable();
     psx_input_step=nullptr;
     ac_native_analog=nullptr;
     int power_on_pal = 0;
@@ -23007,8 +23322,10 @@ session_reboot:
                 ? value[0] - '0' : 0;
         }
         const char *analog = std::getenv("AC1_NATIVE_ANALOG");
+        const bool extraArena=game_id=="SLUS-01030" && ident.detected_serial=="SLUS-01081";
         if (!net_cfg.enabled && !sio1_link_active &&
-            (ident.detected_serial==game_id || AcDisc::is_ac1_rerelease(game_id,ident.detected_serial))) {
+            (ident.detected_serial==game_id || AcDisc::is_ac1_rerelease(game_id,ident.detected_serial) ||
+             (extraArena && AcPreload::mountedRevision()==AcPreload::Combat::moa2))) {
             if (game_id=="SCUS-94182") ac_analog_layout=&AcAnalog::ac1;
             if (game_id=="SLUS-00670") ac_analog_layout=&AcAnalog::pp;
             if (game_id=="SLUS-01030") ac_analog_layout=&AcAnalog::moa;
@@ -23019,11 +23336,32 @@ session_reboot:
         if (ac_analog_layout == &AcAnalog::pp) ac_hard_lock.profile = &AcHardLock::pp_profile;
         // EX Arena may boot directly from Disc 2 instead of swapping from Disc 1.
         if (ac_analog_layout == &AcAnalog::moa ||
-            (!net_cfg.enabled && !sio1_link_active && game_id == "SLUS-01030" &&
-             ident.detected_serial == "SLUS-01081"))
+            (!net_cfg.enabled && !sio1_link_active && extraArena))
             ac_hard_lock.profile = &AcHardLock::moa_profile;
+#ifdef AC1_MODEL_MODS
+        // Reuse the validated single-player disc selection. This never
+        // depends on enabling native analogue controls or Target Assist.
+        if (ac_hard_lock.profile == &AcHardLock::ac1_profile)
+            acmodel::bind(ident.detected_serial == game_id ? acmodel::Disc::Ac10 : acmodel::Disc::Ac11);
+        else if (ac_hard_lock.profile == &AcHardLock::pp_profile)
+            acmodel::bind(acmodel::Disc::PP);
+        else if (ac_hard_lock.profile == &AcHardLock::moa_profile)
+            acmodel::bind(acmodel::Disc::MoA);
+#endif
         if (ac_hard_lock.profile) {
             ac_hard_lock_setting = ac_hard_lock_user_pref ? 1 : 0;
+        }
+        if ((ac_analog_layout == &AcAnalog::ac1 || ac_analog_layout == &AcAnalog::pp ||
+             ac_analog_layout == &AcAnalog::moa) &&
+            !psx_selfcheck_input_locked() && !psx_start_consumer_enabled() && !std::getenv("PSX_DEBUG_SERVER")) {
+            const unsigned revision = ac_analog_layout == &AcAnalog::pp ? AcPreload::Combat::pp :
+                                      ac_analog_layout == &AcAnalog::moa ?
+                                        (extraArena ? AcPreload::Combat::moa2 : AcPreload::Combat::moa1) :
+                                      ident.detected_serial == game_id ? 10u : 11u;
+            if (AcPreload::start(disc_path_str.c_str(),revision,ac_preload_cache)) {
+                ac_master_mount=AcPreload::Combat::master(revision) ? AcPreload::mountEpoch() : 0;
+                ac_preload_revision = revision;
+            }
         }
         ac_refresh_input_step();
         ac_axes = {};

@@ -35,10 +35,7 @@ under `docs/ci/templates/game-release.yml`, release checklist). Also see
 
 ## The core rules
 
-These are non-negotiable because violating them is how past efforts turned into
-un-debuggable emulators. The full engineering constitution is
-[`CLAUDE.md`](CLAUDE.md); the debugging philosophy is
-[`docs/internal/PRINCIPLES.md`](docs/internal/PRINCIPLES.md). The short version:
+Follow these engineering rules to keep runtime changes reproducible and debuggable.
 
 1. **Build the faithful core; no per-game hacks in the foundation.** The correct
    fix is the general, hardware-accurate one, not a surgical workaround for one

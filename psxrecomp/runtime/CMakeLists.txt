@@ -288,7 +288,7 @@ if(BUILD_TESTING)
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_debug_server_opt_in.py"
                     --runtime "$<TARGET_FILE:psx-runtime>"
                     --bios "${PSXRECOMP_ROOT}/bios/OpenBIOS.BIN"
-                    --manifest "${PSXRECOMP_ROOT}/mods/builtin/packages/psx.integration.debug-server/1.0.0/manifest.toml"
+                    --manifest "${PSXRECOMP_ROOT}/runtime/features/builtin/packages/psx.integration.debug-server/1.0.0/manifest.toml"
                     --scratch "${CMAKE_CURRENT_BINARY_DIR}")
             set_tests_properties(debug_server_opt_in_test PROPERTIES TIMEOUT 90)
         endif()
@@ -1578,7 +1578,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             ../recompiler/include
             ../recompiler/lib/toml11)
         target_compile_definitions(${_pgxp_session_test} PRIVATE
-            PSX_BUILTIN_PGXP_MANIFEST="${CMAKE_CURRENT_SOURCE_DIR}/../mods/builtin/packages/psx.enhancement.pgxp/1.0.0/manifest.toml")
+            PSX_BUILTIN_PGXP_MANIFEST="${CMAKE_CURRENT_SOURCE_DIR}/../runtime/features/builtin/packages/psx.enhancement.pgxp/1.0.0/manifest.toml")
         target_link_libraries(${_pgxp_session_test} PRIVATE chdr-static)
         target_sources(${_pgxp_session_test} PRIVATE src/mod_netplay.c)
         psxrecomp_sha256_file(${_pgxp_session_test})
@@ -2174,7 +2174,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_link_libraries(builtin_mod_manifests_test PRIVATE chdr-static)
     add_test(NAME builtin_mod_manifests_test
              COMMAND builtin_mod_manifests_test
-                     "${CMAKE_CURRENT_SOURCE_DIR}/../mods/builtin/packages")
+                     "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/features/builtin/packages")
 
     add_executable(mod_media_test
         tests/test_mod_media.cpp src/mod_media.cpp src/iso_reader.cpp

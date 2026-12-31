@@ -274,6 +274,7 @@ typedef struct {
                                                 char* err_msg, size_t err_cap,
                                                 RecompLauncherCPrepareProgressFn on_progress,
                                                 void* progress_ctx);
+    int (*invalidate_build_cb)(char* err_msg, size_t err_cap);
     const char* prepare_disc_label;   // borrowed; NULL => default button text
     const char* prepare_disc_note;    // borrowed; NULL => default help
     const char* prepare_section_title;   // borrowed; NULL => "Convert raw dump…"
@@ -550,6 +551,7 @@ typedef struct {
     bool      skip_modal_open;       // "Skip the launcher on boot?" confirm
     bool      pgo_confirm_open;      // SYSTEM → VIDEO → Optimize FMV confirm
     bool      fmv_timing_confirm_open; // SYSTEM → VIDEO → Apply FMV Timing confirm
+    bool      build_invalidation_confirm_open; // SYSTEM → Invalidate Build Cache
     bool      setup_wizard_open;     // first-run BIOS/ROM setup (blocking)
     int       setup_page;            // 0 = toolchain, 1 = BIOS/ROM/generate
     bool      setup_tc_auto;         // download portable toolchain (default true)
@@ -1221,6 +1223,10 @@ void launcher_model_pgo_confirm_cancel(LauncherModel* m);
 void launcher_model_request_fmv_timing_optimize(LauncherModel* m);
 void launcher_model_fmv_timing_confirm_accept(LauncherModel* m);
 void launcher_model_fmv_timing_confirm_cancel(LauncherModel* m);
+// Confirm + delete generated sources/caches, then require Generate & rebuild.
+void launcher_model_request_build_invalidation(LauncherModel* m);
+void launcher_model_build_invalidation_accept(LauncherModel* m);
+void launcher_model_build_invalidation_cancel(LauncherModel* m);
 // Kick ensure_toolchain_with_progress (download and/or offline zip). On success
 // advances setup_page to the BIOS/ROM/generate step.
 void launcher_model_start_ensure_toolchain(LauncherModel* m);

@@ -14,6 +14,8 @@ struct PsxLobbyMatchCaps;
 
 namespace PSXRecompV4 {
 
+// Borrowed only for the duration of a trusted activation callback.
+const ModPackage* mod_runtime_active_owner(std::string& feature);
 bool mod_runtime_initialize(const std::filesystem::path& root,
                             const std::string& game_id,
                             uint32_t game_entry_pc,
@@ -92,6 +94,13 @@ bool mod_runtime_savestate_scope(std::string& scope, std::string* error = nullpt
 /* Host diagnostics may copy the persisted offline selection from this root. */
 const std::filesystem::path& mod_runtime_root();
 const std::filesystem::path& mod_runtime_effective_disc_path();
+/* Bind file overlays once per open drive, including temporary restore mounts.
+ * Zero withholds file overlays only. Inline patches keep their own guards. */
+uint64_t mod_runtime_disc_overlay_mount(const std::filesystem::path& mount,
+                                        const std::filesystem::path& opened_data,
+                                        bool live_undub);
+void mod_runtime_patch_mounted_disc_sector(uint64_t mount_token, uint32_t lba,
+                                           int raw_sector, uint8_t* bytes, uint32_t size);
 /* Read an effective-disc file as whole sectors (true end-of-file tail bytes
  * included). max_bytes = 0 allows a full CD. Emulation-thread only. */
 bool mod_runtime_read_disc_file_sectors(const std::string& path, uint32_t max_bytes,

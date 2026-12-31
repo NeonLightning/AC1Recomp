@@ -85,19 +85,19 @@ bool texture_image_decode(const uint8_t* encoded, size_t encoded_size,
         decoded.width = probe.width;
         decoded.height = probe.height;
         if (probe.format == TextureImageFormat::WebP) {
-            decoded.rgba.resize(rgba_bytes);
-            if (!WebPDecodeRGBAInto(encoded, encoded_size, decoded.rgba.data(),
-                                     decoded.rgba.size(), static_cast<int>(probe.width * 4u)))
+            decoded.allocate();
+            if (!WebPDecodeRGBAInto(encoded, encoded_size, decoded.rgba.get(),
+                                     rgba_bytes, static_cast<int>(probe.width * 4u)))
                 return fail(error, "malformed WebP texture image payload");
         } else {
             int width = 0, height = 0, channels = 0;
-            std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
+            DecodedTextureImage::Pixels pixels(
                 stbi_load_from_memory(encoded, static_cast<int>(encoded_size),
                                       &width, &height, &channels, 4), &stbi_image_free);
             if (!pixels) return fail(error, "malformed PNG/JPEG texture image payload");
             if (width != static_cast<int>(probe.width) || height != static_cast<int>(probe.height))
                 return fail(error, "texture dimensions changed during decode");
-            decoded.rgba.assign(pixels.get(), pixels.get() + rgba_bytes);
+            decoded.rgba = std::move(pixels);
         }
         image = std::move(decoded);
         return true;

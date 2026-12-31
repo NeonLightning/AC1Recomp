@@ -75,9 +75,21 @@ if elf_magic != b'\x7fELF':
 if png_magic != b'\x89PNG\r\n\x1a\n':
     raise SystemExit('AppImage icon must be PNG')
 PY
-if find "$PAYLOAD" -type f \( -iname '*.dll' -o -iname '*.exe' \) -print -quit | grep -q .; then
-  echo "Linux payload contains Windows binaries/cache" >&2; exit 1
-fi
+# Linux Mono loads managed assemblies. Only accept the indexed player files.
+python3 - "$PAYLOAD" "$PWD/unity/player.json" <<'PYMONO'
+import hashlib, json, sys
+from pathlib import Path
+root, manifest = map(Path, sys.argv[1:])
+allowed = json.loads(manifest.read_text()) if manifest.is_file() else {}
+player = root / 'project/runtime/unity-player'
+for path in root.rglob('*'):
+    if path.suffix.lower() not in ('.dll', '.exe'):
+        continue
+    if path.parent == player / 'AC1Unity_Data/Managed' and path.suffix == '.dll' and not path.is_symlink():
+        if allowed.get(path.relative_to(player).as_posix()) == hashlib.sha256(path.read_bytes()).hexdigest():
+            continue
+    raise SystemExit(f'Unexpected Windows binary or unverified assembly: {path}')
+PYMONO
 sh -n "$APP_RUN"
 # Keep staging private without packaging mktemp's 0700 root directory.
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/psx-appimage.XXXXXXXX")"
@@ -114,6 +126,13 @@ APPIMAGETOOL="$TOOLS/appimagetool-x86_64.AppImage"
   --sha256 "$LINUXDEPLOY_SHA" --destination "$LINUXDEPLOY"
 "$PY" "$HELPER" fetch-pinned --url https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
   --sha256 "$APPIMAGETOOL_SHA" --destination "$APPIMAGETOOL"
+# appimagetool otherwise fetches the moving type2-runtime continuous build
+# on every invocation. Like the other build tools, verify it on each use.
+# Official 20251108 release asset 326011592, SHA-256 checked 2026-12-31.
+RUNTIME="$TOOLS/type2-runtime-20251108-x86_64"
+"$PY" "$HELPER" fetch-pinned --url https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 \
+  --sha256 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d --destination "$RUNTIME"
+RUNTIME=$(realpath "$RUNTIME")
 chmod 0755 "$LINUXDEPLOY" "$APPIMAGETOOL"
 export NO_STRIP=1
 "$LINUXDEPLOY" --appimage-extract-and-run --appdir "$APPDIR" \
@@ -148,7 +167,7 @@ find "$APPDIR" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 APPIMAGETOOL=$(realpath "$APPIMAGETOOL")
 (
   cd "$(dirname "$OUTPUT")"
-  ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run \
+  ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run --runtime-file "$RUNTIME" \
     "${UPDATE_ARGS[@]}" --mksquashfs-opt -processors --mksquashfs-opt "$JOBS" "$APPDIR" "$(basename "$OUTPUT")"
 )
 chmod 0755 "$OUTPUT"

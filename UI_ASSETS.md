@@ -6,7 +6,7 @@ This document details the asset names, search paths, supported image formats, an
 
 ## Bezel artwork
 
-Open **Mods → Bezel Artwork**, enable the checkbox and choose an image. The preview shows the area a 4:3 game covers on a 16:9 screen. Choose **Selected file...** to open a PNG, JPEG or BMP. Cancelling keeps the previous selection. Use **Clear** to return to black margins.
+Open **Video → Textures & Bezels**, enable the checkbox and choose an image. The preview shows the area a 4:3 game covers on a 16:9 screen. Choose **Selected file...** to open a PNG or JPEG for Unity presentation. The native OpenGL presenter also supports BMP. Cancelling keeps the previous selection. Use **Clear** to return to black margins.
 
 | Preset | Theme | File |
 | --- | --- | --- |
@@ -14,11 +14,11 @@ Open **Mods → Bezel Artwork**, enable the checkbox and choose an image. The pr
 | Eclipse | Project Phantasma | `eclipse.png` |
 | Crown | Master of Arena | `crown.png` |
 
-The [bundled images](psxrecomp/mods/builtin/packages/psx.presentation.bezel/1.0.0/bezels) are 1920×1080 PNGs. For a matching design, put the artwork in the outer 240 pixels on each side. OpenGL scales the image to the window with linear filtering and draws the game over it. Movies use their own aspect ratio, so the visible margins can change.
+The [bundled images](psxrecomp/runtime/features/builtin/packages/psx.presentation.bezel/1.0.0/bezels) are 1920×1080 PNGs. For a matching design, put the artwork in the outer 240 pixels on each side. Unity composites the artwork behind the fitted game image when the guest renderer is Vulkan or OpenGL. The native OpenGL presenter also supports bezels. Movies use their own aspect ratio, so the visible margins can change.
 
 ## Checking optional icons
 
-A missing icon warning identifies a UI image the launcher or overlay tried to load. It does not establish why a game screen went black. For startup issues, check whether the log reaches `GL GPU pipeline ready` and `bios phase: end=game_entry`. Include the last visible screen in the report.
+A missing icon warning identifies a UI image the launcher or overlay tried to load. It does not establish why a game screen went black. For startup issues, check `logs/unity-game.log` for the selected renderer, `GL GPU pipeline ready` or `vulkan: device =`, and `bios phase: end=game_entry`. Check `logs/unity-player.log` for `AC1 first frame` and, when enabled, `AC1 Unity bezel`. Include the last visible screen in the report.
 
 ## Asset Storage Locations
 

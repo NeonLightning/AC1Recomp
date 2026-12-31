@@ -25,3 +25,8 @@ expected = out / "psxrecomp_codegen_include" / "overlay_codegen_hash.h"
 actual = Path(toolchain) / "include" / "overlay_codegen_hash.h"
 if expected.is_file() and expected.read_bytes() != actual.read_bytes():
     raise SystemExit("Overlay compiler and runtime codegen headers differ")
+
+if sys.platform.startswith("linux"):
+    from linux_overlay_sdk import stage_sdk
+    stage_sdk(Path(toolchain))
+    print("Local overlay compiler staged at clang-sdk/bin/clang")

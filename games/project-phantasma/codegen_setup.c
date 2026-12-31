@@ -6,6 +6,7 @@
 
 static const PsxrecompCodegenHostConfig kCodegenConfig = {
     .display_name = "Armored Core: Project Phantasma",
+    .game_id = "SLUS-00670",
     .project_root_env = "ACPP_PROJECT_ROOT",
     .build_dir_env = "ACPP_BUILD_DIR",
     .force_setup_env = "ACPP_FORCE_SETUP",

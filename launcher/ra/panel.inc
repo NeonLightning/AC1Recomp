@@ -31,7 +31,7 @@ static void draw() {
     ImGui::Spacing();
     if (!saved.token.empty()) {
         ImGui::Text("Signed in as %s", saved.username.c_str());
-        ImGui::TextWrapped("Achievements start automatically when you play. Mods and save states stay available.");
+        ImGui::TextWrapped("Achievements start automatically when you play. Cheats or Target Assist disable achievements.");
         ImGui::Spacing();
         if (ImGui::Button("Sign out")) {
             if (forget()) {

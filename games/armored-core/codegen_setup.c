@@ -7,6 +7,7 @@
 
 static const PsxrecompCodegenHostConfig kCodegenConfig = {
     .display_name = "AC1",
+    .game_id = "SCUS-94182",
     .project_root_env = "AC1_PROJECT_ROOT",
     .build_dir_env = "AC1_BUILD_DIR",
     .force_setup_env = "AC1_FORCE_SETUP",

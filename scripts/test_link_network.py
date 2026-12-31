@@ -8,7 +8,7 @@ from link_local import bind_cards, card_session, stage
 from concurrent.futures import ThreadPoolExecutor
 import unittest
 
-from link_network import bridge, handshake, HELLO
+from link_network import bridge, handshake, HELLO, main
 
 
 class RunningGame:
@@ -17,6 +17,30 @@ class RunningGame:
 
 
 class NetworkTest(unittest.TestCase):
+    @patch('link_network.report')
+    @patch('urllib.request.urlopen')
+    def test_local_address_needs_no_service(self, request, report):
+        with patch('sys.argv', ['helper', 'addresses']), \
+             patch('subprocess.check_output', return_value=b'[]') as local, \
+             patch('socket.socket', side_effect=OSError):
+            main()
+        request.assert_not_called()
+        local.assert_called_once()
+        self.assertEqual(local.call_args.args[0][0], 'ip')
+        report.assert_called_once_with('LAN', 'Unavailable')
+
+    @patch('link_network.report')
+    @patch('urllib.request.urlopen')
+    def test_wan_requested_separately(self, request, report):
+        with patch('sys.argv', ['helper', 'wan']):
+            request.return_value.__enter__.return_value.read.return_value = b'1.2.3.4'
+            main()
+            request.assert_called_once_with('https://api.ipify.org', timeout=5)
+            self.assertEqual(str(report.call_args.args[1]), '1.2.3.4')
+            request.side_effect = OSError
+            main()
+            report.assert_called_with('WAN', 'Unavailable')
+
     @patch.dict('os.environ', {'AC1_BUILD_DIR': ''})
     def test_packaged_game(self):
         with TemporaryDirectory() as root:
@@ -27,7 +51,7 @@ class NetworkTest(unittest.TestCase):
             (build / 'AC1').write_text('setup')
             with self.assertRaisesRegex(RuntimeError, 'Generate & rebuild'):
                 stage(build, folder, disc)
-            for name in ('assets', 'bios', 'mods/bundled', 'build-release/psxrecomp_codegen_include',
+            for name in ('assets', 'bios', 'features/bundled', 'build-release/psxrecomp_codegen_include',
                          'games/armored-core'):
                 (build / name).mkdir(parents=True)
             for file in ('game.toml', 'game_options.toml'):

@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <vector>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -98,6 +97,11 @@ bool make_query(uint16_t texpage, uint16_t cx, uint16_t cy, const int limits[4],
     int first[2] = {255,255}, last[2] = {0,0};
     for (int axis = 0; axis < 2; ++axis) {
         int mask = (window >> (axis * 5)) & 31;
+        if (!mask) {
+            first[axis] = limits[axis];
+            last[axis] = limits[axis + 2];
+            continue;
+        }
         int offset = (window >> (10 + axis * 5)) & 31;
         for (int p = limits[axis]; p <= limits[axis + 2]; ++p) {
             const int mapped = window_coord(p, mask, offset);
@@ -161,8 +165,9 @@ void native_pixel(const HdTextureDrawQuery& query, const std::array<uint16_t,256
     output[2] = static_cast<uint8_t>((((word >> 10) & 31u) * 255u + 15u) / 31u);
     output[3] = !word ? 0 : (word & 0x8000u) ? 128 : 255;
 }
-std::vector<uint64_t> composition_signature(const HdTextureDrawQuery& query,
-    const std::array<DuckTextureMatch,kMaxParts>& matches, size_t count,
+// Cheap enough to reject a warm hint without allocating a full signature
+// or querying the replacement pack while the stage is still loading.
+std::array<uint64_t,4> composition_header(const HdTextureDrawQuery& query,
     std::array<uint16_t,256>& palette) {
     const unsigned per_word = 4u >> query.depth;
     const unsigned first_word = query.u_first / per_word, last_word = query.u_last / per_word;
@@ -170,13 +175,21 @@ std::vector<uint64_t> composition_signature(const HdTextureDrawQuery& query,
     const size_t palette_size = query.depth == HD_TEXTURE_DEPTH_4BPP ? 16 : query.depth == HD_TEXTURE_DEPTH_8BPP ? 256 : 0;
     for (size_t i = 0; i < palette_size; ++i)
         palette[i] = query.vram[(query.clut_y & 511u) * 1024u + ((query.clut_x + i) & 1023u)];
-    std::vector<uint64_t> signature{
+    return {
         static_cast<uint64_t>(query.page_x) | (static_cast<uint64_t>(query.page_y) << 16) | (static_cast<uint64_t>(query.depth) << 32),
         static_cast<uint64_t>(query.u_first) | (static_cast<uint64_t>(query.v_first) << 8) |
             (static_cast<uint64_t>(query.u_last) << 16) | (static_cast<uint64_t>(query.v_last) << 24),
         duck_texture_hash_rect(query.vram, query.vram_word_count, query.page_x + first_word,
             query.page_y + query.v_first, last_word - first_word + 1, native_height),
         duck_texture_hash_words_le(palette.data(), palette_size)};
+}
+std::vector<uint64_t> composition_signature(const HdTextureDrawQuery& query,
+    const std::array<DuckTextureMatch,kMaxParts>& matches, size_t count,
+    std::array<uint16_t,256>& palette) {
+    const auto header = composition_header(query,palette);
+    std::vector<uint64_t> signature;
+    signature.reserve(header.size()+1+10*count);
+    signature.insert(signature.end(),header.begin(),header.end());
     signature.push_back(duck_texture_pack_linear_filter(session->duck) != 0);
     for (size_t i = 0; i < count; ++i) {
         const auto& match = matches[i];
@@ -567,9 +580,9 @@ extern "C" void gpu_hd_textures_restage(void) {
             hd_texture_pack_track_upload(session->beetle, r[0], r[1], r[2], r[3], words.data(), count, nullptr);
     }
 }
-static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
+extern "C" int gpu_hd_textures_acquire_cached_draw(uint16_t tp, uint16_t cx, uint16_t cy,
                                             const int limits[4], uint32_t window,
-                                            int semi, GpuHdTextureImage* image, bool allow_gl_cache) {
+                                            int semi, GpuHdTextureImage* image, GpuHdTextureCached cached) {
     if (!image) return 0;
     *image = {};
     if (!session) return 0;
@@ -587,13 +600,14 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
         ++session->diag.matched_draws;
         const unsigned pixels_per_word = 4u >> query.depth;
         const uint64_t key = (static_cast<uint64_t>(match.entry.texture_hash) << 32) | match.entry.palette_hash;
-        // A resident GL texture needs neither a decoder lock nor a CPU image lease.
-        if (allow_gl_cache && gl_renderer_hd_texture_cached(key, generation, &image->width, &image->height)) {
+        // A resident GPU texture needs neither a decoder lock nor a CPU image lease.
+        if (cached && cached(key, generation, &image->width, &image->height)) {
             image->stride = image->width * 4u;
         } else {
+            if (hd_texture_pack_request_decode(session->beetle, match.entry.texture_hash, match.entry.palette_hash) != HD_TEXTURE_LOOKUP_FOUND)
+                return 0;
             lease.reset(new (std::nothrow) Lease);
             if (!lease) return 0;
-            hd_texture_pack_request_decode(session->beetle, match.entry.texture_hash, match.entry.palette_hash);
             if (hd_texture_pack_acquire_decoded(session->beetle, match.entry.texture_hash,
                                               match.entry.palette_hash, &lease->beetle) != HD_TEXTURE_LOOKUP_FOUND) return 0;
             image->rgba = lease->beetle.rgba; image->width = lease->beetle.width;
@@ -610,18 +624,22 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
             std::array<DuckTextureMatch,kMaxParts> matches{}; size_t count = 0;
             if (duck_texture_pack_match_parts(session->duck, &query, semi, matches.data(), matches.size(), &count) != HD_TEXTURE_LOOKUP_FOUND || !count) return 0;
             ++session->diag.matched_draws;
-            const auto& match = matches[0];
-            if (count == 1 && match.clip_u <= query.u_first && match.clip_v <= query.v_first &&
-                match.clip_u + match.clip_width > query.u_last && match.clip_v + match.clip_height > query.v_last) {
+            // Composition overwrites each texel in order, including transparent
+            // ones. A final full layer at the same scale hides all earlier crops.
+            const auto& match = matches[count - 1];
+            if (match.clip_u <= query.u_first && match.clip_v <= query.v_first &&
+                match.clip_u + match.clip_width > query.u_last && match.clip_v + match.clip_height > query.v_last &&
+                (count == 1 || duck_texture_pack_uniform_scale(session->duck, matches.data(), count))) {
                 /* The GPU copy outlives the decoder's smaller CPU LRU. A draw
                  * using that copy must not queue another PNG decode. */
-                if (allow_gl_cache && gl_renderer_hd_texture_cached(match.entry_id, generation,
+                if (cached && cached(match.entry_id, generation,
                         &image->width, &image->height)) {
                     image->stride = image->width * 4u;
                 } else {
+                    if (duck_texture_pack_request_decode(session->duck, match.entry_id) != HD_TEXTURE_LOOKUP_FOUND)
+                        return 0;
                     lease.reset(new (std::nothrow) Lease);
                     if (!lease) return 0;
-                    duck_texture_pack_request_decode(session->duck, match.entry_id);
                     if (duck_texture_pack_acquire_decoded(session->duck, match.entry_id, &lease->duck) != HD_TEXTURE_LOOKUP_FOUND) return 0;
                     image->rgba = lease->duck.rgba; image->width = lease->duck.width;
                     image->height = lease->duck.height; image->stride = lease->duck.stride;
@@ -643,7 +661,7 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
                 if (!lease->composition) {
                     DecodedParts decoded; size_t ready = 0;
                     for (size_t i = 0; i < count; ++i) {
-                        duck_texture_pack_request_decode(session->duck, matches[i].entry_id);
+                        if (duck_texture_pack_request_decode(session->duck, matches[i].entry_id) != HD_TEXTURE_LOOKUP_FOUND) continue;
                         if (duck_texture_pack_acquire_decoded(session->duck, matches[i].entry_id, &decoded.pixels[i]) == HD_TEXTURE_LOOKUP_FOUND) ++ready;
                     }
                     if (!ready) return 0;
@@ -666,11 +684,11 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
 }
 extern "C" int gpu_hd_textures_acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
     const int limits[4], uint32_t window, int semi, GpuHdTextureImage* image) {
-    return acquire_draw(tp, cx, cy, limits, window, semi, image, false);
+    return gpu_hd_textures_acquire_cached_draw(tp, cx, cy, limits, window, semi, image, nullptr);
 }
 extern "C" int gpu_hd_textures_acquire_gl_draw(uint16_t tp, uint16_t cx, uint16_t cy,
     const int limits[4], uint32_t window, int semi, GpuHdTextureImage* image) {
-    return acquire_draw(tp, cx, cy, limits, window, semi, image, true);
+    return gpu_hd_textures_acquire_cached_draw(tp, cx, cy, limits, window, semi, image, gl_renderer_hd_texture_cached);
 }
 extern "C" void gpu_hd_textures_release_image(GpuHdTextureImage* image) {
     if (!image) return;
@@ -684,3 +702,5 @@ extern "C" void gpu_hd_textures_observe_draw(uint16_t tp, uint16_t cx, uint16_t 
         ++session->diag.draw_queries; dump_query(query, semi);
     }
 }
+
+#include "ac_preload_hd.inc"

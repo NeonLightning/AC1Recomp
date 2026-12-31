@@ -29,6 +29,9 @@ static int g_video_geometry_correction,g_video_perspective_texturing,controller_
 static bool g_jogcon_ffb_invert;
 static int g_title_select_shortcuts=1,g_player_title_select_allowed=1;
 static double g_fov_scale=1,g_mouse_sensitivity=1;
+static bool g_player_mouse_aim=false;
+static int g_player_mouse_aim_sensitivity=100;
+static int g_player_mouse_left_action=7,g_player_mouse_right_action=5,g_player_mouse_middle_action=13;
 static int g_low_latency_input=1;
 static bool g_mouse_capture_wanted;
 static int texture_batching;
@@ -58,6 +61,8 @@ int main() {
         {"video.fov_scale","1.5"},{"video.fast_boot","true"},{"video.bios_hle","true"},
         {"video.low_latency_input","false"},{"memcard.dir","cards/test"},
         {"controller.mouse_sensitivity","2.5"},{"controller.mouse_capture","true"},
+        {"controller.mouse_aim","true"},{"controller.mouse_aim_sensitivity","150"},
+        {"controller.mouse_left_action","8"},{"controller.mouse_right_action","6"},{"controller.mouse_middle_action","13"},
         {"video.antialiasing_mode","fxaa_hq"},{"video.bloom","0.75"},
         {"video.post_shader","filters/test.pfx"},{"video.supersample","1.5"},
         {"video.pgxp_tolerance","-1"},{"video.pgxp_position_fallback","false"},
@@ -89,7 +94,7 @@ int main() {
             ++controls;
         }
     }
-    assert(controls==36);
+    assert(controls==41);
     /* The owner's layout: PGXP page for the two PGXP visual corrections, and
      * one Automatic resolution section on the Display page. */
     for(const char* id:{"video.geometry_correction","video.perspective_texturing"}) assert(placed.at(id)=="PGXP/PGXP");
@@ -105,13 +110,15 @@ int main() {
     assert(!provider->feature_set_option(nullptr,kPlayerSettingsPackage,"display","video.match_display_max_lines","1"));
     // Leading-zero editor input must save as legal TOML and reload as integer64.
     auto prefs=PSXRecompV4::load_user_settings(path);
-    assert(!prefs.parse_error && prefs.extra_player_settings.size()==29);
+    assert(!prefs.parse_error && prefs.extra_player_settings.size()==34);
     assert(prefs.has_fast_boot && prefs.fast_boot && prefs.has_bios_hle && prefs.bios_hle);
     assert(prefs.fov_scale==1.5 && !prefs.low_latency_input && prefs.mouse_sensitivity==2.5 && prefs.mouse_capture);
     assert(prefs.memcard_dir=="cards/test");
     bool intro=false;int audio=100;
     apply_extra_player_settings(prefs,intro,audio);
     assert(intro && audio==64 && controller_anti_deadzone==2048 && g_jogcon_ffb_invert && !g_title_select_shortcuts);
+    assert(g_player_mouse_aim && g_player_mouse_aim_sensitivity==150 && g_player_mouse_left_action==8 &&
+           g_player_mouse_right_action==6 && g_player_mouse_middle_action==13);
     assert(g_video_post_aa==2 && g_video_bloom==0.75f && g_video_post_shader=="filters/test.pfx");
     assert(g_video_ss_milli==1500 && g_title_ss_milli==1500 && g_title_resolution.supersample_milli==1500);
     assert(g_video_dynres && g_title_resolution.dynamic_resolution && g_title_resolution.dynamic_resolution_min==PSX_IR_SCALE(2));
@@ -139,6 +146,6 @@ int main() {
     std::ifstream input(path); std::string text((std::istreambuf_iterator<char>(input)),{});
     const auto audio_table=text.find("[audio]");
     assert(audio_table!=std::string::npos && text.find("[audio]",audio_table+1)==std::string::npos);
-    puts("PASS:36 actual provider edits -> TOML load -> startup owners; bounds/old snapshot/stub preservation");
+    puts("PASS:41 actual provider edits -> TOML load -> startup owners; bounds/old snapshot/stub preservation");
     return 0;
 }

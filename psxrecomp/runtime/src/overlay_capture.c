@@ -1249,8 +1249,30 @@ static void preserve_entry_released(void)
     SDL_UnlockMutex(s_preserve_mutex);
 }
 
+static uint64_t s_prepared_intro_sig;
+
 void overlay_autocapture_set_enabled(int on) {
     s_autocap_enabled = on ? 1 : 0;
+    if (!on) s_prepared_intro_sig = 0;
+}
+
+void overlay_autocapture_set_gameplay(int on) {
+    if (s_autocap_enabled == !!on) return;
+    s_autocap_enabled = !!on;
+    if (on) {
+        /* Registration, movies and loading waits can accumulate significant
+         * interpreter pressure. Measure new demand from control onward. */
+        extern uint64_t s_frame_count;
+        s_autocap_last_check = s_frame_count;
+        s_autocap_last_check_ms = autocap_now_ms();
+        s_autocap_last_disp = g_dirty_window_dispatches;
+        s_autocap_last_insns = g_dirty_ram_insns_run;
+    }
+}
+
+int overlay_autocapture_prepared(uint64_t signature) {
+    s_prepared_intro_sig = signature;
+    return signature && s_capture_path[0] && capture_file_sig(s_capture_path) == signature;
 }
 
 void overlay_autocapture_get_status(int *enabled, uint32_t *triggers,
@@ -1664,7 +1686,14 @@ void overlay_autocapture_tick(void)
             return;
         }
         s_autocap_write_job = NULL;
-        if (sig) {
+        /* Keep the durable capture. Only the first successful snapshot can
+         * reuse the startup proof. All later discoveries follow the existing
+         * provider admission and recovery paths. */
+        const int prepared = sig && sig == s_prepared_intro_sig;
+        s_prepared_intro_sig = 0;
+        if (prepared)
+            fprintf(stdout, "psxrecomp: intro capture already compiled by setup\n");
+        if (sig && !prepared) {
             s_autocap_provider_sig_pending = sig;
             s_autocap_provider_retry_frame = s_frame_count;
             s_autocap_provider_attempts = 0;

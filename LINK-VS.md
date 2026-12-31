@@ -2,6 +2,8 @@
 
 ## Connect from the game
 
+Link VS supports Armored Core US 1.0 and 1.1. The Unity preview uses the native game presenter for Link VS with either Vulkan or OpenGL.
+
 On both PCs, start Armored Core US 1.0 or 1.1 with OpenGL or Vulkan and choose **VS Mode (Link)** at the title screen. Use **Assemble** if needed, then select **VS Start** to open the connection menu. No launcher needs to stay open.
 
 - Choose **Host**, confirm the port and select **Serve**. Share the LAN address and TCP port with your opponent.
@@ -17,7 +19,7 @@ Complete setup for Armored Core on both PCs first. Starting with 0.2.6, the Wind
 
 For a source build, run `./scripts/Launcher.sh` for Linux or `./scripts/Launcher-Wine.sh` for the Windows build under Wine on each PC. Choose Armored Core, check the disc in **Game**, then select **Link VS**.
 
-1. Choose **Host** to see LAN addresses and the public IPv4 address. The latter uses api.ipify.org. If the lookup fails you can still play locally.
+1. Choose **Host** to see LAN addresses. For internet play, **Look up WAN IP** requests your public IPv4 address from api.ipify.org. LAN and same-PC play work offline.
 2. Pick a TCP port (default 9418, range 1–65535) and click **Serve**. Share the IP and port with the other player.
 3. The other player chooses **Client**, enters the host IPv4 address and the same port, then clicks **Connect**. Use the LAN IP on the same network. Each player needs their own game build and disc.
 4. Leave the launchers open. Both games start automatically. In each game select **VS Mode (Link)** and **VS Start**. **Stop** cancels a pending connection. **Disconnect** ends the session for both players.
@@ -75,7 +77,7 @@ Use `--disc "/path/to/Armored Core.cue"` to change the disc for both consoles.
 
 ## Developer notes
 
-This experiment requires a private AC1 build with locally generated game
+The local two-window developer script requires a private AC1 build with locally generated game
 code and a matching US disc. Rebuild on Linux with `./scripts/build.sh linux`.
 The Linux Link-VS.sh script refreshes both copies of the executable on each run. It uses an
 inherited Unix socket pair with no listening port. SIO1 exchanges control lines
@@ -83,5 +85,4 @@ and bytes with an eight-byte receive FIFO and IRQ8. Serial timing is approximate
 The standalone game launched without a socket keeps its original disconnected port.
 
 Avoid pausing, fast-forwarding, rewinding or restoring one console during a match.
-Link state is outside the individual game snapshots. Only the original AC1 title
-is wired into this experiment. It does not require recomp-net.
+Link state is outside the individual game snapshots. Link VS is supported by the original Armored Core title. It does not require recomp-net.

@@ -39,7 +39,8 @@ def main_cards(build):
     if config.is_file():
         with config.open('rb') as stream:
             cards = tomllib.load(stream).get('memcard', {})
-    default = build / 'saves' if (build / 'setup-files.json').is_file() else ROOT / 'saves'
+    base = build.parent if build.name == 'runtime' else build
+    default = base / 'saves' if (build / 'setup-files.json').is_file() else ROOT / 'saves'
     saves = (runtime / (cards.get('dir') or default)).resolve()
     paths = []
     for slot in (1, 2):
@@ -120,7 +121,7 @@ def stage(build, folder, disc):
     (folder/game).mkdir(parents=True, exist_ok=True)
     for name in ('game.toml', 'game_options.toml'):
         shutil.copy2(build/game/name, folder/game/name)
-    for name in ('assets', 'bios', 'mods/bundled'):
+    for name in ('assets', 'bios', 'features/bundled'):
         shutil.copytree(build / name, folder / name, dirs_exist_ok=True)
     headers = runtime / 'psxrecomp_codegen_include'
     if headers.is_dir():

@@ -27,6 +27,7 @@
 #include "autocompile.h"
 #include "overlay_loader.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,6 +41,7 @@
 static void nap_ms(int ms) { Sleep((DWORD)ms); }
 #else
 #  include <time.h>
+#  include <sys/stat.h>
 #  include <unistd.h>
 #  define DRIVER "cat"
 static void nap_ms(int ms) {
@@ -144,6 +146,7 @@ static int count_lines_with(const char *path, const char *needle) {
 }
 
 static const char CLEAN[] =
+    "  compiling 3 overlay units with 2 workers\n"
     "  unit 0007E000 built\n"
     "\n=== SHARD BUILD SUMMARY ===\n"
     "  built OK : 3\n"
@@ -172,19 +175,21 @@ static const char FAILING[] =
 
 int main(void) {
     char cwd[512], dir[640], errlog[700];
+    /* Never enter a stale folder left by another process with this PID.
+     * In particular, do not create the drivers in the caller's directory
+     * if setup fails. The folder below must belong to this test alone. */
 #ifdef _WIN32
-    GetCurrentDirectoryA(sizeof cwd, cwd);
+    DWORD n = GetCurrentDirectoryA(sizeof cwd, cwd);
+    if (!n || n >= sizeof cwd) return 1;
     snprintf(dir, sizeof dir, "%s\\autocompile_report_test.%lu", cwd,
              (unsigned long)GetCurrentProcessId());
-    CHECK(_mkdir(dir) == 0, "work folder");
-    CHECK(_chdir(dir) == 0, "enter the work folder");
+    if (_mkdir(dir) != 0) { perror("work folder"); return 1; }
+    if (_chdir(dir) != 0) { perror("enter work folder"); _rmdir(dir); return 1; }
 #else
     if (!getcwd(cwd, sizeof cwd)) return 1;
     snprintf(dir, sizeof dir, "%s/autocompile_report_test.%ld", cwd, (long)getpid());
-    char mk[700];
-    snprintf(mk, sizeof mk, "mkdir -p '%s'", dir);
-    CHECK(system(mk) == 0, "work folder");
-    CHECK(chdir(dir) == 0, "enter the work folder");
+    if (mkdir(dir, 0700) != 0) { perror("work folder"); return 1; }
+    if (chdir(dir) != 0) { perror("enter work folder"); rmdir(dir); return 1; }
 #endif
     write_driver("clean.txt", CLEAN);
     write_driver("failing.txt", FAILING);
@@ -201,7 +206,8 @@ int main(void) {
     }
     /* The runtime's stderr lines go to a file this test can read. */
     snprintf(errlog, sizeof errlog, "stderr.txt");
-    CHECK(freopen(errlog, "wb", stderr) != NULL, "stderr to a file");
+    FILE *capture = freopen(errlog, "wb", stderr);
+    CHECK(capture != NULL, "stderr to a file");
 
     /* --- before any run ---------------------------------------------------- */
     expect("\"configured\":0", "an unconfigured start says so");
@@ -214,6 +220,7 @@ int main(void) {
 
     /* --- a clean run ------------------------------------------------------- */
     run_driver(dir, "clean.txt");
+    CHECK(autocompile_has_work(), "the parallel compiler reports real work");
     expect("\"configured\":1", "a configured start says so");
     expect("\"runs\":1,", "one run");
     expect("\"runs_with_result\":1,\"units_attempted\":3,\"units_compiled\":3,"
@@ -252,6 +259,7 @@ int main(void) {
 
     /* --- more classes than the report names -------------------------------- */
     run_driver(dir, "many.txt");
+    CHECK(!autocompile_has_work(), "a result-only request resets the previous build indicator");
     expect("\"failure_classes_max\":8,", "the report says its bound");
     expect("\"fail_lines_in_unnamed_classes\":4,",
            "failures in classes past the bound are counted, not dropped in silence");
@@ -289,6 +297,9 @@ int main(void) {
             if (!started) nap_ms(25);
         }
         CHECK(started, "the slow driver starts");
+#ifndef _WIN32
+        CHECK(!autocompile_cancel_mission(), "a normal driver cannot be cancelled by a mission");
+#endif
         /* Its result line is read while it still runs; the report counts it. */
         for (int i = 0; i < 400 && !seen; i++) {
             seen = field("runs_with_result") == results_before + 1;
@@ -333,6 +344,50 @@ int main(void) {
         }
     }
 
+#ifndef _WIN32
+    /* Exercise a real child and grandchild under the normal pipe watcher.
+     * Neither should survive a timed-out loading screen. */
+    write_driver("mapped.sh","#!/bin/sh\ncase \"$*\" in *'--mode combat --mission 0') ;; *) exit 5 ;; esac\necho '  compile: mapped mission'\nsleep 60\n");
+    CHECK(chmod("mapped.sh",0700)==0, "make the disposable driver executable");
+    autocompile_configure("cat clean.txt",dir);
+    int mapped=0;
+    for (int i=0;i<800 && !mapped;++i) {
+        mapped=autocompile_request_mission("./mapped.sh","unused",dir,dir,0,1,10);
+        if (!mapped) nap_ms(25);
+    }
+    CHECK(mapped,"the disposable mapped driver starts");
+    for (int i=0;i<120 && !autocompile_has_work();++i) nap_ms(25);
+    CHECK(autocompile_work_running(),"the mapped driver reports actual work");
+    CHECK(autocompile_cancel_mission(),"the stalled mapped job is cancelled");
+    CHECK(!autocompile_busy() && !autocompile_cancel_mission(),"the stopped job was joined exactly once");
+    run_driver(dir,"clean.txt");
+    CHECK(!autocompile_busy(),"a later request still runs");
+#endif
+    /* Windows keeps stderr.txt locked until its stream is closed.
+     * Only remove the files created here, even on a failed assertion. */
+    if (capture && fclose(capture) != 0) ++failures;
+    const char *const outputs[] = {
+        "clean.txt", "failing.txt", "many.txt", "stderr.txt",
+#ifdef _WIN32
+        "slow.cmd",
+#else
+        "slow.sh", "mapped.sh",
+#endif
+    };
+    for (size_t i = 0; i < sizeof outputs / sizeof outputs[0]; ++i) {
+        if (remove(outputs[i]) != 0 && errno != ENOENT) {
+            printf("FAIL: cannot remove %s\n", outputs[i]);
+            ++failures;
+        }
+    }
+#ifdef _WIN32
+    if (_chdir(cwd) != 0 || _rmdir(dir) != 0) {
+#else
+    if (chdir(cwd) != 0 || rmdir(dir) != 0) {
+#endif
+        printf("FAIL: cannot remove test folder %s\n", dir);
+        ++failures;
+    }
     if (failures) {
         printf("FAILED (%d)\n", failures);
         return 1;

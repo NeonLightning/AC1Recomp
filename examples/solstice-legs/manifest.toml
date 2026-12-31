@@ -1,0 +1,29 @@
+format_version = 11
+id = "example.solstice-legs"
+name = "Solstice Legs"
+author = "NeonLightning"
+version = "1.0.0"
+description = "Leg armour for bipeds and quadrupeds, plus a tracked chassis."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SCUS-94182"
+
+[[target]]
+game_id = "SLUS-00670"
+
+[[target]]
+game_id = "SLUS-01030"
+
+[[feature]]
+id = "solstice-legs"
+name = "Solstice Legs"
+group = "Appearance"
+description = "Changes the hips and the visible sections of the equipped leg assembly."
+default_enabled = true
+
+[[plugin]]
+feature = "solstice-legs"
+id = "ac.model.parts.v1"
+netplay = "host_only"

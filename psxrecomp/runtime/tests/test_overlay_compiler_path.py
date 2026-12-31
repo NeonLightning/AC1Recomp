@@ -33,7 +33,7 @@ def main():
         unrelated = base / 'unrelated cwd'
         unrelated.mkdir()
         source = base / 'resolver.cpp'
-        source.write_text('#include <filesystem>\n#include <string>\n#include <iostream>\n#include <fstream>\n#include <stdexcept>\n#include <type_traits>\n#include <cstdio>\n#ifdef _WIN32\n#include <windows.h>\n#endif\n#include "host_path.h"\n#include "psx_sha256.h"\n' + hash_function + '\n' + text[start:end] + '''
+        source.write_text('#include <filesystem>\n#include <string>\n#include <iostream>\n#include <fstream>\n#include <stdexcept>\n#include <type_traits>\n#include <cstdio>\n#include <cstdlib>\n#ifdef _WIN32\n#include <windows.h>\n#endif\n#include "host_path.h"\n#include "psx_sha256.h"\n' + hash_function + '\n' + text[start:end] + '''
 int main(int argc, char** argv) {
     const std::filesystem::path tk_dir(argv[1]);
     { std::ofstream config(tk_dir / "compiler.txt"); config << argv[2] << "\\n"; }
@@ -62,13 +62,24 @@ int main(int argc, char** argv) {
             resolved = subprocess.check_output([str(probe), str(toolkit), configured], cwd=unrelated, text=True)
             assert Path(resolved) == bundled
             assert subprocess.check_output([resolved], cwd=unrelated, text=True).strip() == 'bundled compiler invoked'
+        retcomm = env.copy()
+        retcomm['RETCOMM_TOOLCHAIN_DIR'] = str(bundled.parent.parent)
+        resolved = subprocess.check_output([str(probe), str(toolkit), ''], cwd=unrelated,
+                                           env=retcomm, text=True)
+        assert Path(resolved) == bundled
+        stale = subprocess.check_output([str(probe), str(toolkit), '/stale/missing/clang'],
+                                        cwd=unrelated, env=retcomm, text=True)
+        assert Path(stale) == bundled
         # A matching compiler on cwd/PATH must not satisfy a missing bundle.
         shutil.copy2(bundled, unrelated / bundled.name)
         bundled.unlink()
         env['PATH'] = str(unrelated) + os.pathsep + env['PATH']
+        env.pop('RETCOMM_TOOLCHAIN_DIR', None)
         assert subprocess.run([str(probe), str(toolkit), relative], cwd=unrelated, env=env).returncode == 2
         assert subprocess.run([str(probe), str(toolkit), str(bundled)], cwd=unrelated, env=env).returncode == 2
-    print('PASS: relative and legacy absolute compiler paths; spaces/unrelated cwd; missing bundle rejects host fallback')
+        assert subprocess.run([str(probe), str(toolkit), ''], cwd=unrelated, env=env).returncode == 2
+        assert subprocess.run([str(probe), str(toolkit), ''], cwd=unrelated, env=retcomm).returncode == 2
+    print('PASS: configured and AppRun Clang paths; spaces/unrelated cwd; missing bundle rejects host fallback')
 
 
 if __name__ == '__main__':

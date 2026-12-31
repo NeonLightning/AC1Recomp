@@ -17,6 +17,16 @@ typedef struct {
     uint64_t gpu_version;
 #endif
 } DispRingEntry;
+/* PSXRecomp #1240. A CPU history slot costs a 1 MiB read per frame.
+ * Only opted-in release targets suppress that copy in an unattended
+ * session. Keep the normal auto policy for an active listener or trace.
+ * Native GPU history and explicit PSX_DISPLAY_RING still take priority. */
+#if defined(PSX_QUIET_DISPLAY_HISTORY) && PSX_QUIET_DISPLAY_HISTORY && defined(PSX_NO_DEBUG_TOOLS) \
+    && !(defined(PSX_GPU_DISPLAY_HISTORY) && PSX_GPU_DISPLAY_HISTORY)
+#define DISP_QUIET_RELEASE 1
+#else
+#define DISP_QUIET_RELEASE 0
+#endif
 static PSX_BSS DispRingEntry s_disp_ring[DISP_RING_CAP];
 /* Capture mark state (debug_server_capture_mark / capture_mark). */
 static int      s_capture_frozen = 0;
@@ -74,7 +84,7 @@ static int disp_ring_materialize(DispRingEntry *e) { return e->valid!=0; }
 static void disp_ring_capture(void)
 {
     /* Native GPU history stays enabled by default. The legacy full-VRAM
-     * readback path is opt-in during threaded rendering; explicit overrides
+     * readback is opt-in on quiet releases or threaded renderers. Overrides
      * still control both paths, independently of input/replay recording. */
     static int enabled = -1;
     if (enabled < 0) {
@@ -83,7 +93,14 @@ static void disp_ring_capture(void)
     }
     if (!enabled || s_capture_frozen) return;
 #if !defined(PSX_GPU_DISPLAY_HISTORY) || !PSX_GPU_DISPLAY_HISTORY
-    if (enabled == 2 && gl_renderer_render_thread_active()) return;
+    if (enabled == 2) {
+#if DISP_QUIET_RELEASE
+        static int full_trace = -1;
+        if (full_trace < 0) full_trace = getenv("AC1_FULL_TRACE") != NULL;
+        if (!full_trace && s_listen == SOCK_INVALID) return;
+#endif
+        if (gl_renderer_render_thread_active()) return;
+    }
 #endif
     if (!s_disp_ring_px) {
         size_t vram = (size_t)1024 * 512;

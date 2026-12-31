@@ -23,8 +23,15 @@ if [[ $FORMAT == tar ]]; then
     mkdir package
     tar xzf /image -C package --strip-components=1
     cd package
+    sdk=runtime/toolchain
+    for tool in "$sdk"/bin/{clang,clang++,ld.lld,llvm-ar,cmake,ninja} "$sdk/python/bin/python3"; do
+        LD_LIBRARY_PATH="$PWD/$sdk/lib" "$tool" --version >/dev/null
+    done
     entry=./ArmoredCoreLauncher
-    programs=("$entry" runtime/{AC1,ArmoredCoreProjectPhantasma,ArmoredCoreMasterOfArena})
+    programs=("$entry" ./AC1 ./ArmoredCoreProjectPhantasma ./ArmoredCoreMasterOfArena)
+    for folder in runtime/features/bundled mods saves replacements; do test -d "$folder"; done
+    test ! -e runtime/mods
+    test -z "$(find mods -type f -print -quit)"
 else
     update=$(/image --appimage-updateinformation)
     test "$update" = 'gh-releases-zsync|NeonLightning|AC1Recomp|latest|AC1Recomp-*-x86_64.AppImage.zsync'
@@ -52,6 +59,11 @@ else
     entry=./AppRun
     programs=(usr/share/*/project/{ArmoredCoreLauncher,AC1,ArmoredCoreProjectPhantasma,ArmoredCoreMasterOfArena})
 fi
+# One setup program per game plus one launcher, including nested directories.
+for name in AC1 ArmoredCoreLauncher ArmoredCoreProjectPhantasma ArmoredCoreMasterOfArena; do
+    test "$(find . -type f -name "$name" | wc -l)" = 1
+done
+test -z "$(find . -name AC1Unity.x86_64 -print -quit)"
 # Check native tools and libraries too. The cross-link sysroot is never on
 # the loader path. Compare version requirements with the actual target ABI.
 find . -path '*/toolchain/sysroot' -prune -o -type f \( -perm /111 -o -name '*.so*' \) -print0 |

@@ -20,6 +20,7 @@
 
 #include <array>
 #include <csetjmp>
+#include <chrono>
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -562,6 +563,282 @@ static void test_commands(void) {
           "overflow preserves existing owned registrations");
 }
 
+static void test_managed_overrides(const fs::path& base, const std::string& label) {
+    using PSXRecompV4::ModPackageManager;
+    const auto runtime = base / "runtime";
+    const auto mods = base / "mods";
+    const auto bundled = runtime / "features/bundled";
+    const auto image = base / "synthetic.bin";
+    const auto custom = base / "custom.png";
+    const char* crt = "psx.enhancement.crt-filter";
+    const char* bezel = "psx.presentation.bezel";
+    const char* audio = "psx.enhancement.enhanced-audio";
+    const char* pgxp = "psx.enhancement.pgxp";
+    const auto feature = [](const std::string& id, const std::string& key) {
+        return "format_version = 11\nid = \"" + id + "\"\nversion = \"1.0.0\"\nname = \"Example\"\n"
+               "[[target]]\ngame_id = \"*\"\n[[feature]]\nid = \"" + key +
+               "\"\nname = \"Example\"\ndefault_enabled = false\n";
+    };
+    const auto option = [](const std::string& id, const std::string& a, const std::string& b) {
+        return "[[option]]\nfeature = \"crt-filter\"\nid = \"" + id +
+               "\"\nlabel = \"Test\"\ntype = \"choice\"\ndefault = \"" + a +
+               "\"\n[[option.choice]]\nvalue = \"" + a + "\"\nlabel = \"A\"\n"
+               "[[option.choice]]\nvalue = \"" + b + "\"\nlabel = \"B\"\n";
+    };
+    write_bytes(image, std::vector<uint8_t>(8 * 2352, 0));
+    write_text(bundled / crt / "1.0.0/manifest.toml", feature(crt, "crt-filter") +
+               option("screen_model", "crt", "trinitron") + option("scanlines", "off", "on"));
+    write_text(bundled / audio / "1.0.0/manifest.toml", feature(audio, "enhanced-audio"));
+    write_text(bundled / bezel / "1.0.0/manifest.toml", feature(bezel, "bezel") +
+               "[[resource]]\nfeature = \"bezel\"\nid = \"artwork\"\nlabel = \"Artwork\"\nformat = \"file\"\n"
+               "[[plugin]]\nfeature = \"bezel\"\nid = \"example.artwork\"\nnetplay = \"host_only\"\n");
+    // Plain marker files exercise the declared resource path without rendering.
+    write_text(bundled / bezel / "1.0.0/bezels/raven.png", "preset");
+    write_text(custom, "custom");
+    write_text(mods / "installed/label/manifest.toml", label);
+    write_text(mods / "installed/local/manifest.toml", feature(pgxp, "pgxp"));
+
+    const auto reload = [&]() {
+        ModPackageManager saved;
+        saved.set_root(mods, runtime);
+        std::string error;
+        const bool ok = saved.scan(&error) && saved.load_state(&error);
+        check(ok, error.c_str());
+        return saved;
+    };
+    auto initial = reload();
+    check(initial.selected_package(pgxp) &&
+          initial.set_feature_enabled(crt, "crt-filter", true) &&
+          initial.set_feature_option(crt, "crt-filter", "screen_model", "crt") &&
+          initial.set_feature_enabled(bezel, "bezel", true) &&
+          initial.set_feature_resource_path(bezel, "bezel", "artwork", custom) &&
+          initial.save_state(), "seed saved display preferences");
+    static std::string artwork;
+    check(PSXRecompV4::mod_register_activation_plugin("example.artwork", +[]() {
+        char file[4096]{};
+        if (psx_mod_current_resource_path("artwork", file, sizeof file))
+            artwork = fs::u8path(file).filename().u8string();
+    }, true), "register synthetic artwork probe");
+
+    const auto env = [](const char* key, const char* value) {
+#ifdef _WIN32
+        check(_putenv_s(key, value ? value : "") == 0, "set synthetic managed option");
+#else
+        check((value ? setenv(key, value, 1) : unsetenv(key)) == 0, "set synthetic managed option");
+#endif
+    };
+    const auto launch = [&](const char* title) {
+        artwork.clear();
+        std::string error;
+        const bool ok = PSXRecompV4::mod_runtime_initialize(runtime / "mods", title, 0, {}, &error) &&
+                        PSXRecompV4::mod_runtime_commit(image, &error);
+        check(ok, error.c_str());
+        if (ok) mod_runtime_activate_plugins();
+    };
+    const auto model = [&](const char* expected) {
+        char value[32]{};
+        return psx_mod_option_value(crt, "crt-filter", "screen_model", value, sizeof value) &&
+               std::string(value) == expected;
+    };
+    env("RECOMPLAUNCHER_DATA", base.string().c_str());
+    env("AC1_RL_CRT", "trinitron");
+    env("AC1_RL_BEZEL", "raven");
+    env("AC1_RL_AUDIO", "on");
+    env("AC1_RL_PGXP", "on"); // Only a local package has this ID.
+    env("AC1_RL_RAM", "on");  // This build lacks the requested package.
+    launch("SCUS-94182");
+    check(model("trinitron") && artwork == "raven.png" &&
+          psx_mod_feature_selected(audio, "enhanced-audio") &&
+          !psx_mod_feature_selected(pgxp, "pgxp"), "only bundled overrides take effect");
+    check(psx_mod_feature_set_option(crt, "crt-filter", "scanlines", "on") &&
+          psx_mod_feature_set_option("example.label", "label", "mode", "local") &&
+          psx_mod_save_selection(), "persist adjacent and local edits during a managed launch");
+    const auto saved = reload();
+    check(saved.feature_enabled(crt, "crt-filter") &&
+          saved.feature_option_value(crt, "crt-filter", "screen_model") == "crt" &&
+          saved.feature_option_value(crt, "crt-filter", "scanlines") == "on" &&
+          saved.feature_resource_path(bezel, "bezel", "artwork") == custom &&
+          saved.feature_option_value("example.label", "label", "mode") == "local" &&
+          !saved.selections().count(audio) && !saved.selections().count(pgxp),
+          "saves preserve original fields, new edits and absent rows");
+
+    env("AC1_RL_CRT", "off");
+    env("AC1_RL_BEZEL", "");
+    env("AC1_RL_AUDIO", "");
+    launch("SLUS-00670");
+    check(!psx_mod_feature_selected(crt, "crt-filter") && artwork == "custom.png" &&
+          !psx_mod_feature_selected(audio, "enhanced-audio"), "off is explicit and empty is inherited");
+    env("AC1_RL_CRT", "");
+    launch("SLUS-01030");
+    check(psx_mod_feature_selected(crt, "crt-filter") && model("crt"), "empty keeps the saved feature");
+    env("RECOMPLAUNCHER_DATA", "");
+    env("AC1_RL_CRT", "trinitron");
+    launch("SLUS-01081");
+    check(model("crt"), "empty managed root ignores inherited overrides");
+    for (const char* key : {"AC1_RL_CRT", "AC1_RL_BEZEL", "AC1_RL_AUDIO", "AC1_RL_PGXP",
+                            "AC1_RL_RAM", "RECOMPLAUNCHER_DATA"})
+        env(key, nullptr);
+    launch("SCUS-94182");
+    check(model("crt") && artwork == "custom.png" &&
+          reload().feature_option_value("example.label", "label", "mode") == "local",
+          "standalone reopen recovers saved settings and local edits");
+}
+
+static int test_native_loading() {
+    // Exercise the folder loader through the native activation API using
+    // synthetic data only. The store controls the folder name, not the mod ID.
+    const fs::path base = fs::temp_directory_path() /
+        ("ac-mod-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!fs::create_directory(base)) return 2;
+    const auto runtime = base / "runtime";
+    const auto installed = base / "mods/installed";
+    const auto local = installed / "Folder chosen by the store/manifest.toml";
+    const auto state = runtime / "features/state.toml";
+    const auto image = base / "synthetic.bin";
+    write_bytes(image, std::vector<uint8_t>(8 * 2352, 0));
+    static std::string requested;
+    check(PSXRecompV4::mod_register_activation_plugin("example.labels", +[]() {
+        char mode[32]{};
+        check(psx_mod_current_option_value("mode", mode, sizeof mode),
+              "get the selected label mode from the committed plugin");
+        std::string feature;
+        const auto* owner = PSXRecompV4::mod_runtime_active_owner(feature);
+        check(owner && feature == "label", "active hook receives its own package and feature");
+        if (owner) requested += owner->id + ":" + mode + ";";
+    }, true), "register the test widget");
+    const std::string manifest = R"(format_version = 11
+id = "example.label"
+version = "1.0.0"
+name = "Test label"
+[[target]]
+game_id = "*"
+[[feature]]
+id = "label"
+name = "Label"
+default_enabled = true
+[[option]]
+feature = "label"
+id = "mode"
+label = "Mode"
+type = "choice"
+default = "elapsed"
+[[option.choice]]
+value = "elapsed"
+label = "Elapsed"
+[[option.choice]]
+value = "local"
+label = "Local"
+[[plugin]]
+feature = "label"
+id = "example.labels"
+netplay = "host_only"
+)";
+    write_text(local, manifest);
+    const auto launch = [&](const char* game, const char* expected) {
+        requested.clear();
+        std::string error;
+        bool ok = PSXRecompV4::mod_runtime_initialize(runtime / "mods", game, 0x80002000, {}, &error);
+        check(ok, error.c_str());
+        if (!ok) return;
+        ok = PSXRecompV4::mod_runtime_commit(image, &error);
+        check(ok, error.c_str());
+        if (!ok) return;
+        mod_runtime_activate_plugins();
+        std::string feature;
+        check(!PSXRecompV4::mod_runtime_active_owner(feature), "no package callback context leaks after activation");
+        check(requested == expected, "activation agrees with the local package and feature settings");
+    };
+    launch("SCUS-94182", "example.label:elapsed;");
+    const std::string feature = "format_version = 2\n[[feature]]\npackage_id = \"example.label\"\nid = \"label\"\n";
+    write_text(state, feature + "enabled = true\n[feature.values]\nmode = \"local\"\n");
+    launch("SLUS-00670", "example.label:local;");
+    // Folder updates and renames must preserve a user's activation preferences.
+    fs::rename(local.parent_path(), installed / "Renamed by the store");
+    auto current = installed / "Renamed by the store/manifest.toml";
+    auto newer = manifest;
+    newer.replace(newer.find("1.0.0"), 5, "1.1.0");
+    write_text(current, newer);
+    launch("SLUS-01323", "example.label:local;");
+    auto other = manifest;
+    other.replace(other.find("example.label"), 13, "example.other");
+    const auto add_on = installed / "A second mod/manifest.toml";
+    write_text(add_on, other);
+    launch("SLUS-01081", "example.label:local;example.other:elapsed;");
+    write_text(state, feature + "enabled = false\n");
+    launch("SLUS-01030", "example.other:elapsed;");
+    fs::remove(add_on);
+    launch("SLUS-01030", "");
+    write_text(state, feature + "enabled = true\n");
+    fs::remove(current);
+    launch("SCUS-94182", "");
+    // An opt-in AC1 add-on shares a profile with PP and both Master discs.
+    // Every successful commit saves the state. Returning to AC1 must recover
+    // both the explicit enable and the non-default option without a rewrite.
+    auto ac = manifest;
+    ac.replace(ac.find('*'), 1, "SCUS-94182");
+    auto opt_in = ac;
+    opt_in.replace(opt_in.find("true"), 4, "false");
+    write_text(local, opt_in);
+    write_text(state, feature + "enabled = true\n[feature.values]\nmode = \"local\"\n");
+    launch("SCUS-94182", "example.label:local;");
+    launch("SLUS-00670", "");
+    launch("SLUS-01030", "");
+    launch("SLUS-01081", "");
+    launch("SCUS-94182", "example.label:local;");
+
+    const auto refuse = [&](const char* game, const char* reason) {
+        std::string error;
+        const bool ready = PSXRecompV4::mod_runtime_initialize(
+            runtime / "mods", game, 0x80002000, image, &error);
+        check(ready, error.c_str());
+        if (!ready) return;
+        const bool accepted = PSXRecompV4::mod_runtime_commit(image, &error);
+        check(!accepted && error.find(reason) != std::string::npos, reason);
+    };
+    const auto requires_label = [](const std::string& provider) {
+        return "[[requirement]]\nfeature = \"label\"\npackage = \"" + provider +
+               "\"\nrequires_feature = \"label\"\n";
+    };
+    // A host-only display plugin cannot declare requirements. Use plain
+    // features to check that another title neither demands nor supplies one.
+    const auto ac_feature = opt_in.substr(0, opt_in.find("[[plugin]]"));
+    const auto any_feature = other.substr(0, other.find("[[plugin]]"));
+    write_text(local, ac_feature + requires_label("example.other"));
+    launch("SLUS-00670", "");
+    refuse("SCUS-94182", "requires example.other/label");
+    write_text(local, ac_feature);
+    write_text(add_on, any_feature + requires_label("example.label"));
+    refuse("SLUS-00670", "the required package targets another game");
+    fs::remove(add_on);
+
+    const char* wrong_target = "package does not target this game/image: example.label";
+    for (const char* field : {"disc_sha256", "exe_sha256"}) {
+        auto guarded = ac;
+        guarded.insert(guarded.find("[[feature]]"),
+                       std::string(field) + " = \"" + std::string(64, '0') + "\"\n");
+        write_text(local, guarded);
+        launch("SLUS-00670", "");
+        refuse("SCUS-94182", wrong_target);
+        guarded.replace(guarded.find("SCUS-94182"), 10, "*");
+        write_text(local, guarded);
+        refuse("SLUS-00670", wrong_target);
+    }
+    fs::remove(local);
+
+    // A bundled package and the original one-root PSX catalog stay strict.
+    const auto native = fs::path("example.label/1.0.0/manifest.toml");
+    write_text(runtime / "features/bundled" / native, ac);
+    refuse("SLUS-01030", wrong_target);
+    write_text(runtime / "mods/installed" / native, ac);
+    refuse("READER", wrong_target);
+
+    test_managed_overrides(base / "managed", manifest);
+    check(!fs::exists(base / "mods/state.toml") && !fs::exists(base / "mods/bundled"),
+          "settings and built-ins stay outside the local package catalog");
+    fs::remove_all(base);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     test_commands();
     if (argc > 1 && std::string(argv[1]) == "--commands-only") {
@@ -569,7 +846,7 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     if (argc > 1 && std::string(argv[1]) == "--native-loading") {
-#include "test_mod_native_loader.inc"
+        return test_native_loading();
     }
 #if defined(PSX_LAUNCHER_MOD_COMMIT_WORKER_SAFE)
     const fs::path root = fs::temp_directory_path() / "psxrecomp-mod-runtime-cache-test";

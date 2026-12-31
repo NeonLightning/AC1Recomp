@@ -67,7 +67,7 @@ class ArchiveTests(unittest.TestCase):
 
     def test_valid_setup_sources_and_excluded_framework_hd_catalog(self):
         self.files[SOURCE] = TEXT
-        self.files["psxrecomp/mods/builtin/packages/psx.enhancement.hd-textures/1.0.0/manifest.toml"] = 'id="psx.enhancement.hd-textures"\n'
+        self.files["psxrecomp/runtime/features/builtin/packages/psx.enhancement.hd-textures/1.0.0/manifest.toml"] = 'id="psx.enhancement.hd-textures"\n'
         self.files["psxrecomp/runtime/tests/fixtures/memcards/card1.mcd"] = b"synthetic"
         self.assertEqual(self.check(), 1)
 

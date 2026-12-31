@@ -47,6 +47,7 @@ static char s_cwd[512];
 static char s_cache_dir[512];
 static char s_captures[512];
 static int s_session_interpreted;
+static int s_mapped_job; /* Emulation thread only, cleared before returning to idle. */
 int autocompile_session_interpreted_sealed(void) { return s_session_interpreted; }
 #ifdef _WIN32
 #include "autocompile_child_env.h"
@@ -74,6 +75,42 @@ static void ac_state_store(int value) {
     __atomic_store_n(&s_state, value, __ATOMIC_SEQ_CST);
 }
 #endif
+/* A worker can just check a manifest and skip all entries. Keep the UI
+ * independent of the scheduler's busy flag. Only actual compiler starts or
+ * a freshly published module warrant an in-game build notification. */
+#ifdef _WIN32
+static volatile LONG s_building_shard;
+static void shard_work_set(int value) {
+    InterlockedExchange(&s_building_shard, (LONG)value);
+}
+int autocompile_has_work(void) {
+    return (int)InterlockedCompareExchange(&s_building_shard, 0, 0);
+}
+#else
+static int s_building_shard;
+static void shard_work_set(int value) {
+    __atomic_store_n(&s_building_shard, value, __ATOMIC_RELEASE);
+}
+int autocompile_has_work(void) {
+    return __atomic_load_n(&s_building_shard, __ATOMIC_ACQUIRE);
+}
+#endif
+
+// The emulation thread can wait on a real external build at mission
+// entry, but AC_DONE itself needs its normal host-boundary poll.
+int autocompile_work_running(void) {
+    return ac_state_load() == AC_RUNNING && autocompile_has_work();
+}
+
+static void recognize_shard_work(const char *line) {
+    if (strncmp(line, "  compile: ", sizeof("  compile: ") - 1) == 0 ||
+        strncmp(line, "  compile (tcc): ", sizeof("  compile (tcc): ") - 1) == 0 ||
+        strncmp(line, "PSX_SHARD_PUBLISHED ", sizeof("PSX_SHARD_PUBLISHED ") - 1) == 0 ||
+        (strncmp(line, "  compiling ", sizeof("  compiling ") - 1) == 0 &&
+         strstr(line, " overlay units with ")))
+        shard_work_set(1);
+}
+
 static uint32_t     s_runs      = 0;
 static uint32_t     s_fails     = 0;
 static uint32_t     s_rescans   = 0;
@@ -487,6 +524,7 @@ static void publish_parse_locked(const char *buf, int n) {
         if (c == '\r') continue;
         if (c == '\n') {
             s_child_line[s_child_line_len] = '\0';
+            recognize_shard_work(s_child_line);
             if (s_child_line_overflow) {
                 s_publish_parse_fail_run++;
             } else {
@@ -609,8 +647,10 @@ static DWORD WINAPI publish_prepare_thread_main(LPVOID unused) {
             s_publish_ready_highwater = s_publish_ready_count;
         LeaveCriticalSection(&s_out_lock);
     }
+    EnterCriticalSection(&s_out_lock);
     if (!s_publish_stop)
         ac_state_store(AC_DONE);
+    LeaveCriticalSection(&s_out_lock);
     return 0;
 }
 
@@ -1231,15 +1271,114 @@ int autocompile_toolchain_available(void) {
     return found;
 }
 
-static int autocompile_request_impl(void);
+static int autocompile_request_impl(const char *const *mission);
 int autocompile_request(void) {
     const uint64_t span_t0 = host_span_begin();
-    int started = autocompile_request_impl();
+    int started = autocompile_request_impl(NULL);
     if (started) host_span_end(HSPAN_AC_REQUEST, span_t0, 0);
     return started;
 }
 
-static int autocompile_request_impl(void) {
+// Use the regular compiler's scheduler, watcher, process group, rescan
+// and shutdown. A mapped request may never overwrite a running capture.
+int autocompile_request_mission(const char *python, const char *script,
+                                const char *project, const char *runtime,
+                                unsigned request, int combat_only, unsigned revision) {
+    if (!python || !script || !project || !runtime || request>50) return 0;
+    const char* title;
+    if (revision==12) {
+        if (request>17 && (request<21 || request>33)) return 0;
+        title="project-phantasma";
+    } else if (revision==13 || revision==14) {
+        if (request>32 || (revision==14 && request && request<21)) return 0;
+        title="master-of-arena";
+    } else {
+        if ((revision!=10 && revision!=11) || (revision==11 && request) ||
+            request==16 || request==29 || request==39) return 0;
+        title="armored-core";
+    }
+    char number[12];
+    snprintf(number, sizeof number, "%u", request);
+    const char *args[] = {python, "-I", "-B", "-u",
+#ifdef _WIN32
+                          "-X", "utf8",
+#endif
+                          script, "--project-root", project, "--runtime-dir", runtime,
+                          "--game", title, "--scope", "mapped", "--mode", combat_only ? "combat" : "load",
+                          "--mission", number, NULL};
+    return autocompile_request_impl(args);
+}
+int autocompile_running(void) { return ac_state_load() == AC_RUNNING; }
+
+#ifdef _WIN32
+static void stop_windows_compiler(void);
+
+/* Launch the packaged interpreter directly, just like execv on POSIX. The
+ * four path arguments are UTF-8. Quotes cannot occur in a Windows path.
+ * Double trailing backslashes before the closing quote for the CRT parser.
+ * A shell would expand percent signs even inside quoted arguments. */
+static BOOL spawn_windows_mission(const char *const *args, DWORD flags,
+                                  char *env, const STARTUPINFOEXA *redirect,
+                                  PROCESS_INFORMATION *pi) {
+    WCHAR app[sizeof s_cmd], line[sizeof s_cmd], cwd[sizeof s_cwd];
+    const int cap = (int)(sizeof line / sizeof *line);
+    int used = 0;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, args[0], -1, app, cap))
+        return FALSE;
+    if (!((app[0] && app[1] == L':' && (app[2] == L'\\' || app[2] == L'/')) ||
+          (app[0] == L'\\' && app[1] == L'\\'))) return FALSE;
+    /* The configured cwd is the existing narrow Windows path, as used
+     * by CreateProcessA for an ordinary capture. */
+    if (s_cwd[0] && !MultiByteToWideChar(CP_ACP, 0, s_cwd, -1, cwd, (int)sizeof s_cwd))
+        return FALSE;
+    for (; *args; ++args) {
+        if (!**args || strpbrk(*args, "\"\r\n") || cap - used < 4) return FALSE;
+        if (used) line[used++] = L' ';
+        line[used++] = L'"';
+        int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, *args, -1,
+                                    line + used, cap - used);
+        if (!n) return FALSE;
+        used += n - 1;
+        int tail = 0;
+        while (line[used - tail - 1] == L'\\') ++tail;
+        if (cap - used < tail + 2) return FALSE;
+        while (tail-- > 0) line[used++] = L'\\';
+        line[used++] = L'"';
+    }
+    line[used] = 0;
+    STARTUPINFOEXW si = {0};
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = redirect->StartupInfo.dwFlags;
+    si.StartupInfo.hStdOutput = redirect->StartupInfo.hStdOutput;
+    si.StartupInfo.hStdError = redirect->StartupInfo.hStdError;
+    si.lpAttributeList = redirect->lpAttributeList;
+    /* ac_child_environment supplies an ANSI environment block. */
+    return CreateProcessW(app, line, NULL, NULL, TRUE, flags, env,
+                          s_cwd[0] ? cwd : NULL, &si.StartupInfo, pi);
+}
+#endif
+
+int autocompile_cancel_mission(void) {
+    if (!s_mapped_job || ac_state_load() == AC_IDLE) return 0;
+#ifdef _WIN32
+    if (!s_watch_thread || !s_job) return 0;
+    /* Join before rescanning. The preparer may be waiting on the owner
+     * to drain a full queue, so stop the pipeline before either join. */
+    stop_windows_compiler();
+    ac_state_store(AC_DONE);
+#else
+    if (!s_watch_thread_live) return 0;
+    /* The watcher accounts the child only after every writer has closed
+     * its pipe. Leave the one completed-cache rescan to the normal poll. */
+    posix_kill_child_tree();
+    pthread_join(s_watch_thread, NULL);
+    s_watch_thread_live = 0;
+#endif
+    autocompile_poll_main();
+    return 1;
+}
+
+static int autocompile_request_impl(const char *const *mission) {
     if (s_session_interpreted) return 0;
     /* DONE owns an unconsumed cache rescan/result. Only the emulation-thread
      * poll may return it to IDLE; never overwrite it with another child. */
@@ -1247,6 +1386,7 @@ static int autocompile_request_impl(void) {
     if (s_retry_not_before_ms &&
         autocompile_now_ms() < s_retry_not_before_ms) return 0;
 #ifdef _WIN32
+    if (mission && !s_cache_dir[0]) return 0;
     /* IDLE should imply empty queues; discard defensively so a prior aborted
      * run can never leak a speculative module reference into the next one. */
     if (!publish_discard_all()) return 0;
@@ -1268,6 +1408,7 @@ static int autocompile_request_impl(void) {
     s_child_line_overflow = 0;
     s_out_len = 0;
     s_exit_code = -1;
+    shard_work_set(0);
     s_shard_ok = s_shard_fail = s_shard_skipped = 0;
     s_shard_result_seen = 0;
     s_pending_error[0] = '\0';
@@ -1278,14 +1419,11 @@ static int autocompile_request_impl(void) {
     if (!CreatePipe(&rd, &wr, &sa, 0)) return 0;
     SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
 
-    /* Pin the WRITE cache + READ captures to the loader's canonical locations.
-     * Set on the PARENT env so the child (CreateProcessA lpEnvironment=NULL =>
-     * inherit) sees them; compile_overlays.py / coverage_vault.py prefer these
-     * over any CLI --out-dir/--captures, so the cache can never drift from where
-     * the loader reads. This is THE fix for the read/write-location divergence. */
-    if (s_cache_dir[0]) SetEnvironmentVariableA("PSX_OVERLAY_CACHE_DIR", s_cache_dir);
-    if (s_captures[0])  SetEnvironmentVariableA("PSX_OVERLAY_CAPTURES",  s_captures);
-    SetEnvironmentVariableA("PSX_OVERLAY_LIVE_AUTOCOMPILE", "1");
+    /* Pin the loader's canonical locations before copying the child
+     * environment. The overlay compiler prefers these to CLI paths. */
+    BOOL pinned = !s_cache_dir[0] || SetEnvironmentVariableA("PSX_OVERLAY_CACHE_DIR", s_cache_dir);
+    if (s_captures[0] && !SetEnvironmentVariableA("PSX_OVERLAY_CAPTURES", s_captures)) pinned = FALSE;
+    if (!SetEnvironmentVariableA("PSX_OVERLAY_LIVE_AUTOCOMPILE", "1")) pinned = FALSE;
     /* Pin the FLAVOR the same way: the tool's --flavor defaults to 0 (play),
      * so an instrumented (flavor 2) runtime spawned a compile whose shards it
      * could never load — the loader's flavor guard rejected them and EVERY
@@ -1294,14 +1432,19 @@ static int autocompile_request_impl(void) {
     {
         char flavor_buf[16];
         snprintf(flavor_buf, sizeof flavor_buf, "%d", (int)PSX_OVERLAY_FLAVOR);
-        SetEnvironmentVariableA("PSX_OVERLAY_FLAVOR", flavor_buf);
+        if (!SetEnvironmentVariableA("PSX_OVERLAY_FLAVOR", flavor_buf)) pinned = FALSE;
     }
     /* And the ARCHITECTURE: shards must be this runtime's "<os>-<arch>"
      * (overlay_loader.h), whatever the Python or the compiler binary runs as.
      * On Windows the bundled Python, MinGW gcc and tcc are all x64, so this
      * names what the tool derives anyway; on macOS it is what makes an x64
      * runtime under Rosetta get x86_64 shards from an arm64-only clang. */
-    SetEnvironmentVariableA("PSX_OVERLAY_ARCH_ABI", PSX_OVERLAY_ARCH_ABI);
+    if (!SetEnvironmentVariableA("PSX_OVERLAY_ARCH_ABI", PSX_OVERLAY_ARCH_ABI)) pinned = FALSE;
+    if (mission && !pinned) {
+        CloseHandle(wr); CloseHandle(rd);
+        autocompile_note_failure();
+        return 0;
+    }
 
     /* cmd.exe /C resolves the command via PATH and supports the relative
      * paths in the configured line (cwd = project root). The WHOLE command is
@@ -1313,7 +1456,7 @@ static int autocompile_request_impl(void) {
      * never happened). With the outer quotes cmd strips exactly those two and
      * executes the inner command verbatim. */
     char full[sizeof(s_cmd) + 32];   /* grows with s_cmd: the wrapper must never be the new truncation point */
-    snprintf(full, sizeof(full), "cmd.exe /C \"%s\"", s_cmd);
+    if (!mission) snprintf(full, sizeof(full), "cmd.exe /C \"%s\"", s_cmd);
 
     STARTUPINFOEXA si;
     memset(&si, 0, sizeof(si));
@@ -1352,9 +1495,8 @@ static int autocompile_request_impl(void) {
     memset(&pi, 0, sizeof(pi));
     /* Kill-on-close job for the whole compile tree. Created before the child
      * and assigned while the child is still SUSPENDED, so cmd.exe cannot spawn
-     * python/gcc grandchildren outside the job. If job setup fails (rare),
-     * proceed without it — the shutdown path still terminates the direct
-     * child; only crash-orphan protection is lost. */
+     * python/gcc grandchildren outside the job. Only ordinary capture
+     * commands have a fallback if job assignment is unavailable. */
     HANDLE job = CreateJobObjectA(NULL, NULL);
     if (job) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
@@ -1380,10 +1522,12 @@ static int autocompile_request_impl(void) {
         autocompile_note_failure();
         return 0;
     }
-    BOOL ok = CreateProcessA(NULL, full, NULL, NULL, TRUE,
-                             CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS |
-                                 CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
-                             child_env, s_cwd[0] ? s_cwd : NULL, &si.StartupInfo, &pi);
+    const DWORD flags = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS |
+                        CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT;
+    BOOL ok = mission
+        ? (job && spawn_windows_mission(mission, flags, child_env, &si, &pi))
+        : CreateProcessA(NULL, full, NULL, NULL, TRUE, flags,
+                         child_env, s_cwd[0] ? s_cwd : NULL, &si.StartupInfo, &pi);
     DeleteProcThreadAttributeList(si.lpAttributeList);
     HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
     free(child_env);
@@ -1398,7 +1542,18 @@ static int autocompile_request_impl(void) {
         CloseHandle(job);
         job = NULL;
     }
-    ResumeThread(pi.hThread);
+    /* An on-load timeout must also stop the compiler's descendants.
+     * Keep an unassigned mapped child suspended until it is terminated. */
+    if ((mission && !job) || ResumeThread(pi.hThread) == (DWORD)-1) {
+        TerminateProcess(pi.hProcess, ERROR_CANCELLED);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        if (job) CloseHandle(job);
+        CloseHandle(rd);
+        autocompile_note_failure();
+        return 0;
+    }
     CloseHandle(pi.hThread);
 
     WatchCtx *ctx = (WatchCtx *)HeapAlloc(GetProcessHeap(), 0, sizeof(*ctx));
@@ -1455,6 +1610,7 @@ static int autocompile_request_impl(void) {
         autocompile_note_failure();
         return 0;
     }
+    s_mapped_job = mission != NULL;
     return 1;
 #else
     pthread_mutex_lock(&s_out_lock);
@@ -1463,6 +1619,7 @@ static int autocompile_request_impl(void) {
     s_child_line_len = 0;
     s_child_line_overflow = 0;
     s_out_len = 0;
+    shard_work_set(0);
     s_shard_ok = s_shard_fail = s_shard_skipped = 0;
     s_shard_result_seen = 0;
     s_pending_error[0] = '\0';
@@ -1511,7 +1668,8 @@ static int autocompile_request_impl(void) {
         }
         (void)dup2(fds[1], 1);
         (void)dup2(fds[1], 2);
-        execl("/bin/sh", "sh", "-c", s_cmd, (char *)NULL);
+        if (mission) execv(mission[0], (char *const *)mission);
+        else execl("/bin/sh", "sh", "-c", s_cmd, (char *)NULL);
         _exit(127);
     }
     (void)setpgid(pid, pid);   /* both sides set it: no window for the kill */
@@ -1548,6 +1706,7 @@ static int autocompile_request_impl(void) {
         autocompile_note_failure();
         return 0;
     }
+    s_mapped_job = mission != NULL;
     s_watch_thread_live = 1;
     return 1;
 #endif
@@ -1665,6 +1824,7 @@ void autocompile_poll_main(void) {
         s_units_skipped_total += s_shard_skipped;
         s_runs_with_result++;
     }
+    s_mapped_job = 0;
     ac_state_store(AC_IDLE);
     /* Direct markers minimize handoff latency, then one idempotent batch-end
      * rescan makes every successfully published artifact visible to additive
@@ -1701,10 +1861,8 @@ static void account_run_at_quit(int state_at_quit) {
     }
 }
 
-void autocompile_shutdown(void) {
 #ifdef _WIN32
-    if (!s_out_lock_init) return;   /* never configured — nothing to stop */
-    const int state_at_quit = ac_state_load();
+static void stop_windows_compiler(void) {
     /* Halt the pipeline first so the preparer can never START another
      * LoadLibrary; one already in flight is waited out below (terminating a
      * thread that holds the Windows loader lock can deadlock ExitProcess). */
@@ -1740,19 +1898,24 @@ void autocompile_shutdown(void) {
     /* Both workers are joined and this is the emulation thread, so nothing is
      * preparing or committing: the discard cannot be refused. */
     (void)publish_discard_all();
-    account_run_at_quit(state_at_quit);
-    ac_state_store(AC_IDLE);
-#else
+}
+#endif
+
+void autocompile_shutdown(void) {
     if (!s_out_lock_init) return;   /* never configured — nothing to stop */
     const int state_at_quit = ac_state_load();
+#ifdef _WIN32
+    stop_windows_compiler();
+#else
     posix_kill_child_tree();
     if (s_watch_thread_live) {
         pthread_join(s_watch_thread, NULL);
         s_watch_thread_live = 0;
     }
-    account_run_at_quit(state_at_quit);
-    ac_state_store(AC_IDLE);
 #endif
+    account_run_at_quit(state_at_quit);
+    s_mapped_job = 0;
+    ac_state_store(AC_IDLE);
 }
 
 /* Minimal JSON string escaper for the output tail. */

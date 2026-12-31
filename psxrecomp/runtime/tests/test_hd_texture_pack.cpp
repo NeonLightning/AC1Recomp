@@ -531,6 +531,28 @@ void test_bounded_async_decode(Fixture& fixture) {
     hd_texture_pixels_release(&pixels);
 }
 
+void test_preload_read_limit() {
+    namespace tp = psx_texpreload;
+    const std::string file = std::string(4096, 'a') + std::string(4096, 'b');
+    tp::Budget budget(128);
+    std::vector<uint8_t> encoded;
+    for (size_t bytes : {256u, 128u, 0u}) {
+        std::istringstream stream(file);
+        auto result = tp::read_candidate(stream, file.size(), budget, 512, encoded,
+            [bytes](const auto&) { return bytes; });
+        if (bytes > 128)
+            check(result == tp::kOverBudget && stream.tellg() == 4096,
+                  "over-budget preload reads only the header prefix");
+        else
+            check(result == tp::kPending && std::string(encoded.begin(), encoded.end()) == file,
+                  "fitting and inconclusive header probes retain the full payload");
+    }
+    std::istringstream short_file(file.substr(0, 4100));
+    check(tp::read_candidate(short_file, file.size(), budget, 512, encoded,
+                             [](const auto&) { return 0u; }) == tp::kFailed,
+          "truncated payload fails after a short header probe");
+}
+
 void test_bounded_preload(Fixture& fixture) {
     namespace tp = psx_texpreload;
     {
@@ -613,6 +635,7 @@ int main() {
     test_wrapping(fixture);
     test_ambiguity_fallback();
     test_bounded_async_decode(fixture);
+    test_preload_read_limit();
     test_bounded_preload(fixture);
 
     if (failures) {

@@ -1,0 +1,29 @@
+format_version = 11
+id = "example.solstice-back-left"
+name = "Solstice Left Back Weapon"
+author = "NeonLightning"
+version = "1.0.0"
+description = "A long left shoulder cannon and a compact auxiliary launcher."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SCUS-94182"
+
+[[target]]
+game_id = "SLUS-00670"
+
+[[target]]
+game_id = "SLUS-01030"
+
+[[feature]]
+id = "solstice-back-left"
+name = "Solstice Left Back Weapon"
+group = "Appearance"
+description = "Changes compatible weapon sections on the player's left back mount."
+default_enabled = true
+
+[[plugin]]
+feature = "solstice-back-left"
+id = "ac.model.parts.v1"
+netplay = "host_only"

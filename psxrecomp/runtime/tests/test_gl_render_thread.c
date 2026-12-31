@@ -70,6 +70,7 @@ static int g_prim_id;
 static int g_bg_full;
 int psx_ws_prim_in_backdrop(void){return (g_prim_id % 3) == 0;}
 int psx_ws_prim_is_tagged(void){return (g_prim_id % 5) == 0;}
+int gpu_ac_world_packet(void){return 0;}
 int gpu_ws_nw_flat_backdrop_enabled(void){return 0;}
 int gpu_ws_background_requires_full_composite(void){return g_bg_full;}
 int g_ws_tex_edge_pct=0;

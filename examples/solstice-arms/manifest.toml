@@ -1,0 +1,29 @@
+format_version = 11
+id = "example.solstice-arms"
+name = "Solstice Arms"
+author = "NeonLightning"
+version = "1.0.0"
+description = "Swept shoulders, layered arm guards and a left gauntlet."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SCUS-94182"
+
+[[target]]
+game_id = "SLUS-00670"
+
+[[target]]
+game_id = "SLUS-01030"
+
+[[feature]]
+id = "solstice-arms"
+name = "Solstice Arms"
+group = "Appearance"
+description = "Changes both shoulders and arms, including the separate left hand."
+default_enabled = true
+
+[[plugin]]
+feature = "solstice-arms"
+id = "ac.model.parts.v1"
+netplay = "host_only"

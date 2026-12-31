@@ -8,6 +8,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <utility>
 #include <vector>
 
 // libchdr cdrom.h lacks C++ linkage guards.
@@ -19,8 +21,13 @@ class GameDisc : public PS1::ISOReader {
     static constexpr uint32_t sector = 2352;
     struct Span { uint32_t start, ref; };
     struct Cache { uint32_t tag = UINT32_MAX; uint8_t bytes[sector]; };
-    std::vector<Span> spans;
-    std::vector<uint8_t> literals;
+    // Share only the verified immutable delta. Each drive, including the
+    // read-ahead worker, owns its own seek position and sector cache.
+    struct Delta {
+        std::vector<Span> spans;
+        std::vector<uint8_t> literals;
+    };
+    std::shared_ptr<const Delta> patch;
     std::vector<Cache> cache;
 
     static std::string digest(psx_sha256_ctx& ctx) {
@@ -131,8 +138,7 @@ class GameDisc : public PS1::ISOReader {
             const bool compressedAC = patchPrefix == ac11 &&
                 PSXRecompV4::path_has_extension_ci(GetBinPath(), ".chd");
             cache.resize(compressedAC ? 16384 : 256);
-            spans.swap(map);
-            literals.swap(pool);
+            patch = std::make_shared<Delta>(Delta{std::move(map),std::move(pool)});
             std::fprintf(stderr, "Undub active: %s\n", disc.file);
             return true;
         }
@@ -167,7 +173,7 @@ private:
     uint32_t firstVoice = 0, endVoice = 0;
     void identifyVoices() {
         const auto bytes = GetSectorCount() * uint64_t(sector);
-        const bool live = !spans.empty();
+        const bool live = bool(patch);
         if (bytes == 526419936 && (live || fingerprint() == acUndub)) {
             firstVoice = 43596; endVoice = 72764;
         } else if (bytes == 461544720 && (live || fingerprint() ==
@@ -183,8 +189,7 @@ private:
     }
 public:
     bool Open(const char* path) {
-        spans.clear();
-        literals.clear();
+        patch.reset();
         cache.clear();
         originalAC = false;
         firstVoice = endVoice = 0;
@@ -196,12 +201,23 @@ public:
         return true;
     }
 
+    bool liveUndub() const { return bool(patch); }
+
+    // Used on a new private handle only. The owner stops its worker before
+    // changing the mount. No patch files are reopened in the background.
+    bool openReadAhead(const std::string& path, const GameDisc& mounted) {
+        if (!ISOReader::Open(path) || GetBinPath()!=mounted.GetBinPath()) return false;
+        patch=mounted.patch;
+        originalAC=mounted.originalAC;
+        if (patch) cache.resize(256);
+        return true;
+    }
     uint32_t GetSectorCount() {
-        return spans.empty() ? ISOReader::GetSectorCount() : spans.back().start / sector;
+        return !patch ? ISOReader::GetSectorCount() : patch->spans.back().start / sector;
     }
 
     bool ReadSector(uint32_t lba, uint8_t* out) {
-        if (spans.empty()) return ISOReader::ReadSector(lba, out);
+        if (!patch) return ISOReader::ReadSector(lba, out);
         uint8_t raw[sector];
         if (!ReadRawSector(lba, raw)) return false;
         std::memcpy(out, raw + 24, 2048);
@@ -209,7 +225,7 @@ public:
     }
 
     bool ReadRawSector(uint32_t lba, uint8_t* out) {
-        if (spans.empty()) return ISOReader::ReadRawSector(lba, out);
+        if (!patch) return ISOReader::ReadRawSector(lba, out);
         if (lba >= GetSectorCount()) return false;
         if (originalAC) {
             // Preserve COPY.TXT, SYSTEM.CNF and the original executable.
@@ -229,6 +245,8 @@ public:
         uint8_t* raw = out;
         uint32_t pos = lba * sector;
         const uint32_t end = pos + sector;
+        const auto& spans=patch->spans;
+        const auto& literals=patch->literals;
         auto it = std::upper_bound(spans.begin(), spans.end(), pos,
             [](uint32_t p, const Span& span) { return p < span.start; }) - 1;
         while (pos < end) {

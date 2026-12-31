@@ -126,6 +126,12 @@ void preload(const fs::path& root) {
               r.requested == 1 && r.bytes == 16*4*4 && r.failed == 0,"preload decodes the pack");
         DuckTextureMatch match{};
         check(duck_texture_pack_match(pack.get(),&q,&match) == HD_TEXTURE_LOOKUP_FOUND,"preloaded fixture matches");
+        DuckTextureMatch layers[]{match, match};
+        check(duck_texture_pack_uniform_scale(pack.get(),layers,2),"same-scale pinned layers");
+        layers[1].source_width = 4;
+        check(!duck_texture_pack_uniform_scale(pack.get(),layers,2),"different scales require composition");
+        layers[1].source_width = 7;
+        check(!duck_texture_pack_uniform_scale(pack.get(),layers,2),"fractional scales require composition");
         DuckTexturePixels pixels{};
         check(duck_texture_pack_acquire_decoded(pack.get(),match.entry_id,&pixels) == HD_TEXTURE_LOOKUP_FOUND &&
               pixels.width == 16,"preloaded image is resident without a decode request");
@@ -149,6 +155,7 @@ void preload(const fs::path& root) {
         check(duck_texture_pack_match(pack.get(),&q,&match) == HD_TEXTURE_LOOKUP_FOUND,"capped fixture matches");
         DuckTexturePixels pixels = decoded(pack.get(),match.entry_id);
         check(pixels.width == 16,"an image the preload skipped decodes on demand");
+        check(!duck_texture_pack_uniform_scale(pack.get(),&match,1),"evictable layer keeps the fallback");
         duck_texture_pixels_release(&pixels);
     }
     {   /* Injected worker failure: caught, reported, image left to the async path. */

@@ -233,6 +233,7 @@ struct WsViewAnchor;
 int gpu_ws_bg2d_get_view(unsigned layer, struct WsViewAnchor *view);
 void gpu_ws_set_auto_ui_squash(int on);
 void gpu_ws_set_ac_hud(int on);
+int gpu_ac_world_packet(void);
 /* [widescreen] auto_ui_anchor = "in_place": each UI run squashes about its own
  * centre rather than an edge/centre third (default "edges"). */
 void gpu_ws_set_auto_ui_in_place(int on);

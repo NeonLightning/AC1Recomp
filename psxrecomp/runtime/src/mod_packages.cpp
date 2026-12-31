@@ -1,5 +1,7 @@
 #include "psx_path_utf8.h"
 #include "mod_packages.h"
+#include "mod_semver.hpp"
+#include "ac_pack_paths.hpp"
 #include "host_launch_timing.h"
 
 #include "crc32.h"
@@ -48,6 +50,7 @@ std::map<std::string, MediaPreparer>& media_preparers() {
 struct RegisteredPlugin {
     void (*savestate)(void) = nullptr;
     PSXModActivationCallback activation = nullptr;
+    bool multi_owner = false;
     PSXModActivationCallback session_reset = nullptr;
     PSXModVBlankCallback vblank = nullptr;
     PSXModPCMCallback pcm = nullptr;
@@ -71,14 +74,7 @@ void set_error(std::string* out, const std::string& value) {
     if (out) *out = value;
 }
 
-bool valid_id(const std::string& value) {
-    if (value.empty() || value.size() > 96) return false;
-    for (unsigned char c : value) {
-        if (!(std::islower(c) || std::isdigit(c) || c == '.' || c == '-' || c == '_'))
-            return false;
-    }
-    return value.front() != '.' && value.back() != '.';
-}
+using ModVersions::valid_id;
 
 bool valid_sha256(const std::string& value) {
     return value.size() == 64 &&
@@ -209,54 +205,9 @@ std::string hex_bytes(const std::vector<uint8_t>& bytes) {
     return out.str();
 }
 
-struct SemVer {
-    int64_t major = 0, minor = 0, patch = 0;
-    std::string suffix;
-    bool valid = false;
-};
-
-SemVer parse_semver(const std::string& text) {
-    SemVer out;
-    std::string core = text;
-    const size_t dash = core.find('-');
-    if (dash != std::string::npos) {
-        out.suffix = core.substr(dash + 1);
-        core.resize(dash);
-    }
-    std::array<int64_t*, 3> parts = {&out.major, &out.minor, &out.patch};
-    size_t at = 0;
-    for (size_t i = 0; i < parts.size(); ++i) {
-        const size_t end = core.find('.', at);
-        const std::string token = core.substr(at, end == std::string::npos ? end : end - at);
-        if (token.empty() ||
-            !std::all_of(token.begin(), token.end(), [](unsigned char c) { return std::isdigit(c); }))
-            return out;
-        try {
-            *parts[i] = std::stoll(token);
-        } catch (...) {
-            return out;
-        }
-        if (end == std::string::npos) {
-            if (i != 2) return out;
-            at = core.size();
-        } else {
-            at = end + 1;
-        }
-    }
-    if (at != core.size()) return out;
-    out.valid = true;
-    return out;
-}
-
-int compare_semver(const std::string& a, const std::string& b) {
-    const SemVer av = parse_semver(a), bv = parse_semver(b);
-    if (!av.valid || !bv.valid) return a.compare(b);
-    if (av.major != bv.major) return av.major < bv.major ? -1 : 1;
-    if (av.minor != bv.minor) return av.minor < bv.minor ? -1 : 1;
-    if (av.patch != bv.patch) return av.patch < bv.patch ? -1 : 1;
-    if (av.suffix.empty() != bv.suffix.empty()) return av.suffix.empty() ? 1 : -1;
-    return av.suffix.compare(bv.suffix);
-}
+using ModVersions::SemVer;
+using ModVersions::parse_semver;
+using ModVersions::compare_semver;
 
 bool version_satisfies(const std::string& actual, const std::string& requirement) {
     if (requirement.empty() || requirement == "*") return true;
@@ -1528,11 +1479,13 @@ void mod_clear_builtin_resolvers_for_tests() {
     builtin_resolvers().clear();
 }
 
-bool mod_register_activation_plugin(const std::string& id, void (*callback)(void)) {
+bool mod_register_activation_plugin(const std::string& id, void (*callback)(void),
+                                    bool multi_owner) {
     if (!valid_id(id) || !callback) return false;
     RegisteredPlugin& plugin = registered_plugins()[id];
     if (plugin.activation) return false;
     plugin.activation = callback;
+    plugin.multi_owner = multi_owner;
     return true;
 }
 
@@ -1799,12 +1752,15 @@ bool strip_developer_features(ModPackage& package) {
 
 } // namespace
 
-ModPackageManager::ModPackageManager(fs::path mods_root) : root_(std::move(mods_root)) {}
+ModPackageManager::ModPackageManager(fs::path mods_root) { set_root(std::move(mods_root)); }
 
-void ModPackageManager::set_root(fs::path mods_root) {
+void ModPackageManager::set_root(fs::path mods_root, const fs::path& project) {
     root_ = std::move(mods_root);
+    features_ = project.empty() ? root_ : project / "features";
+    packs_ = project.empty() ? root_ : root_.parent_path() / "replacements";
     packages_.clear();
     selections_.clear();
+    session_overrides_.clear();
     sources_.clear();
     generated_resource_defaults_.clear();
 }
@@ -2916,51 +2872,52 @@ void ModPackageManager::migrate_legacy_root() {
 bool ModPackageManager::scan_root(const fs::path& packages_root,
                                   ModPackageOrigin origin, std::string* error) {
     std::error_code ec;
-    if (!fs::exists(packages_root, ec)) return true;
-    for (const fs::directory_entry& id_dir : fs::directory_iterator(packages_root, ec)) {
-        if (ec) break;
-        if (!id_dir.is_directory()) continue;
-        for (const fs::directory_entry& version_dir : fs::directory_iterator(id_dir.path(), ec)) {
-            if (ec) break;
-            if (!version_dir.is_directory()) continue;
-            const fs::path manifest = version_dir.path() / "manifest.toml";
-            if (!fs::exists(manifest)) continue;
-            ModPackage package;
-            std::string parse_error;
-            if (!read_manifest(manifest, package, &parse_error)) {
-                /* A package that cannot be parsed must say so. Silently
-                 * skipping it leaves a mod author with a mod that simply does
-                 * not exist and nothing anywhere explaining why. */
-                scan_errors_.push_back(manifest.string() + ": " + parse_error);
-                continue;
-            }
-            if (package.id != id_dir.path().filename().string() ||
-                package.version != version_dir.path().filename().string()) {
-                scan_errors_.push_back(
-                    manifest.string() +
-                    ": package path does not match manifest id/version");
-                continue;
-            }
-            if (std::find(disabled_packages_.begin(), disabled_packages_.end(), package.id) != disabled_packages_.end())
-                continue;
-            if (!developer_channel_ && !strip_developer_features(package)) {
-                /* Every feature was developer-channel, so on this build the
-                 * package has nothing to offer. Not an error: it is the
-                 * intended outcome of shipping without them. */
-                continue;
-            }
-            package.origin = origin;
-            if (origin == ModPackageOrigin::Installed) {
-                const auto existing = packages_.find(package.id);
-                package.shadows_bundled =
-                    existing != packages_.end() &&
-                    std::any_of(existing->second.begin(), existing->second.end(),
-                                [](const std::pair<const std::string, ModPackage>& e) {
-                                    return e.second.origin == ModPackageOrigin::Bundled;
-                                });
-            }
-            packages_[package.id][package.version] = std::move(package);
+    const bool local = origin == ModPackageOrigin::Installed && features_ != root_;
+    for (const auto& manifest : ModVersions::manifests(packages_root, local, ec)) {
+        ModPackage package;
+        std::string parse_error;
+        if (!read_manifest(manifest, package, &parse_error)) {
+            /* A package that cannot be parsed must say so. Silently
+             * skipping it leaves a mod author with a mod that simply does
+             * not exist and nothing anywhere explaining why. */
+            scan_errors_.push_back(manifest.string() + ": " + parse_error);
+            continue;
         }
+        if (!ModVersions::matches_folder(packages_root, manifest, package.id, package.version)) {
+            scan_errors_.push_back(
+                manifest.string() +
+                ": package path does not match manifest id/version");
+            continue;
+        }
+        if (std::find(disabled_packages_.begin(), disabled_packages_.end(), package.id) != disabled_packages_.end())
+            continue;
+        if (!developer_channel_ && !strip_developer_features(package)) {
+            /* Every feature was developer-channel, so on this build the
+             * package has nothing to offer. Not an error: it is the
+             * intended outcome of shipping without them. */
+            continue;
+        }
+        package.origin = origin;
+        if (origin == ModPackageOrigin::Installed) {
+            const auto existing = packages_.find(package.id);
+            package.shadows_bundled =
+                existing != packages_.end() &&
+                std::any_of(existing->second.begin(), existing->second.end(),
+                            [](const std::pair<const std::string, ModPackage>& e) {
+                                return e.second.origin == ModPackageOrigin::Bundled;
+                            });
+            if (features_ != root_ && package.shadows_bundled) {
+                scan_errors_.push_back(manifest.string() +
+                    ": local mods cannot override a built-in feature");
+                continue;
+            }
+        }
+        auto& versions = packages_[package.id];
+        if (local && versions.count(package.version)) {
+            scan_errors_.push_back(manifest.string() + ": duplicate installed package version");
+            continue;
+        }
+        versions[package.version] = std::move(package);
     }
     if (ec) {
         set_error(error, "cannot scan packages: " + ec.message());
@@ -2972,10 +2929,8 @@ bool ModPackageManager::scan_root(const fs::path& packages_root,
 bool ModPackageManager::scan(std::string* error) {
     packages_.clear();
     scan_errors_.clear();
-    migrate_legacy_root();
-    /* Bundled first, then installed: an installed package of the same id and
-     * version deliberately shadows the build-staged one, and records that it
-     * did so, rather than the two racing on directory-iteration order. */
+    if (features_ == root_) migrate_legacy_root();
+    // Scan built-ins first so the separate user catalog cannot shadow them.
     if (!scan_root(bundled_root(), ModPackageOrigin::Bundled, error)) return false;
     if (!scan_root(installed_root(), ModPackageOrigin::Installed, error)) return false;
     return true;
@@ -3005,9 +2960,10 @@ bool ModPackageManager::set_quick_visible(const std::string& package,
 
 bool ModPackageManager::load_state(std::string* error) {
     selections_.clear();
+    session_overrides_.clear();
     quick_visibility_.clear();
     sources_.clear();
-    const fs::path path = root_ / "state.toml";
+    const fs::path path = state_path();
     if (!fs::exists(path)) return true;
     try {
         const toml::value cfg = toml::parse(path.string());
@@ -3098,15 +3054,66 @@ bool ModPackageManager::load_state(std::string* error) {
     }
 }
 
+void ModPackageManager::preserve_session_fields(const std::string& package,
+                                                const std::string& feature,
+                                                const char* option, const char* resource) {
+    SessionOverride saved;
+    saved.package = package;
+    saved.feature = feature;
+    if (option) saved.option = option;
+    if (resource) saved.resource = resource;
+    const auto p = selections_.find(package);
+    if (p != selections_.end()) {
+        saved.had_package = true;
+        const auto f = p->second.features.find(feature);
+        if (f != p->second.features.end()) {
+            saved.had_feature = true;
+            saved.original = f->second;
+        }
+    }
+    session_overrides_.push_back(std::move(saved));
+}
+
 bool ModPackageManager::save_state(std::string* error) const {
+    // Every save path (including live edits and Quick Mods) uses this view.
+    // Keep the running plan intact and retain edits to adjacent fields.
+    const auto* persistent = &selections_;
+    std::map<std::string, ModSelection> filtered;
+    if (!session_overrides_.empty()) {
+        filtered = selections_;
+        const auto restore = [](auto& values, const auto& original, const std::string& key) {
+            if (key.empty()) return;
+            const auto it = original.find(key);
+            if (it == original.end()) values.erase(key);
+            else values[key] = it->second;
+        };
+        for (auto it = session_overrides_.rbegin(); it != session_overrides_.rend(); ++it) {
+            auto p = filtered.find(it->package);
+            if (p == filtered.end()) continue;
+            auto& package = p->second;
+            auto f = package.features.find(it->feature);
+            if (f == package.features.end()) continue;
+            auto& feature = f->second;
+            feature.enabled = it->original.enabled;
+            feature.has_enabled = it->original.has_enabled;
+            restore(feature.values, it->original.values, it->option);
+            restore(feature.resources, it->original.resources, it->resource);
+            if (!it->had_feature && feature.values.empty() && feature.resources.empty())
+                package.features.erase(f);
+            if (!it->had_package && package.features.empty() && package.values.empty() &&
+                package.version.empty() && !package.enabled)
+                filtered.erase(p);
+        }
+        persistent = &filtered;
+    }
     std::error_code ec;
-    fs::create_directories(root_, ec);
+    fs::create_directories(features_, ec);
     if (ec) {
-        set_error(error, "cannot create mods directory: " + ec.message());
+        set_error(error, "cannot create feature settings directory: " + ec.message());
         return false;
     }
-    const fs::path temp = root_ / "state.toml.tmp";
-    const fs::path final = root_ / "state.toml";
+    const fs::path temp = features_ / "state.toml.tmp";
+    const fs::path final = state_path();
     std::ofstream out(temp, std::ios::trunc);
     if (!out) {
         set_error(error, "cannot write " + temp.string());
@@ -3123,7 +3130,7 @@ bool ModPackageManager::save_state(std::string* error) const {
         for (const auto& [id, path] : sources_)
             out << quote_toml(id) << " = " << quote_toml(path.string()) << "\n";
     }
-    for (const auto& [id, selection] : selections_) {
+    for (const auto& [id, selection] : *persistent) {
         out << "\n[[package]]\n";
         out << "id = " << quote_toml(id) << "\n";
         if (!selection.version.empty())
@@ -3140,7 +3147,7 @@ bool ModPackageManager::save_state(std::string* error) const {
                 out << key << " = " << quote_toml(value) << "\n";
         }
     }
-    for (const auto& [package_id, selection] : selections_) {
+    for (const auto& [package_id, selection] : *persistent) {
         for (const auto& [feature_id, feature] : selection.features) {
             bool enabled = feature.enabled;
             if (!feature.has_enabled) {
@@ -3231,6 +3238,11 @@ bool ModPackageManager::install_archive(const fs::path& archive,
     }
     /* Player installs land in the launcher-owned root. They must never share
      * a tree with the build-staged catalog, which every build wipes. */
+    if (features_ != root_ && fs::exists(bundled_root() / package.id)) {
+        fs::remove_all(staging, ec);
+        set_error(error, "local mods cannot override a built-in feature");
+        return false;
+    }
     const fs::path destination = installed_root() / package.id / package.version;
     if (fs::exists(destination)) {
         fs::remove_all(staging, ec);
@@ -3550,11 +3562,11 @@ bool ModPackageManager::set_generated_feature_resource_default(
         return false;
     }
     for (const auto& component : relative_path) if (component == "." || component == ".." || component.empty()) {
-        set_error(error, "generated resource default must stay relative to mods root");
+        set_error(error, "generated resource default must stay relative to the pack directory");
         return false;
     }
     std::error_code ec;
-    const auto path = fs::absolute(root_ / relative_path, ec);
+    const auto path = fs::absolute(packs_ / relative_path, ec);
     if (ec) { set_error(error, ec.message()); return false; }
     generated_resource_defaults_[{package_id, feature_id, resource_id}] = path;
     return true;
@@ -3613,11 +3625,26 @@ fs::path ModPackageManager::feature_resource_path(
         generated_resource_default(package_id, feature_id, resource_id));
 }
 
-std::map<std::string, ModSelection> ModPackageManager::effective_selections(
+// The AC titles share installed folders and preferences. Exclude only packages
+// explicitly targeting other AC titles. An unknown target, a wildcard, or any
+// target for this game still has to pass normal image and dependency checks.
+static bool other_ac_title(const ModPackageManager& manager, const ModPackage& package,
+                           const std::string& game_id) {
+    return package.origin == ModPackageOrigin::Installed &&
+           manager.feature_root() != manager.root() && AcPacks::name(game_id) &&
+           !package.targets.empty() &&
+           std::all_of(package.targets.begin(), package.targets.end(), [&](const ModTarget& t) {
+               return t.game_id != game_id && AcPacks::name(t.game_id);
+           });
+}
+
+static std::map<std::string, ModSelection> selections_for_game(
+    const ModPackageManager& manager, const std::string& game_id,
     std::vector<ModResolution::ImplicitFeature>* implicit,
     std::vector<ModResolution::Diagnostic>* diagnostics,
-    std::vector<std::string>* errors) const {
-    std::map<std::string, ModSelection> effective = selections_;
+    std::vector<std::string>* errors) {
+    const auto& catalog = manager.packages();
+    auto effective = manager.selections();
     const ModSelection blank;
     const auto selection_of = [&](const std::string& id) -> const ModSelection& {
         const auto found = effective.find(id);
@@ -3647,11 +3674,11 @@ std::map<std::string, ModSelection> ModPackageManager::effective_selections(
     bool changed = true;
     while (changed) {
         changed = false;
-        for (const auto& [id, versions] : packages_) {
+        for (const auto& [id, versions] : catalog) {
             (void)versions;
             const ModPackage* package =
-                find_selected(packages_, id, selection_of(id));
-            if (!package) continue;
+                find_selected(catalog, id, selection_of(id));
+            if (!package || other_ac_title(manager, *package, game_id)) continue;
             for (const ModFeatureRequirement& requirement :
                  package->requirements) {
                 const ModSelection& owner_selection = selection_of(id);
@@ -3668,20 +3695,24 @@ std::map<std::string, ModSelection> ModPackageManager::effective_selections(
                                      requirement.required_feature_id)
                          .second)
                     continue;
-                const auto provider = packages_.find(requirement.package_id);
-                if (provider == packages_.end() || provider->second.empty()) {
+                const auto provider = catalog.find(requirement.package_id);
+                if (provider == catalog.end() || provider->second.empty()) {
                     fail(id, requirement,
                          "package " + requirement.package_id +
                              " is not in this build's mod catalog");
                     continue;
                 }
                 const ModPackage* target = find_selected(
-                    packages_, requirement.package_id,
+                    catalog, requirement.package_id,
                     selection_of(requirement.package_id));
                 if (!target) {
                     fail(id, requirement,
                          "the selected version of " + requirement.package_id +
                              " is not installed");
+                    continue;
+                }
+                if (other_ac_title(manager, *target, game_id)) {
+                    fail(id, requirement, "the required package targets another game");
                     continue;
                 }
                 if (!version_satisfies(target->version, requirement.version)) {
@@ -3725,6 +3756,13 @@ std::map<std::string, ModSelection> ModPackageManager::effective_selections(
     return effective;
 }
 
+std::map<std::string, ModSelection> ModPackageManager::effective_selections(
+    std::vector<ModResolution::ImplicitFeature>* implicit,
+    std::vector<ModResolution::Diagnostic>* diagnostics,
+    std::vector<std::string>* errors) const {
+    return selections_for_game(*this, {}, implicit, diagnostics, errors);
+}
+
 bool ModPackageManager::feature_implicitly_enabled(
     const std::string& package_id, const std::string& feature_id) const {
     if (feature_enabled(package_id, feature_id)) return false;
@@ -3752,7 +3790,7 @@ std::string ModPackageManager::feature_option_value(
 bool ModPackageManager::prepare_resources(const std::string& game_id,
     const fs::path& disc_path, const fs::path& cache_root, std::string* error, bool cached_only,
     const ModPrepareProgress& progress) {
-    auto effective = effective_selections(nullptr, nullptr, nullptr);
+    auto effective = selections_for_game(*this, game_id, nullptr, nullptr, nullptr);
     auto pending = selections_;
     try {
         for (const auto& [id, versions] : packages_) {
@@ -3769,7 +3807,7 @@ bool ModPackageManager::prepare_resources(const std::string& game_id,
                     throw std::runtime_error(package->name + ": media preparer is not installed");
                 if (progress && !progress(-1.0f,"Preparing " + feature.name))
                     throw std::runtime_error("Preparation canceled.");
-                ModPrepareContext context{*package, feature.id, disc_path, cache_root, root_.parent_path(), {}, progress};
+                ModPrepareContext context{*package, feature.id, disc_path, cache_root, features_.parent_path(), {}, progress};
                 for (const auto& r : package->resources) if (r.feature_id == feature.id && r.input_only &&
                         conditions_match(*package, effective[id], feature.id, r.when)) {
                     auto path = feature_resource_path(id, feature.id, r.id);
@@ -3817,8 +3855,8 @@ ModResolution ModPackageManager::resolve(const std::string& game_id,
      * the features active [[requirement]]s derive. selections itself is never
      * modified, so save_state() persists only what the player chose. */
     const std::map<std::string, ModSelection> selections =
-        effective_selections(&result.implicit_features, &result.diagnostics,
-                             &result.errors);
+        selections_for_game(*this, game_id, &result.implicit_features,
+                            &result.diagnostics, &result.errors);
     std::map<std::string, const ModPackage*> active;
     for (const auto& [id, versions] : packages_) {
         (void)versions;
@@ -3833,6 +3871,7 @@ ModResolution ModPackageManager::resolve(const std::string& game_id,
                     "selected package/version is not installed: " + id);
             continue;
         }
+        if (other_ac_title(*this, *package, game_id)) continue;
         if (!has_enabled_feature(*package, selection)) continue;
         if (!target_matches(*package, game_id, exe_sha256, disc_sha256)) {
             result.errors.push_back("package does not target this game/image: " + id);
@@ -4326,6 +4365,13 @@ ModResolution ModPackageManager::resolve(const std::string& game_id,
                 plugin.feature_id == previous.feature_id) {
                 claimed = true;
                 break;
+            }
+            // Only trusted registrations can opt into sharing. A downloaded
+            // manifest cannot relax the collision policy of an existing id.
+            if (plugin.netplay_host_only && previous.netplay_host_only) {
+                const auto hook = registered_plugins().find(plugin.id);
+                if (hook != registered_plugins().end() && hook->second.multi_owner)
+                    continue;
             }
             ModResolution::Diagnostic diagnostic;
             diagnostic.resource = "plugin:" + plugin.id;

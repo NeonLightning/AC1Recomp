@@ -154,6 +154,9 @@ int duck_texture_pack_match(DuckTexturePack* pack,
 int duck_texture_pack_match_draw(DuckTexturePack* pack,
                                  const HdTextureDrawQuery* query,
                                  int semitransparent, DuckTextureMatch* out_match);
+/* True only for resident layers with identical integral texel scales. */
+int duck_texture_pack_uniform_scale(DuckTexturePack* p, const DuckTextureMatch* parts, size_t count);
+
 /* All intersecting parts, in composition order: pages before uploads, larger
  * rectangles before smaller ones. Same-coverage ST variants prefer this draw's
  * convention. An insufficient capacity returns ERROR and zero parts, never a

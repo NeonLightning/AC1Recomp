@@ -8,11 +8,14 @@ struct Worker {
     bool start(std::vector<std::string> args) {
         const auto script = (g_root / "scripts/link_network.py").string();
 #ifdef _WIN32
-        const auto python = (g_exe_dir / "overlay_toolchain/python/python.exe").string();
-        std::vector<const char*> cmd = {python.c_str(), "-I", "-B", "-u", script.c_str()};
+        const auto python = (g_exe_dir / "overlay_toolchain/python/python.exe").u8string();
 #else
-        std::vector<const char*> cmd = {"python3", "-B", "-u", script.c_str()};
+        const auto embedded = g_exe_dir / "overlay_toolchain/python/bin/python3";
+        // Source builds can use system Python. A release always uses its own.
+        const auto python = fs::exists(g_exe_dir / "setup-files.json") || fs::exists(embedded)
+                                ? embedded.u8string() : std::string("python3");
 #endif
+        std::vector<const char*> cmd = {python.c_str(), "-I", "-B", "-u", script.c_str()};
         for (const auto& arg : args) cmd.push_back(arg.c_str());
         cmd.push_back(nullptr);
         pending.clear();
@@ -65,6 +68,7 @@ static void update(Worker& job) {
     if (!finished) return;
     SDL_DestroyProcess(job.process);
     job.process = nullptr;
+    if (&job == &lookup && lan.empty()) lan = "Unavailable";
     if (&job == &session) {
         connected = false;
         if (stopping) { status = "Stopped."; error = stopping = false; }
@@ -76,7 +80,7 @@ static void refresh() {
     if (lookup.process) return;
     lan.clear();
     wan.clear();
-    if (!lookup.start({"addresses"})) lan = wan = "Unavailable";
+    if (!lookup.start({"addresses"})) lan = "Unavailable";
 }
 
 static void ip_row(const char* label, const std::string& ip) {
@@ -105,7 +109,7 @@ static std::string selected_device() {
 static void panel(int selected) {
     heading("VS", "LINK CABLE");
     if (selected != 0 && !session.process) {
-        note("Select Armored Core to use the experimental link.");
+        note("Select Armored Core to use Link VS.");
         return;
     }
     static bool seeded = false;
@@ -128,7 +132,17 @@ static void panel(int selected) {
     ImGui::Spacing();
     if (mode == 0) {
         ip_row("LAN IP", lan);
-        ip_row("WAN IP", wan);
+        if (!wan.empty()) {
+            ip_row("WAN IP", wan);
+        } else {
+            ImGui::BeginDisabled(lookup.process != nullptr);
+            if (ImGui::Button("Look up WAN IP")) {
+                if (!lookup.start({"wan"})) wan = "Unavailable";
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::TextColored(kMuted, "Uses api.ipify.org");
+        }
     }
     ImGui::BeginDisabled(session.process != nullptr);
     if (mode == 1) {
@@ -187,8 +201,8 @@ static void panel(int selected) {
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
-    if (mode < 0) note("Choose Host to show your LAN IP and look up your WAN IP via api.ipify.org. Choose Client to join a host.");
-    if (mode == 0) note("Share the LAN IP on your network or the WAN IP for internet play. Incoming TCP connections must reach this port. Only serve for a trusted player.");
+    if (mode < 0) note("Choose Host to see your LAN IP. Choose Client to join a host.");
+    if (mode == 0) note("Share the LAN IP on your own network. WAN lookup is optional for internet play. Incoming TCP connections must reach this port. Only serve for a trusted player.");
     if (mode == 1) note("Enter the host's IPv4 address and matching port. The host must click Serve first.");
     note("The game opens automatically on connection. Keep this launcher open for the match.");
 }

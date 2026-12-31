@@ -58,7 +58,7 @@ static void test_unsetenv(const char *name) {
 }
 
 #ifndef PSX_BUILTIN_PGXP_MANIFEST
-#error "PSX_BUILTIN_PGXP_MANIFEST must name mods/builtin/.../manifest.toml"
+#error "PSX_BUILTIN_PGXP_MANIFEST must name runtime/features/builtin/.../manifest.toml"
 #endif
 
 namespace fs = std::filesystem;

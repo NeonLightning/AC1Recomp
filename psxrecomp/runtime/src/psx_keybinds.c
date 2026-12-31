@@ -1,10 +1,9 @@
 /*
  * psx_keybinds.c — configurable keyboard -> DualShock keybinds, INI-driven.
  *
- * INI lives next to the exe as keybinds.ini. Auto-generated with the framework's
- * historical default keyboard layout when missing, so behaviour is unchanged out
- * of the box. Edit + restart (or rebind live in the launcher's Controls page) to
- * apply. See psx_keybinds.h for the API contract and the PSX pad-word bit layout.
+ * New profiles and Reset use the launcher defaults. Explicit keybinds.ini
+ * entries override those defaults.
+ * See psx_keybinds.h for the API contract and the PSX pad-word bit layout.
  */
 #include "psx_keybinds.h"   /* pulls in psx_sdl.h (SDL2/SDL3 shim) */
 
@@ -41,30 +40,9 @@
 #define PSXKB_BIT_SQUARE   (1u << 15)
 
 /* ── Defaults ─────────────────────────────────────────────────────────────── */
-/*
- * Every player slot uses the framework's historical hardcoded keyboard mapping
- * (pad_from_keyboard / pad_sticks_for in main.cpp):
- *   D-pad: Arrow keys      Start: Return     Select: Right Shift
- *   Cross: X   Circle: S   Square: Z   Triangle: A
- *   L1: Q  R1: W  L2: E  R2: R  L3: T  R3: Y
- *   Left analog stick: Arrow keys
- *   Right analog stick: unbound
- * Simultaneous multi-keyboard play still requires distinct binds per slot.
- */
-#define PSXKB_PLAYER_DEFAULTS { \
-    .up = SDL_SCANCODE_UP, .down = SDL_SCANCODE_DOWN, \
-    .left = SDL_SCANCODE_LEFT, .right = SDL_SCANCODE_RIGHT, \
-    .cross = SDL_SCANCODE_X, .circle = SDL_SCANCODE_S, \
-    .square = SDL_SCANCODE_Z, .triangle = SDL_SCANCODE_A, \
-    .l1 = SDL_SCANCODE_Q, .r1 = SDL_SCANCODE_W, \
-    .l2 = SDL_SCANCODE_E, .r2 = SDL_SCANCODE_R, \
-    .l3 = SDL_SCANCODE_T, .r3 = SDL_SCANCODE_Y, \
-    .start = SDL_SCANCODE_RETURN, .select = SDL_SCANCODE_RSHIFT, \
-    .ls_up = SDL_SCANCODE_UP, .ls_down = SDL_SCANCODE_DOWN, \
-    .ls_left = SDL_SCANCODE_LEFT, .ls_right = SDL_SCANCODE_RIGHT, \
-    .rs_up = SDL_SCANCODE_UNKNOWN, .rs_down = SDL_SCANCODE_UNKNOWN, \
-    .rs_left = SDL_SCANCODE_UNKNOWN, .rs_right = SDL_SCANCODE_UNKNOWN, \
-}
+#include "ac_keyboard_defaults.h"
+#define PSXKB_FIELD(name, key) .name = SDL_SCANCODE_##key,
+#define PSXKB_PLAYER_DEFAULTS { AC_KEYBOARD_DEFAULTS(PSXKB_FIELD) }
 
 #define PSXKB_DEFAULTS { \
     .player = { \

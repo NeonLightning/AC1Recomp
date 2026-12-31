@@ -1,9 +1,9 @@
-# Build-time guard over the staged mod catalog (mods/bundled).
+# Build-time guard over the staged mod catalog (features/bundled).
 #
 # WHY THIS FILE EXISTS
 # --------------------
 # 4cc04be3 renamed the staged catalog directory from mods/packages to
-# mods/bundled so that a rebuild could wipe build output without deleting the
+# features/bundled so that a rebuild could wipe build output without deleting the
 # player's own installed mods. The framework's staging followed the rename and
 # the shared release module (tools/release_overlay_stage.ps1, Add-ModCatalog)
 # followed it. NO TITLE CMakeLists followed it, because the coupling between
@@ -19,14 +19,14 @@
 # is the tripwire that makes the remaining failure mode loud instead of silent:
 #
 #   * a title that still hand-rolls its own copy re-creates mods/packages, and
-#   * a title whose declared packages did not reach mods/bundled at all
+#   * a title whose declared packages did not reach features/bundled at all
 #
 # both fail the BUILD, naming the ids and the fix, rather than producing a
 # quietly incomplete Mods page that only a packager notices.
 #
 # USAGE
 # -----
-#   cmake -DPSX_MODS_DIR=<build>/mods
+#   cmake -DPSX_MODS_DIR=<build>/features
 #         -DPSX_CATALOG_MANIFEST=<file>            # ids this target must stage
 #        [-DPSX_CATALOG_EXCLUDED=<file>]           # builtins it must NOT stage
 #        [-DPSX_CATALOG_ALT_MANIFESTS=<f>|<f>]     # sibling targets' id sets
@@ -148,8 +148,8 @@ if(NOT IS_DIRECTORY "${PSX_MODS_DIR}")
         message(FATAL_ERROR
             "[${PSX_LABEL}] no mod catalog was staged: ${PSX_MODS_DIR} does not "
             "exist. psxrecomp_add_runtime_target() stages the framework's "
-            "mods/builtin/packages plus the title's PRELOADED_MODS_DIR into "
-            "mods/bundled on every build, so an absent directory means that "
+            "runtime/features/builtin/packages plus the title's PRELOADED_MODS_DIR into "
+            "features/bundled on every build, so an absent directory means that "
             "POST_BUILD step did not run.")
     endif()
     message(STATUS
@@ -160,7 +160,7 @@ endif()
 
 # ---- 2. the legacy mods/packages tripwire ----------------------------------
 #
-# Anything the CURRENT build staged lives in mods/bundled. The staging step
+# Anything the CURRENT build staged lives in features/bundled. The staging step
 # additionally removes exactly the ids it stages from any pre-existing
 # mods/packages, so a stale build directory from before the split is migrated
 # silently and is NOT reported here. An id reappearing under mods/packages
@@ -193,7 +193,7 @@ if(_strays)
         "  at ${_legacy}\n\n"
         "mods/packages is no longer read by the launcher or by the release "
         "packager (tools/release_overlay_stage.ps1's Add-ModCatalog reads "
-        "mods/bundled and throws when a source-defined package is missing "
+        "features/bundled and throws when a source-defined package is missing "
         "from it). A package landing there does not appear on the Mods page "
         "and does not ship.\n\n"
         "This means a CMakeLists still stages its own catalog by hand. The fix "
@@ -201,7 +201,7 @@ if(_strays)
         "instead, so the framework owns the layout:\n\n"
         "    psxrecomp_add_runtime_target(psx-runtime\n"
         "        ...\n"
-        "        PRELOADED_MODS_DIR \"\${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded\"\n"
+        "        PRELOADED_MODS_DIR \"\${CMAKE_CURRENT_SOURCE_DIR}/psxrecomp/runtime/features/preloaded\"\n"
         "    )\n\n"
         "See docs/MOD_PACKAGES.md and bead beads-eio.3.101.")
 endif()
@@ -215,7 +215,7 @@ if(_foreign)
         "launch. Left untouched.")
 endif()
 
-# ---- 3. mods/bundled must exist once anything is staged --------------------
+# ---- 3. features/bundled must exist once anything is staged --------------------
 
 if(NOT IS_DIRECTORY "${_bundled}")
     if(PSX_REQUIRE_STAGED)
@@ -231,7 +231,7 @@ endif()
 
 _psx_child_dirs("${_bundled}" _staged)
 
-# ---- 4. every declared id must have reached mods/bundled -------------------
+# ---- 4. every declared id must have reached features/bundled -------------------
 
 set(_missing "")
 set(_manifestless "")
@@ -257,7 +257,7 @@ if(_missing)
                 "[${PSX_LABEL}] mod-catalog check deferred: ${_bundled} "
                 "currently holds a sibling runtime target's catalog "
                 "(${_pretty_set}). Two runtime targets share one output "
-                "directory here, so the last one built owns mods/bundled; each "
+                "directory here, so the last one built owns features/bundled; each "
                 "one's own POST_BUILD guard already verified it at stage time.")
             return()
         endif()
@@ -312,7 +312,7 @@ if(DEFINED PSX_CATALOG_EXCLUDED AND NOT PSX_CATALOG_EXCLUDED STREQUAL "")
     endif()
 endif()
 
-# Extra ids are reported but not fatal: mods/bundled is wiped and re-staged on
+# Extra ids are reported but not fatal: features/bundled is wiped and re-staged on
 # every build, so an unexpected id is either a sibling target's package or
 # something staged by a mechanism the framework does not know about. Worth
 # seeing, not worth failing a build over.
@@ -343,5 +343,5 @@ list(LENGTH _game _n_game)
 list(LENGTH _fw _n_fw)
 message(STATUS
     "[${PSX_LABEL}] staged mod catalog OK: ${_n_all} package(s) = ${_n_game} "
-    "game-owned + ${_n_fw} framework-owned, all under mods/bundled, no "
+    "game-owned + ${_n_fw} framework-owned, all under features/bundled, no "
     "mods/packages")

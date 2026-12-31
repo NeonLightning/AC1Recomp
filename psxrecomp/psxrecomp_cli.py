@@ -36,6 +36,7 @@ from sdk_progress import ProgressReporter  # noqa: E402
 from disc_companion import CompanionError, inspect_companion  # noqa: E402
 import psx_chd  # noqa: E402
 from toolchain_pack import (  # noqa: E402
+    BUNDLED_TOOLCHAIN_ONLY,
     ensure_toolchain as _ensure_toolchain_pack,
     resolve_toolchain_bin,
     toolchain_bin_runs,
@@ -332,7 +333,7 @@ def resolve_cue_bin(cue_path: Path) -> Path:
 
 
 def _find_recompiler_tool(project_root: Path, basename: str, env_name: str) -> Path:
-    env = os.environ.get(env_name, "").strip()
+    env = "" if BUNDLED_TOOLCHAIN_ONLY else os.environ.get(env_name, "").strip()
     if env:
         p = Path(env).expanduser()
         if p.is_file():
@@ -363,7 +364,7 @@ def _find_recompiler_tool(project_root: Path, basename: str, env_name: str) -> P
             c = d / name
             if c.is_file():
                 return c.resolve()
-    which = shutil.which(basename)
+    which = None if BUNDLED_TOOLCHAIN_ONLY else shutil.which(basename)
     if which:
         return Path(which).resolve()
     raise FileNotFoundError(
@@ -655,6 +656,8 @@ def _build_recompiler_targets(
 ) -> Path:
     """Configure recompiler/ and build `targets`. Returns the build directory."""
     if not activate_embedded_toolchain(project_root, progress):
+        if BUNDLED_TOOLCHAIN_ONLY and sys.platform == "win32":
+            raise RuntimeError("Bundled compiler is missing or damaged. Restore the complete package.")
         if not download_toolchain or not ensure_toolchain_for_rebuild(
             project_root, progress, download=True
         ):
@@ -764,6 +767,10 @@ def _build_recompiler_targets(
         _pack_sysroot_cmake_args(clang_c, (*cmake_args, *extra_cmake_args))
     )
     cmake_args.extend(extra_cmake_args)
+    if BUNDLED_TOOLCHAIN_ONLY:
+        # Emitter repairs configure a separate CMake project, outside the
+        # game's top-level offline dependency policy.
+        cmake_args.append("-DPSX_DEPS_OFFLINE=ON")
 
     progress.log(" ".join(cmake_args))
     proc = subprocess.run(
@@ -942,7 +949,10 @@ def write_bios_emitter_stamp(
     configure does not report the fresh BIOS as STALE."""
     recompiler = load_sections(fw / profile_rel).get("recompiler", {})
     stem = recompiler.get("out_stem")
-    cmake = shutil.which("cmake")
+    if BUNDLED_TOOLCHAIN_ONLY and sys.platform == "win32":
+        cmake = _tool_in_dir(resolve_toolchain_bin(fw.parent), "cmake")
+    else:
+        cmake = shutil.which("cmake")
     if not stem or not cmake:
         progress.log(f"emitter stamp skipped for {profile_rel} (no out_stem or cmake)")
         return
@@ -1195,7 +1205,9 @@ def cmd_generate(args: argparse.Namespace, progress: ProgressReporter) -> int:
         if args.project_root
         else config.parent
     )
-    activate_embedded_toolchain(project_root, progress)
+    if not activate_embedded_toolchain(project_root, progress) and BUNDLED_TOOLCHAIN_ONLY and sys.platform == "win32":
+        progress.error("Bundled compiler is missing or damaged. Restore the complete package.", code=EXIT_ERROR)
+        return EXIT_ERROR
     secs = load_sections(config)
     game = secs.get("game") or {}
     prep = secs.get("prepare_disc") or {}
@@ -1748,6 +1760,8 @@ def _cmake_for_build_dir(build_dir: Path) -> Path:
     cached = _read_cmake_cache_entry(build_dir / "CMakeCache.txt", "CMAKE_COMMAND")
     if cached and Path(cached).is_file():
         return Path(cached)
+    if BUNDLED_TOOLCHAIN_ONLY:
+        raise RuntimeError("The build has no packaged CMake. Run setup again.")
     found = _which_tool("cmake")
     if found is None:
         raise RuntimeError(
@@ -2114,6 +2128,9 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
         if args.project_root
         else config.parent
     )
+    if BUNDLED_TOOLCHAIN_ONLY and not bundled_overlay_available(project_root):
+        progress.error("Bundled overlay tools are missing. Restore the complete package.", code=EXIT_ERROR)
+        return EXIT_ERROR
     build_dir = Path(args.build_dir).expanduser()
     if not build_dir.is_absolute():
         build_dir = (project_root / build_dir).resolve()
@@ -2164,11 +2181,17 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
             )
             return EXIT_ERROR
     elif not activate_embedded_toolchain(project_root, progress):
+        if BUNDLED_TOOLCHAIN_ONLY and sys.platform == "win32":
+            progress.error("Bundled compiler is missing or damaged. Restore the complete package.",
+                           code=EXIT_ERROR)
+            return EXIT_ERROR
         if no_dl or not ensure_toolchain_for_rebuild(
             project_root, progress, download=True
         ):
             if not (shutil.which("cmake") or shutil.which("cmake.exe")):
                 progress.error(
+                    "Bundled compiler is missing. Restore the complete package."
+                    if BUNDLED_TOOLCHAIN_ONLY else
                     "No portable toolchain and no cmake on PATH. "
                     "Pass --toolchain-zip PATH, allow download, "
                     "or set PSXRECOMP_TOOLCHAIN_DIR / RETCOMM_TOOLCHAIN_DIR.",
@@ -2281,14 +2304,36 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
         progress.error(exe_err, code=EXIT_ERROR)
         return EXIT_ERROR
     progress.phase("overlays", pct=0.93, message="Checking managed overlay tools..." if os.getenv("RECOMPLAUNCHER_DATA") else "Staging overlay toolchain beside the product...")
-    if os.getenv("RECOMPLAUNCHER_DATA"):
+    managed = bool(os.getenv("RECOMPLAUNCHER_DATA"))
+    toolkit = None
+    if managed:
         # The managed SDK stages the pinned runtime tools beside the local games.
-        tc = project_root / "overlay_toolchain"
+        toolkit = project_root / "overlay_toolchain"
         compiler = overlay_compiler(project_root)
-        if compiler and tc.is_dir():
-            (tc / "compiler.txt").write_text(str(compiler) + "\n", encoding="utf-8")
+        if compiler and toolkit.is_dir():
+            try:
+                configured = compiler.relative_to(toolkit)
+            except ValueError:
+                configured = compiler
+            (toolkit / "compiler.txt").write_text(str(configured) + "\n", encoding="utf-8")
     else:
-        stage_overlay_toolchain_for_product(project_root, exe.parent, progress)
+        toolkit = stage_overlay_toolchain_for_product(project_root, exe.parent, progress)
+    if toolkit:
+        runtime_dir = project_root if managed else exe.parent
+        flavor = 0
+        flavor_file = build_dir / f"psxrecomp_overlay_flavor-{target}.txt"
+        try:
+            flavor = int(flavor_file.read_text(encoding="utf-8").strip(), 0)
+        except (OSError, ValueError):
+            try:
+                flavor = int(os.environ.get("PSX_OVERLAY_FLAVOR", "0"), 0)
+            except ValueError:
+                pass
+        # The verified mission plan replaces the generic recorded
+        # prewarm. Do not append unrelated menu and shop captures to setup.
+        if not prewarm_mapped_overlays(project_root, runtime_dir, exe.parent, secs, toolkit, progress):
+            prewarm_overlay_cache(project_root, runtime_dir, config, secs, toolkit,
+                                  flavor, progress)
 
     prune_raw = (getattr(args, "prune_after", None) or "").strip()
     if prune_raw:
@@ -2303,21 +2348,99 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
     return EXIT_OK
 
 
-def overlay_compiler(project_root: Path) -> Optional[Path]:
+def overlay_compiler(project_root: Path, exe_dir: Optional[Path] = None) -> Optional[Path]:
     """The optimising compiler overlay code is built with, or None (tcc tier).
 
     Windows: the portable toolchain's clang (the one the setup wizard
-    installs). Elsewhere: the first of gcc, cc, clang on PATH."""
+    installs). Elsewhere: the AppImage/toolchain clang or local clang-sdk,
+    then the first of gcc, cc, clang on PATH."""
     if sys.platform == "win32":
         bin_dir = resolve_toolchain_bin(project_root)
         if bin_dir and (bin_dir / "clang.exe").is_file():
             return bin_dir / "clang.exe"
         return None
+    bundled = os.environ.get("RETCOMM_TOOLCHAIN_DIR")
+    if bundled:
+        clang = Path(bundled) / "bin" / "clang"
+        if clang.is_file():
+            return clang
+    roots = [project_root] if exe_dir is None else [exe_dir, project_root]
+    for root in roots:
+        clang = root / "overlay_toolchain" / "clang-sdk" / "bin" / "clang"
+        if clang.is_file():
+            return clang
     for name in ("gcc", "cc", "clang"):
         w = shutil.which(name)
         if w:
             return Path(w)
     return None
+
+
+def _publish_overlay_file(source: Path, destination: Path) -> None:
+    """Replace changed files without truncating a running compiler or following links."""
+    if destination.is_symlink() or (destination.exists() and not destination.is_file()):
+        raise ValueError(f"Unexpected overlay file type at {destination}")
+    if destination.is_file():
+        a, b = source.stat(), destination.stat()
+        if a.st_size == b.st_size and a.st_mode == b.st_mode:
+            # SDK archives normalize times. Size and mtime alone are not sufficient.
+            with source.open("rb") as left, destination.open("rb") as right:
+                for chunk in iter(lambda: left.read(131072), b""):
+                    if chunk != right.read(len(chunk)):
+                        break
+                else:
+                    return
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".overlay-") as d:
+        temp = Path(d) / "new"
+        shutil.copy2(source, temp)
+        os.replace(temp, destination)
+
+
+def _stage_linux_overlay_tree(source: Path, destination: Path) -> None:
+    """Multiple title builds share a standalone Linux SDK, including Python aliases."""
+    if source.is_symlink() or destination.is_symlink():
+        raise ValueError("Unexpected overlay toolchain root link")
+    source = source.resolve(strict=True)
+    links = []
+    for directory, folders, names in os.walk(source, onerror=_overlay_walk_error):
+        parent = Path(directory)
+        target = destination / parent.relative_to(source)
+        if target.is_symlink():
+            raise ValueError(f"Unexpected overlay folder link at {target}")
+        target.mkdir(exist_ok=True)
+        for name in folders + names:
+            src, dst = parent / name, target / name
+            if src.is_symlink():
+                alias = os.readlink(src)
+                if os.path.isabs(alias) or not src.resolve(strict=True).is_relative_to(source):
+                    raise ValueError(f"Invalid bundled overlay alias at {src}")
+                links.append((dst, alias))
+            elif src.is_file():
+                _publish_overlay_file(src, dst)
+            elif not src.is_dir():
+                raise ValueError(f"Unexpected overlay tool at {src}")
+    # copytree(symlinks=True, dirs_exist_ok=True) still fails on existing
+    # links. Accept identical relative links, including chains, after the
+    # regular files have been refreshed. Never replace a conflicting alias.
+    for dst, alias in links:
+        try:
+            dst.symlink_to(alias)
+        except FileExistsError:
+            if not dst.is_symlink() or os.readlink(dst) != alias:
+                raise ValueError(f"Different overlay alias at {dst}")
+    root = destination.resolve(strict=True)
+    for dst, _ in links:
+        if not dst.resolve(strict=True).is_relative_to(root):
+            raise ValueError(f"Overlay alias points outside the toolchain at {dst}")
+
+
+def _overlay_walk_error(error: OSError) -> None:
+    raise error
+
+
+def bundled_overlay_available(project_root: Path) -> bool:
+    kit = project_root / "overlay_toolchain"
+    return (kit / "compile_overlays.py").is_file() and (kit / "tcc").is_dir()
 
 
 def stage_overlay_toolchain_for_product(project_root: Path, exe_dir: Path, progress) -> Optional[Path]:
@@ -2335,22 +2458,51 @@ def stage_overlay_toolchain_for_product(project_root: Path, exe_dir: Path, progr
         import release_stage  # noqa: E402
 
         dl_cache = project_root / ".cache" / "overlay-toolchain"
-        # Runtime DLLs only from the emitter's own directory, never from PATH: Git's
-        # mingw64 on PATH carries the MSVCRT runtime, which is the 0xC0000139 trap.
-        mingw_bin = game_emitter.parent if (game_emitter.parent / "libgcc_s_seh-1.dll").is_file() else None
-        tk = Path(release_stage.stage_toolchain(
-            str(exe_dir), str(game_emitter.parent), str(tools_dir), str(inc_dir), str(dl_cache),
-            mingw_bin=str(mingw_bin) if mingw_bin else None, log=progress.log))
+        bundled = project_root / "overlay_toolchain"
+        if bundled_overlay_available(project_root):
+            tk = exe_dir / "overlay_toolchain"
+            if sys.platform.startswith("linux") and bundled != tk:
+                _stage_linux_overlay_tree(bundled, tk)
+            elif bundled.resolve() != tk.resolve():
+                shutil.copytree(bundled, tk, symlinks=True, dirs_exist_ok=True)
+        elif BUNDLED_TOOLCHAIN_ONLY:
+            raise FileNotFoundError("Bundled overlay tools are missing. Restore the complete package.")
+        else:
+            # Runtime DLLs only from the emitter's own directory, never from PATH: Git's
+            # mingw64 on PATH carries the MSVCRT runtime, which is the 0xC0000139 trap.
+            mingw_bin = game_emitter.parent if (game_emitter.parent / "libgcc_s_seh-1.dll").is_file() else None
+            tk = Path(release_stage.stage_toolchain(
+                str(exe_dir), str(game_emitter.parent), str(tools_dir), str(inc_dir), str(dl_cache),
+                mingw_bin=str(mingw_bin) if mingw_bin else None, log=progress.log))
         # The stale-recompiler check compares the emitter's codegen hash with the runtime's tag.
         for cand in (exe_dir / "psxrecomp_codegen_include" / "overlay_codegen_hash.h",
                      inc_dir / "overlay_codegen_hash.h"):
             if cand.is_file():
-                shutil.copy2(cand, tk / "include" / "overlay_codegen_hash.h")
+                header = tk / "include" / "overlay_codegen_hash.h"
+                if sys.platform.startswith("linux"):
+                    if header.parent.is_symlink():
+                        raise ValueError("Unexpected overlay include link")
+                    _publish_overlay_file(cand, header)
+                else:
+                    shutil.copy2(cand, header)
                 break
-        compiler = overlay_compiler(project_root)
+        compiler = overlay_compiler(project_root, exe_dir)
         if compiler:
-            (tk / "compiler.txt").write_text(str(compiler) + "\n", encoding="utf-8")
-            progress.log(f"overlay toolchain staged at {tk}; shard compiler: {compiler}")
+            try:
+                configured = compiler.relative_to(tk)
+            except ValueError:
+                configured = compiler
+            config = tk / "compiler.txt"
+            if sys.platform.startswith("linux"):
+                if config.is_symlink():
+                    raise ValueError("Unexpected overlay compiler link")
+                with tempfile.TemporaryDirectory(dir=tk, prefix=".compiler-") as d:
+                    temp = Path(d) / "compiler.txt"
+                    temp.write_text(str(configured) + "\n", encoding="utf-8")
+                    os.replace(temp, config)
+            else:
+                config.write_text(str(configured) + "\n", encoding="utf-8")
+            progress.log(f"overlay toolchain staged at {tk}; shard compiler: {configured}")
         else:
             progress.log(f"overlay toolchain staged at {tk}; no optimising compiler found (tcc tier)")
         return tk
@@ -2359,6 +2511,171 @@ def stage_overlay_toolchain_for_product(project_root: Path, exe_dir: Path, progr
         return None
 
 
+def _overlay_configured_path(raw: str, project_root: Path, fallback: Path) -> Path:
+    if not raw:
+        return fallback
+    path = Path(raw).expanduser()
+    return path if path.is_absolute() else project_root / path
+
+
+def prewarm_mapped_overlays(project_root: Path, runtime_dir: Path, built_dir: Path,
+                            sections: dict[str, dict[str, Any]], toolkit: Path,
+                            progress: ProgressReporter) -> bool:
+    """Prepare the verified combat plan once after linking, before the wizard relaunches.
+
+    The setup tool validates the prepared image itself. A title ID alone
+    cannot distinguish the original, revision 1.1 and modified input images.
+    """
+    serial = (sections.get("game") or {}).get("id")
+    catalogs = {"SCUS-94182": ("armored-core", "ac1_overlay_plan.json"),
+                "SLUS-00670": ("project-phantasma", "pp_overlay_plan.json"),
+                "SLUS-01030": ("master-of-arena", "moa_overlay_plan.json")}
+    if serial not in catalogs or not (sys.platform.startswith("linux") or sys.platform == "win32"):
+        return False
+    title, name = catalogs[serial]
+    helper = project_root / "scripts/precompile_cache.py"
+    plan = helper.with_name(name)
+    if not helper.is_file() and not plan.is_file():
+        return False
+    backend = os.getenv("PSX_OVERLAY_BACKEND") or (sections.get("runtime") or {}).get("overlay_backend", "auto")
+    if os.getenv("AC1_PRECACHE") == "0" or str(backend).lower() not in ("gcc", "auto", ""):
+        progress.log("Disc overlay prebuild disabled for this configuration")
+        return False
+    python = toolkit / ("python/python.exe" if sys.platform == "win32" else "python/bin/python3")
+    if not helper.is_file() or not plan.is_file() or not python.is_file():
+        progress.log("WARNING: incomplete disc overlay SDK. Runtime fallback is available.")
+        return False
+    cmd = [str(python), "-I", "-B", "-u", "-X", "utf8", str(helper),
+           "--project-root", str(project_root), "--runtime-dir", str(runtime_dir),
+           "--game", title, "--setup-dir", str(built_dir), "--scope", "mapped"]
+    complete = False
+    mode = os.getenv("AC1_MISSION_CACHE", "combat")
+    if mode not in ("combat","load","full"):
+        mode = "quick"
+    cmd.extend(["--mode", mode])
+    progress.phase("overlay_prewarm", pct=0.93, message=(
+        "Full setup. Preparing all mapped combat loads..." if mode=="full" else
+        "Combat focused. Preparing shared mission code..." if mode=="combat" else
+        "Build on load. Registering missions to compile during Now Loading..." if mode=="load" else
+        "Quick setup. Registering mission data without compiling overlays..."))
+    try:
+        with subprocess.Popen(cmd, cwd=str(project_root), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                              encoding="utf-8", errors="replace") as child:
+            for line in child.stdout:
+                fields = line.rstrip().split(" ", 3)
+                if (len(fields) == 4 and fields[0] == "AC1CACHE"
+                        and fields[1].isdecimal() and fields[2].isdecimal()):
+                    current, count = map(int, fields[1:3])
+                    complete = count > 0 and current == count
+                    fraction = min(current / count, 1.0) if count else 0.0
+                    progress.phase("overlay_prewarm", pct=0.93 + 0.025 * fraction,
+                                   message=fields[3])
+                    if not progress.json_progress and count:
+                        # Forward overall progress to the managed setup adapter.
+                        print(f"AC1CACHE {current} {count} {fields[3]}", flush=True)
+                else:
+                    progress.log(line.rstrip())
+            if child.wait():
+                progress.log("WARNING: disc prebuild incomplete. Completed modules retained.")
+                return False
+        return complete
+    except OSError as exc:
+        progress.log(f"WARNING: cannot start disc prebuild ({exc}). Runtime fallback is available.")
+        return False
+
+
+def prewarm_overlay_cache(project_root: Path, exe_dir: Path, config: Path,
+                          sections: dict[str, dict[str, Any]], toolkit: Path,
+                          flavor: int, progress: ProgressReporter) -> bool:
+    """Compile known captures during setup, with two workers and the runtime's
+    exact cache/capture paths, CPS contract and codegen flavor. A new capture
+    store has nothing to prewarm; live compilation remains its fallback."""
+    try:
+        game = sections.get("game") or {}
+        game_id = str(game.get("id") or "UNKNOWN")
+        captures = _overlay_configured_path(
+            os.environ.get("PSX_OVERLAY_CAPTURES", ""), project_root,
+            _overlay_configured_path(
+                os.environ.get("PSX_OVERLAY_CAPTURE_ROOT", ""), project_root,
+                exe_dir).joinpath(game_id, "overlay_captures.json")
+            if os.environ.get("PSX_OVERLAY_CAPTURE_ROOT")
+            else exe_dir / "overlay_captures.json")
+        cache = _overlay_configured_path(
+            os.environ.get("PSX_OVERLAY_CACHE_DIR", ""), project_root,
+            exe_dir / "cache")
+        if not captures.is_file():
+            progress.log(f"No captured overlays to prewarm for {game_id}; live fallback remains available")
+            return True
+        entries = json.loads(captures.read_text(encoding="utf-8"))
+        if not entries:
+            progress.log(f"No captured overlays to prewarm for {game_id}; live fallback remains available")
+            return True
+
+        compiler = None
+        compiler_file = toolkit / "compiler.txt"
+        if compiler_file.is_file():
+            compiler = Path(compiler_file.read_text(encoding="utf-8").strip())
+            if not compiler.is_absolute():
+                compiler = toolkit / compiler
+        if compiler is None or not compiler.is_file():
+            compiler = overlay_compiler(project_root, exe_dir)
+        backend = os.environ.get("PSX_OVERLAY_BACKEND", "").strip().lower()
+        use_tcc = compiler is None or backend in ("tcc", "auto-no-gcc")
+
+        suffix = ".exe" if sys.platform == "win32" else ""
+        python = toolkit / ("python/python.exe" if sys.platform == "win32"
+                            else "python/bin/python3")
+        script = toolkit / "compile_overlays.py"
+        recompiler = toolkit / ("psxrecomp-game" + suffix)
+        include = toolkit / "include"
+        cache.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            str(python), str(script),
+            "--captures", str(captures),
+            "--game-toml", str(config),
+            "--recompiler", str(recompiler),
+            "--runtime-include", str(include),
+            "--project-root", str(toolkit),
+            "--out-dir", str(cache),
+            "--jobs", "2",
+            "--flavor", str(flavor),
+            "--compiler", "tcc" if use_tcc else "gcc",
+        ]
+        if use_tcc:
+            cmd += ["--tcc", str(toolkit / "tcc" / ("tcc" + suffix))]
+        else:
+            cmd += ["--gcc", str(compiler)]
+
+        recompiler_section = sections.get("recompiler") or {}
+        prepare = sections.get("prepare_disc") or {}
+        out_dir = project_root / str(recompiler_section.get("out_dir") or "generated")
+        boot = str(prepare.get("boot_exe") or "")
+        markers = [out_dir / f"{boot}_dispatch.c"] if boot else list(out_dir.glob("*_dispatch.c"))
+        if any(generated_game_is_cps(marker) for marker in markers):
+            cmd.append("--cps")
+
+        progress.phase("overlay_prewarm", pct=0.95,
+                       message=f"Precompiling captured overlays for {game_id} (2 workers)...")
+        env = os.environ.copy()
+        env["PSX_OVERLAY_CACHE_DIR"] = str(cache)
+        env["PSX_OVERLAY_CAPTURES"] = str(captures)
+        env["PSX_OVERLAY_FLAVOR"] = str(flavor)
+        env.pop("PSX_OVERLAY_LIVE_AUTOCOMPILE", None)
+        proc = subprocess.Popen(cmd, cwd=str(project_root), env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, errors="replace")
+        for line in proc.stdout:
+            progress.log(line.rstrip())
+        rc = proc.wait()
+        if rc:
+            progress.log(f"WARNING: overlay prewarm failed (exit {rc}); new captures will use the live fallback")
+            return False
+        progress.log(f"Overlay prewarm complete for {game_id}: {cache}")
+        return True
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        progress.log(f"WARNING: overlay prewarm could not start: {exc}; live fallback remains available")
+        return False
 
 
 def cmd_pgo_train(args: argparse.Namespace, progress: ProgressReporter) -> int:

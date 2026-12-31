@@ -20,7 +20,7 @@ extern "C" {
  * separate concern handled by input.ini (see main.cpp load_input_config).
  *
  * Up to PSXKB_MAX_PLAYERS keyboard players (P1..P5). Every player ships with the
- * same default keyboard map (the framework's historical P1 layout); "Reset to
+ * same default keyboard map; "Reset to
  * Defaults" restores that map for any slot. Simultaneous multi-keyboard play
  * still needs distinct binds per slot — only one physical keyboard.
  *

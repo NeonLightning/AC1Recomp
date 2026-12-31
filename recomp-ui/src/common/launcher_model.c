@@ -514,6 +514,7 @@ void launcher_model_init(LauncherModel* m,
         m->pgo_optimize_with_progress_cb = game->pgo_optimize_with_progress;
         m->fmv_timing_optimize_with_progress_cb =
             game->fmv_timing_optimize_with_progress;
+        m->invalidate_build_cb = game->invalidate_build;
         m->pgo_busy_status      = game->pgo_busy_status;
         m->pgo_success_status   = game->pgo_success_status;
         m->fmv_timing_busy_status = game->fmv_timing_busy_status;
@@ -3384,6 +3385,43 @@ void launcher_model_fmv_timing_confirm_accept(LauncherModel* m) {
         return;
     }
     launcher_model_begin_fmv_timing_locked(m);
+}
+
+void launcher_model_request_build_invalidation(LauncherModel* m) {
+    if (!m || m->setup_preparing || !m->invalidate_build_cb) return;
+    m->build_invalidation_confirm_open = true;
+}
+
+void launcher_model_build_invalidation_cancel(LauncherModel* m) {
+    if (!m) return;
+    m->build_invalidation_confirm_open = false;
+}
+
+void launcher_model_build_invalidation_accept(LauncherModel* m) {
+    char err[256] = {0};
+    if (!m || m->setup_preparing || !m->invalidate_build_cb) return;
+    m->build_invalidation_confirm_open = false;
+    if (!m->invalidate_build_cb(err, sizeof(err))) {
+        safe_copy(m->setup_error, sizeof(m->setup_error),
+                  err[0] ? err : "Could not invalidate the build cache.");
+        m->setup_wizard_open = true;
+        return;
+    }
+
+    m->setup_error[0] = '\0';
+    m->setup_prepare_satisfied = false;
+    m->prepare_required_before_continue = true;
+    m->setup_wizard_open = true;
+    m->setup_page = (m->setup_needs_toolchain && !m->setup_tc_ready) ? 0 : 1;
+    safe_copy(m->setup_status, sizeof(m->setup_status),
+              "Build cache invalidated. Generated C and overlays will be rebuilt.");
+
+    /* With the disc and tools already available, start Generate & rebuild
+     * immediately. Otherwise leave the wizard on the missing prerequisite. */
+    if (m->setup_tc_ready && m->rom_present && m->rom_full[0] &&
+        strcmp(m->rom_size, "--") != 0 &&
+        (m->num_discs <= 1 || launcher_model_discs_ready_count(m) == m->num_discs))
+        launcher_model_start_prepare_disc(m, m->rom_full);
 }
 
 bool launcher_model_can_advance_toolchain(const LauncherModel* m) {

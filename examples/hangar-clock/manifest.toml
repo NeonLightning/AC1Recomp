@@ -1,0 +1,61 @@
+format_version = 11
+id = "ac1.hangar-clock"
+version = "1.0.0"
+name = "Hangar Clock"
+author = "AC1Recomp contributors"
+description = "Show session time and local time on the Unity display."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "*"
+
+[[feature]]
+id = "clock"
+name = "Hangar Clock"
+description = "Run time starts on the first game frame. It counts pauses and stays at real speed during fast-forward."
+group = "Display"
+default_enabled = true
+
+[[option]]
+feature = "clock"
+id = "mode"
+label = "Show"
+type = "choice"
+default = "elapsed"
+
+[[option.choice]]
+value = "elapsed"
+label = "Session timer"
+
+[[option.choice]]
+value = "local"
+label = "Local time (24h)"
+
+[[option.choice]]
+value = "both"
+label = "Timer and local time"
+
+[[option]]
+feature = "clock"
+id = "corner"
+label = "Position"
+type = "choice"
+default = "bottom-left"
+
+[[option.choice]]
+value = "bottom-left"
+label = "Bottom left"
+
+[[option.choice]]
+value = "bottom-right"
+label = "Bottom right"
+
+[[option.choice]]
+value = "top-left"
+label = "Top left"
+
+[[plugin]]
+feature = "clock"
+id = "ac.hud.v1"
+netplay = "host_only"

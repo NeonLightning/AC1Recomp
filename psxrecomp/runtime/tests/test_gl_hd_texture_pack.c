@@ -35,6 +35,11 @@ int psx_rewind_overlay_image(const uint32_t** p,int* w,int* h) { return host_osd
 float psx_rewind_slide(void) { return 0; }
 int psx_savestate_menu_overlay_image(const uint32_t** p,int* w,int* h) { return host_osd_image(p,w,h); }
 
+static int test_gpu_resident(uint64_t key, uint64_t generation, uint32_t* w, uint32_t* h) {
+    (void)key; (void)generation;
+    *w=64; *h=16;
+    return 1;
+}
 static uint16_t source_words[4*4];
 static uint16_t reference[1024*512];
 static uint8_t pixels[64*64*4];
@@ -481,6 +486,10 @@ static void cache_pressure_scene(const char* root) {
           after.decoded_images==before.decoded_images &&
           after.decode_evictions==before.decode_evictions,
           "cache pressure retains pinned preloaded replacements");
+    check(gpu_hd_textures_acquire_cached_draw(texture_page,0,0,bounds,0,0,&image,test_gpu_resident) &&
+          !image.rgba && !image.lease && image.width==64 && image.height==16 && image.stride==256,
+          "renderer hit skips CPU image lease");
+    gpu_hd_textures_release_image(&image);
     check(gpu_hd_textures_acquire_gl_draw(texture_page,0,0,bounds,0,0,&image) && !image.rgba,
           "GPU-resident replacement remains ready under cache pressure");gpu_hd_textures_release_image(&image);
     check(gpu_hd_textures_acquire_draw(tp,0,0,parts,0,1,&image) && image.cache_key==composed_key,
@@ -517,6 +526,10 @@ static void indexed_palette_scene(const char* root) {
         ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image) && image.alpha_mode==5;
         gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
     }
+    check(gpu_hd_textures_acquire_cached_draw(8u,0,300,bounds,0,0,&image,test_gpu_resident) &&
+          !image.rgba && !image.lease && image.width==64 && image.height==16 && image.stride==256,
+          "renderer hit skips CPU image lease");
+    gpu_hd_textures_release_image(&image);
     check(ready,"indexed GPU path selects decoded palette-independent replacement");
     gr_fill_rect(0,0,16,16,0x001f);gr_draw_textured_rect(2,2,8,4,0,0,0,300,8u);capture();
     check(sample(8,8)[2]>200&&sample(8,8)[1]<20,"indexed shader uses replacement index and live blue CLUT entry");

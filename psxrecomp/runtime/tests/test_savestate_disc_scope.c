@@ -18,6 +18,8 @@
  */
 #include "../src/savestate.c"
 
+int sio1_link_active; /* offline drive */
+
 #include <sys/types.h>
 #if defined(_WIN32)
 #include <sys/utime.h>
@@ -58,7 +60,11 @@ int boot_state_load_checked(const char* path, uint32_t bios, uint32_t entry,
 }
 int boot_state_load_buffer_checked(const uint8_t* data, size_t size, uint32_t bios,
                                    uint32_t entry, CPUState* cpu, BootStateResumeAccept accept) {
-    (void)data; (void)size; (void)bios; (void)entry; (void)cpu; (void)accept; return 0;
+    /* The offline loader reads the file before calling the serializer.
+     * Preserve the actual selected filename for the disc lookup assertions. */
+    if (!data || !size || size > sizeof(s_loaded_path) || data[size - 1] != 0)
+        return 0;
+    return boot_state_load_checked((const char *)data, bios, entry, cpu, accept);
 }
 int boot_state_load_buffer_quiet(const uint8_t* data, size_t size, uint32_t bios,
                                  uint32_t entry, CPUState* cpu) {
@@ -163,7 +169,7 @@ static void plant(int disc, int slot, long when) {
     state_name(disc, slot, "pst", path, sizeof(path));
     f = fopen(path, "wb");
     if (!f) { fprintf(stderr, "cannot write %s\n", path); exit(2); }
-    fputs("stub state", f);
+    if (fwrite(path, 1, strlen(path) + 1, f) != strlen(path) + 1) exit(2);
     fclose(f);
     t.actime = t.modtime = (time_t)when;
     set_file_time(path, &t);

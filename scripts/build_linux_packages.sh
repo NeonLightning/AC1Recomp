@@ -3,17 +3,33 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-both}
+# Staged previews often use a temporary output folder. Mark the image at
+# build time so renaming it later never changes the storage policy.
+preview=${AC1RECOMP_PREVIEW:-auto}
+if [[ $mode == preview ]]; then
+    mode=appimage
+    preview=1
+    : "${AC1RECOMP_DIST_DIR:=$PWD/dist/preview}"
+fi
 version=${RELEASE_VERSION:-$(cat VERSION)}
 [[ "$version" =~ ^[0-9A-Za-z._+-]+$ ]] || exit 2
 dist=${AC1RECOMP_DIST_DIR:-"$PWD/dist"}
 image="AC1Recomp-$version-x86_64.AppImage"
 tarball="armored-core-recomp-$version-linux-x64.tar.gz"
 output=${3:-"$dist/$image"}
+if [[ $preview == auto ]]; then
+    preview=0
+    if [[ $(basename -- "$(dirname -- "$output")") == preview ]]; then preview=1; fi
+fi
+if [[ $preview != 0 && $preview != 1 ]]; then
+    echo 'AC1RECOMP_PREVIEW must be 0, 1 or auto' >&2
+    exit 2
+fi
 case "$mode" in
     appimage) targets=("$output" "$output.zsync") ;;
     both) targets=("$output" "$output.zsync" "$dist/$tarball") ;;
     tar) targets=("$dist/$tarball") ;;
-    *) echo "Usage: $0 [both|appimage|tar] [work-directory] [output.AppImage]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [both|appimage|preview|tar] [work-directory] [output.AppImage]" >&2; exit 2 ;;
 esac
 for file in "${targets[@]}" "${targets[@]/%/.sha256}"; do
     if [[ -e $file || -L $file ]]; then echo "Choose a fresh output path for $file" >&2; exit 1; fi
@@ -26,6 +42,7 @@ work=$(mktemp -d "$(realpath "$parent")/ac1-jammy.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 src="$work/src"
 python3 scripts/setup_release.py export "$src"
+python3 -B unity/stage.py builder "$src"
 mkdir -p "$work/home/.cache" "$src/.cache"
 for dir in appimage-tools overlay-toolchain; do
     if [[ -d .cache/$dir ]]; then cp -a ".cache/$dir" "$src/.cache/"; fi
@@ -48,7 +65,7 @@ git -C "$src" add -f -- . ':!.cache' ':!psxrecomp/third_party/SDL3*.gz'
 docker build -t ac1-jammy scripts/jammy
 docker build -t ac1-jammy-runtime -f scripts/jammy/Runtime.Dockerfile scripts/jammy
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/home/build \
-    -e AC1_JAMMY_BUILD=1 -e AC1_VULKAN_BUNDLE=/work/psxrecomp/third_party/ac-vulkan \
+    -e AC1_JAMMY_BUILD=1 -e AC1RECOMP_PREVIEW="$preview" -e AC1_VULKAN_BUNDLE=/work/psxrecomp/third_party/ac-vulkan \
     -e AC1_RELEASE_DATE="${AC1_RELEASE_DATE:-$(date -u +%F)}" -e RELEASE_VERSION="$version" -e BUILD_JOBS="${BUILD_JOBS:-2}" \
     -e CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_JOBS:-2}" \
     -v "$src:/work" -v "$work/home:/home/build" -w /work ac1-jammy bash -ec '

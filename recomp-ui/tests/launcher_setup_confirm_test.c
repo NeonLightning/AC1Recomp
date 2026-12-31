@@ -165,6 +165,59 @@ static void test_confirm_flushes_a_roster_through_discs_cb(const char* dir) {
     free(m);
 }
 
+static int invalidate_result;
+static int invalidate_calls;
+
+static int fake_invalidate(char* err, size_t cap) {
+    ++invalidate_calls;
+    if (!invalidate_result)
+        snprintf(err, cap, "invalidation refused");
+    return invalidate_result;
+}
+
+static void test_build_invalidation_requires_generate(void) {
+    LauncherModel* m = make_model();
+    if (!m) { fprintf(stderr, "FAIL: out of memory\n"); ++fails; return; }
+    m->setup_wizard_open = false;
+    m->setup_prepare_satisfied = true;
+    m->invalidate_build_cb = fake_invalidate;
+    invalidate_result = 1;
+    invalidate_calls = 0;
+
+    launcher_model_request_build_invalidation(m);
+    expect(m->build_invalidation_confirm_open,
+           "System asks before invalidating the build cache");
+    launcher_model_build_invalidation_accept(m);
+
+    expect(invalidate_calls == 1, "confirm invokes the host invalidation once");
+    expect(!m->build_invalidation_confirm_open && m->setup_wizard_open,
+           "invalidation closes confirmation and opens setup");
+    expect(m->prepare_required_before_continue && !m->setup_prepare_satisfied &&
+           !m->setup_preparing,
+           "invalidation requires a fresh generate + rebuild");
+    free(m);
+}
+
+static void test_failed_build_invalidation_preserves_setup(void) {
+    LauncherModel* m = make_model();
+    if (!m) { fprintf(stderr, "FAIL: out of memory\n"); ++fails; return; }
+    m->setup_wizard_open = false;
+    m->invalidate_build_cb = fake_invalidate;
+    invalidate_result = 0;
+    invalidate_calls = 0;
+
+    launcher_model_request_build_invalidation(m);
+    launcher_model_build_invalidation_accept(m);
+
+    expect(invalidate_calls == 1, "failed invalidation invokes the host once");
+    expect(m->setup_wizard_open && !m->prepare_required_before_continue &&
+           !m->setup_preparing,
+           "failed invalidation reports setup without forcing a rebuild");
+    expect(!strcmp(m->setup_error, "invalidation refused"),
+           "failed invalidation preserves the host error");
+    free(m);
+}
+
 int main(int argc, char** argv) {
     const char* dir = (argc > 1) ? argv[1] : ".";
     if (chdir(dir) != 0) {
@@ -174,6 +227,8 @@ int main(int argc, char** argv) {
     test_nothing_to_confirm_persists_nothing();
     test_confirm_records_the_pick(dir);
     test_confirm_flushes_a_roster_through_discs_cb(dir);
+    test_build_invalidation_requires_generate();
+    test_failed_build_invalidation_preserves_setup();
     if (fails) { fprintf(stderr, "\n%d FAILED\n", fails); return 1; }
     printf("\nall passed\n");
     return 0;

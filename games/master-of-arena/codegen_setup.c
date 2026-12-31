@@ -6,6 +6,7 @@
 
 static const PsxrecompCodegenHostConfig kCodegenConfig = {
     .display_name = "Armored Core: Master of Arena",
+    .game_id = "SLUS-01030",
     .project_root_env = "ACMOA_PROJECT_ROOT",
     .build_dir_env = "ACMOA_BUILD_DIR",
     .force_setup_env = "ACMOA_FORCE_SETUP",

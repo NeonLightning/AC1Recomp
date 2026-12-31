@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guard PSX display enhancements as trusted-mod-only features."""
+"""Guard the AC launcher's built-in display controls and session cleanup."""
 
 import re
 from pathlib import Path
@@ -11,13 +11,16 @@ HEADER = (ROOT / "runtime" / "include" / "mod_plugins.h").read_text(
     encoding="utf-8"
 )
 
+# AC has title hooks for widescreen and FMV skipping. Those switches must
+# remain available even when the local mods folder is empty.
 for declaration in (
-    "constexpr bool ws_offered = false;",
-    "constexpr bool ws_ultrawide_offered = false;",
-    "constexpr bool frame_interpolation_offered = false;",
-    "constexpr bool skip_fmv_offered = false;",
+    "constexpr bool ws_offered = true;",
+    "constexpr bool ws_ultrawide_offered = true;",
+    "constexpr bool skip_fmv_offered = true;",
+    "constexpr bool turbo_loads_offered = false;",
+    "g_offer_frame_interpolation=gc.runtime.video_offer_frame_interpolation;",
 ):
-    assert declaration in MAIN, f"PSX launcher capability must default off: {declaration}"
+    assert declaration in MAIN, f"wrong AC display setting: {declaration}"
 
 for legacy_route in (
     "ws_offered = gc.ws_offered;",
@@ -27,11 +30,13 @@ for legacy_route in (
 ):
     assert legacy_route not in MAIN, f"legacy offer flag still controls UI: {legacy_route}"
 
-for hidden_capability in (
+for capability in (
     "gi->widescreen_supported = 0;",
-    "gi->aspect_mask = 0;",
+    "gi->aspect_mask = ws_offered_b ? 2 : 0;",
+    "gi->has_skip_fmv = skip_fmv_offered_b ? 1 : 0;",
+    "gi->has_frame_interp=g_offer_frame_interpolation?1:0;",
 ):
-    assert hidden_capability in MAIN
+    assert capability in MAIN
 
 for trusted_api in (
     "psx_mod_set_fixed_display_aspect",
@@ -74,9 +79,16 @@ assert re.findall(r"^static PSXModSessionBaseline g_mod_owned_baseline;$",
 assert MAIN.index("static PSXModSessionBaseline g_mod_owned_baseline;") < helper_start
 assert MAIN.count("PSXModSessionBaseline") == 1, \
     "no other session baseline may exist (every call would be a first call)"
-assert MAIN.count("g_mod_owned_baseline") == 5, \
-    "only reset, the VSync preference reader and launcher VSync Apply may use the baseline"
-assert MAIN.count("g_mod_owned_baseline.values.video_vsync = g_video_vsync;") == 1
+# Both Apply paths can update VSync. The launcher also reads the original
+# interpolation pair and stores a new pair when the user changes it.
+assert MAIN.count("g_mod_owned_baseline") == 11, \
+    "unexpected read or write of the presentation baseline"
+assert MAIN.count("g_mod_owned_baseline.values.video_vsync = g_video_vsync;") == 2
+for setting in ("frame_interpolation", "frame_interpolation_fps"):
+    expected = f"g_mod_owned_baseline.captured ? g_mod_owned_baseline.values.{setting} : g_{setting};"
+    assert expected in MAIN
+assert ("psx_mod_session_baseline_set_frame_interpolation(&g_mod_owned_baseline,"
+        "g_frame_interpolation,g_frame_interpolation_fps);") in MAIN
 assert "ls.vsync = psx_vsync_to_launcher(launcher_vsync_preference());" in MAIN
 
 # The call: the persistent baseline, and the native-pacing flag as it stands
@@ -91,8 +103,8 @@ assert "".join(helper[call_at:call_end].split()) == (
     "&g_mod_owned_baseline,&live,g_mod_native_vblank_rate?1:0);"
 ), "the helper must get the persistent baseline and the live native-pacing flag"
 
-# Before the call: clear the session's local mouse accumulator and copy in
-# the scalars. Neither may change the native-pacing state the helper captures.
+# Reset session resources and copy in scalars without changing the pacing
+# state that the helper captures.
 COPIES = (
     ("video_vsync", "g_video_vsync"),
     ("frame_interpolation", "g_frame_interpolation"),
@@ -102,15 +114,27 @@ COPIES = (
     ("frame_period_ms", "g_frame_period_ms"),
 )
 before = c_statements(helper[len(HELPER_SIG):call_at])
-expected = ["psx_local_mouse_clear();", "PSXModSessionScalars live;"] + [
+expected = [
+    "psx_mod_internal_resolution_reset();",
+    "memcard_set_extension_codec(nullptr, nullptr);",
+    "debug_server_request(0);",
+    "psx_local_mouse_clear();",
+    "psx_keybinds_clear_session_players();",
+    "PSXModSessionScalars live;",
+] + [
     f"live.{f} = {g};" for f, g in COPIES
 ]
 assert sorted(before) == sorted(expected), \
-    f"only mouse reset and scalar copy-in may precede the baseline call, got {before}"
+    f"only session resets and scalar copy-in may precede the baseline call, got {before}"
 
 # After the call: the copy-out, each once, then the native-pacing flag cleared.
 after = helper[call_end:]
 for field, name in COPIES:
+    if field == "frame_interpolation":
+        # Unity presents frames. Never re-enable the retired PSX presenter.
+        assert "g_frame_interpolation = 0;" in after
+        assert "g_frame_interpolation = live.frame_interpolation;" not in after
+        continue
     assert helper.count(f"{name} = live.{field};") == 1 and \
         f"{name} = live.{field};" in after, f"copy-out missing: {name}"
 assert helper.count("g_mod_native_vblank_rate") == 2 and \
@@ -172,7 +196,7 @@ assert "if (!s_bezel_tex || ww <= 0 || wh <= 0) return;" in GL
 # Session start: one sequence for every session, after its commit or netplay
 # clear. It clears the controller, load and disc-speed choices, resets
 # mod-owned presentation state, activates, then applies what activation chose.
-session_start = MAIN.index("auto start_mod_session = [&](bool netplay) {")
+session_start = MAIN.index("auto start_mod_session = [&](bool netplay) -> bool {")
 session = MAIN[session_start:MAIN.index("\n    };\n", session_start)]
 order = [session.index(step) for step in (
     "g_mod_controller_mode_override.fill(-1);",
@@ -199,7 +223,7 @@ assert MAIN.count("reset_mod_owned_presentation();") == 1, \
 # disc the plan selects, all above session_reboot.
 reboot = MAIN.index("\nsession_reboot:\n")
 first_commit = MAIN.index("mod_runtime_commit(resolved_disc, &mod_error)")
-first_start = MAIN.index("start_mod_session(net_cfg.enabled);")
+first_start = MAIN.index("if (!start_mod_session(net_cfg.enabled)) {")
 first_disc = MAIN.index("std::string disc_path_str = session_disc_path(resolved_disc);")
 assert first_commit < session_start < first_start < first_disc < reboot, \
     "first boot must commit, start the session, then mount the plan's disc"
@@ -212,16 +236,16 @@ rematch_start = MAIN.index('"psxrecomp: cannot apply netplay mods "',
 rematch = MAIN[rematch_start:]
 rematch = rematch[:rematch.index("goto session_reboot;")]
 commit = rematch.index("mod_runtime_commit(resolved_disc,")
-rematch_session = rematch.index("start_mod_session(net_cfg.enabled);")
+rematch_session = rematch.index("if (!start_mod_session(net_cfg.enabled)) {")
 rematch_disc = rematch.index("disc_path_str = session_disc_path(resolved_disc);")
 assert commit < rematch_session < rematch_disc, \
     "rematch must commit, start the session, then mount the plan's disc"
-assert MAIN.count("start_mod_session(net_cfg.enabled);") == 2, \
-    "exactly the first boot and the rematch start a session"
+assert MAIN.count("if (!start_mod_session(net_cfg.enabled)) {") == 2, \
+    "first boot and rematch must both check session startup"
 
-# Rematch 4:3 re-clamp: the launcher round-trips the previous match's aspect
+# The launcher round-trips the aspect of the previous match
 # (16:9/21:9 from the netplay local viewport) through ls.aspect_index. While
-# widescreen is mod-owned the Settings aspect is 4:3, so the rematch path
+# widescreen is unavailable the Settings aspect is 4:3, so the rematch path
 # re-applies that clamp after the launcher, before the session start, where
 # a plugin's activation or the netplay local viewport can still replace it.
 clamp = "if (!ws_offered) {\n                g_video_aspect_num = 4;\n                g_video_aspect_den = 3;\n            }"
@@ -233,4 +257,4 @@ assert MAIN.rfind("case 1:  g_video_aspect_num = 16; g_video_aspect_den = 9; bre
                   0, rematch_start) > MAIN.index("soft_return_lobby:"), \
     "the launcher's aspect must be applied before the rematch re-clamp"
 
-print("mod-owned PSX display controls guard passed")
+print("AC display settings and session cleanup guard passed")

@@ -3,7 +3,7 @@
  *
  * The present-time screen-colour model (Composite / CRT / Trinitron) and the
  * scanline post-process are properties of the host's presentation, not of any
- * particular disc, so they ship here and mods/builtin/packages/
+ * particular disc, so they ship here and runtime/features/builtin/packages/
  * psx.enhancement.crt-filter targets game_id "*". Default off: the title's
  * [video] screen_kind / scanlines / scanline_strength stay its baseline, and
  * an option left at "Game default" keeps that baseline value

@@ -704,9 +704,12 @@ static void noise_clock(uint16_t ctrl) {
 }
 
 /* ---- Capture buffers ----------------------------------------------------- */
+/* SPU IRQ enable state cached at block start; register state cannot change
+ * during one spu_render_block. */
+static int s_irq_block_on;
 static void capture_write(uint32_t base, int16_t s) {
     uint32_t a = (base + capture_pos) & (SPU_RAM_SIZE - 1u);
-    spu_irq_check(a, 2u);
+    if (s_irq_block_on) spu_irq_check(a, 2u);
     spu_ram[a]      = (uint8_t)((uint16_t)s & 0xFFu);
     spu_ram[a + 1u] = (uint8_t)(((uint16_t)s >> 8) & 0xFFu);
 }
@@ -763,7 +766,85 @@ static inline uint32_t rev_mbase(void) {
  * (bias -2 implements the documented [x-2] taps, bias -dAPFn*8 the APF
  * delay taps). A register value r denotes byte offset r*8 from the current
  * buffer address; the result wraps inside [mBASE<<3, 0x80000) and never
- * escapes it, whatever the register values. */
+ * escapes it, whatever the register values.
+ *
+ * Register values and mBASE are constant during one spu_render_block, so
+ * the expensive per-access 64-bit modulo is hoisted to block start
+ * (rev_prepare): each site keeps its normalized offset and an access only
+ * adds the current cursor offset and conditionally subtracts the window
+ * size once. */
+enum {
+    RV_MLSAME_RD, RV_MLSAME_WR, RV_MRSAME_RD, RV_MRSAME_WR,
+    RV_MLDIFF_RD, RV_MLDIFF_WR, RV_MRDIFF_RD, RV_MRDIFF_WR,
+    RV_DLSAME, RV_DRSAME, RV_DRDIFF, RV_DLDIFF,
+    RV_MLCOMB1, RV_MLCOMB2, RV_MLCOMB3, RV_MLCOMB4,
+    RV_MRCOMB1, RV_MRCOMB2, RV_MRCOMB3, RV_MRCOMB4,
+    RV_MLAPF1_RD, RV_MLAPF1_WR, RV_MRAPF1_RD, RV_MRAPF1_WR,
+    RV_MLAPF2_RD, RV_MLAPF2_WR, RV_MRAPF2_RD, RV_MRAPF2_WR,
+    RV_OFF_COUNT
+};
+static uint32_t s_rev_base, s_rev_size;
+static int32_t  s_rev_rel;            /* rev_cur - s_rev_base, [0,size) */
+static int32_t  s_rev_off[RV_OFF_COUNT];
+
+static int32_t rev_norm_off(uint32_t reg_addr, int32_t bias, int32_t size) {
+    int64_t off = ((int64_t)RREG(reg_addr) << 3) + (int64_t)bias;
+    off %= (int64_t)size;
+    if (off < 0) off += (int64_t)size;
+    return (int32_t)off;
+}
+
+static void rev_prepare(void) {
+    const uint32_t base = rev_mbase();
+    const int32_t size = (int32_t)(SPU_RAM_SIZE - base);
+    int64_t rel = (int64_t)rev_cur - (int64_t)base;
+    rel %= (int64_t)size;
+    if (rel < 0) rel += (int64_t)size;
+    s_rev_base = base;
+    s_rev_size = (uint32_t)size;
+    s_rev_rel = (int32_t)rel;
+    const int32_t dapf1 = -((int32_t)RREG(SPU_R_DAPF1) << 3);
+    const int32_t dapf2 = -((int32_t)RREG(SPU_R_DAPF2) << 3);
+    s_rev_off[RV_MLSAME_RD] = rev_norm_off(SPU_R_MLSAME, -2, size);
+    s_rev_off[RV_MLSAME_WR] = rev_norm_off(SPU_R_MLSAME, 0, size);
+    s_rev_off[RV_MRSAME_RD] = rev_norm_off(SPU_R_MRSAME, -2, size);
+    s_rev_off[RV_MRSAME_WR] = rev_norm_off(SPU_R_MRSAME, 0, size);
+    s_rev_off[RV_MLDIFF_RD] = rev_norm_off(SPU_R_MLDIFF, -2, size);
+    s_rev_off[RV_MLDIFF_WR] = rev_norm_off(SPU_R_MLDIFF, 0, size);
+    s_rev_off[RV_MRDIFF_RD] = rev_norm_off(SPU_R_MRDIFF, -2, size);
+    s_rev_off[RV_MRDIFF_WR] = rev_norm_off(SPU_R_MRDIFF, 0, size);
+    s_rev_off[RV_DLSAME] = rev_norm_off(SPU_R_DLSAME, 0, size);
+    s_rev_off[RV_DRSAME] = rev_norm_off(SPU_R_DRSAME, 0, size);
+    s_rev_off[RV_DRDIFF] = rev_norm_off(SPU_R_DRDIFF, 0, size);
+    s_rev_off[RV_DLDIFF] = rev_norm_off(SPU_R_DLDIFF, 0, size);
+    s_rev_off[RV_MLCOMB1] = rev_norm_off(SPU_R_MLCOMB1, 0, size);
+    s_rev_off[RV_MLCOMB2] = rev_norm_off(SPU_R_MLCOMB2, 0, size);
+    s_rev_off[RV_MLCOMB3] = rev_norm_off(SPU_R_MLCOMB3, 0, size);
+    s_rev_off[RV_MLCOMB4] = rev_norm_off(SPU_R_MLCOMB4, 0, size);
+    s_rev_off[RV_MRCOMB1] = rev_norm_off(SPU_R_MRCOMB1, 0, size);
+    s_rev_off[RV_MRCOMB2] = rev_norm_off(SPU_R_MRCOMB2, 0, size);
+    s_rev_off[RV_MRCOMB3] = rev_norm_off(SPU_R_MRCOMB3, 0, size);
+    s_rev_off[RV_MRCOMB4] = rev_norm_off(SPU_R_MRCOMB4, 0, size);
+    s_rev_off[RV_MLAPF1_RD] = rev_norm_off(SPU_R_MLAPF1, dapf1, size);
+    s_rev_off[RV_MLAPF1_WR] = rev_norm_off(SPU_R_MLAPF1, 0, size);
+    s_rev_off[RV_MRAPF1_RD] = rev_norm_off(SPU_R_MRAPF1, dapf1, size);
+    s_rev_off[RV_MRAPF1_WR] = rev_norm_off(SPU_R_MRAPF1, 0, size);
+    s_rev_off[RV_MLAPF2_RD] = rev_norm_off(SPU_R_MLAPF2, dapf2, size);
+    s_rev_off[RV_MLAPF2_WR] = rev_norm_off(SPU_R_MLAPF2, 0, size);
+    s_rev_off[RV_MRAPF2_RD] = rev_norm_off(SPU_R_MRAPF2, dapf2, size);
+    s_rev_off[RV_MRAPF2_WR] = rev_norm_off(SPU_R_MRAPF2, 0, size);
+}
+
+static inline uint32_t rev_addr(int id) {
+    int32_t rel = s_rev_rel + s_rev_off[id];
+    if (rel >= (int32_t)s_rev_size) rel -= (int32_t)s_rev_size;
+    return s_rev_base + (uint32_t)rel;
+}
+
+/* Reference address computation kept for white-box tests and diagnostics. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
 static uint32_t rev_ea(uint32_t reg_addr, int32_t bias) {
     uint32_t base = rev_mbase();
     uint32_t size = SPU_RAM_SIZE - base;
@@ -774,9 +855,9 @@ static uint32_t rev_ea(uint32_t reg_addr, int32_t bias) {
     return (base + (uint32_t)rel) & 0x7FFFEu;
 }
 
-static int16_t rev_read(uint32_t reg_addr, int32_t bias) {
-    uint32_t a = rev_ea(reg_addr, bias);
-    spu_irq_check(a, 2u);
+static int16_t rev_read(int id) {
+    uint32_t a = rev_addr(id);
+    if (s_irq_block_on) spu_irq_check(a, 2u);
     return (int16_t)((uint16_t)spu_ram[a] | ((uint16_t)spu_ram[a + 1u] << 8));
 }
 
@@ -785,11 +866,11 @@ static int16_t rev_read(uint32_t reg_addr, int32_t bias) {
  * DOCUMENTED-GAP: whether a SUPPRESSED write still drives the address bus
  * (and could therefore trip the IRQ compare) is not documented; this model
  * only checks on accesses that actually happen. */
-static void rev_write(uint32_t reg_addr, int32_t v, int wren) {
+static void rev_write(int id, int32_t v, int wren) {
     if (!wren) return;
-    uint32_t a = rev_ea(reg_addr, 0);
+    uint32_t a = rev_addr(id);
     int16_t  s = clamp16(v);
-    spu_irq_check(a, 2u);
+    if (s_irq_block_on) spu_irq_check(a, 2u);
     spu_ram[a]      = (uint8_t)((uint16_t)s & 0xFFu);
     spu_ram[a + 1u] = (uint8_t)(((uint16_t)s >> 8) & 0xFFu);
 }
@@ -801,8 +882,6 @@ static void rev_write(uint32_t reg_addr, int32_t v, int wren) {
  * the dAPF1==0 / dAPF2==0 corner (re-read of a just-written cell) behaves
  * as literally written. */
 static void reverb_step(int32_t in_l, int32_t in_r, int wren) {
-    int32_t dapf1 = -((int32_t)RREG(SPU_R_DAPF1) << 3);
-    int32_t dapf2 = -((int32_t)RREG(SPU_R_DAPF2) << 3);
     int16_t vIIR  = RVOL(SPU_R_VIIR);
     int16_t vWALL = RVOL(SPU_R_VWALL);
     int16_t vAPF1 = RVOL(SPU_R_VAPF1);
@@ -815,14 +894,14 @@ static void reverb_step(int32_t in_l, int32_t in_r, int wren) {
     /* Same-side reflection (L->L, R->R):
      * [mLSAME] = (Lin + [dLSAME]*vWALL - [mLSAME-2])*vIIR + [mLSAME-2] */
     {
-        int32_t prev_l = rev_read(SPU_R_MLSAME, -2);
-        rev_write(SPU_R_MLSAME,
-                  rev_mul(vIIR, Lin + rev_mul(vWALL, rev_read(SPU_R_DLSAME, 0))
+        int32_t prev_l = rev_read(RV_MLSAME_RD);
+        rev_write(RV_MLSAME_WR,
+                  rev_mul(vIIR, Lin + rev_mul(vWALL, rev_read(RV_DLSAME))
                                 - prev_l) + prev_l,
                   wren);
-        int32_t prev_r = rev_read(SPU_R_MRSAME, -2);
-        rev_write(SPU_R_MRSAME,
-                  rev_mul(vIIR, Rin + rev_mul(vWALL, rev_read(SPU_R_DRSAME, 0))
+        int32_t prev_r = rev_read(RV_MRSAME_RD);
+        rev_write(RV_MRSAME_WR,
+                  rev_mul(vIIR, Rin + rev_mul(vWALL, rev_read(RV_DRSAME))
                                 - prev_r) + prev_r,
                   wren);
     }
@@ -830,45 +909,45 @@ static void reverb_step(int32_t in_l, int32_t in_r, int wren) {
     /* Different-side reflection (L->R, R->L) — note the CROSSED d*DIFF
      * sources: mLDIFF takes dRDIFF, mRDIFF takes dLDIFF. */
     {
-        int32_t prev_l = rev_read(SPU_R_MLDIFF, -2);
-        rev_write(SPU_R_MLDIFF,
-                  rev_mul(vIIR, Lin + rev_mul(vWALL, rev_read(SPU_R_DRDIFF, 0))
+        int32_t prev_l = rev_read(RV_MLDIFF_RD);
+        rev_write(RV_MLDIFF_WR,
+                  rev_mul(vIIR, Lin + rev_mul(vWALL, rev_read(RV_DRDIFF))
                                 - prev_l) + prev_l,
                   wren);
-        int32_t prev_r = rev_read(SPU_R_MRDIFF, -2);
-        rev_write(SPU_R_MRDIFF,
-                  rev_mul(vIIR, Rin + rev_mul(vWALL, rev_read(SPU_R_DLDIFF, 0))
+        int32_t prev_r = rev_read(RV_MRDIFF_RD);
+        rev_write(RV_MRDIFF_WR,
+                  rev_mul(vIIR, Rin + rev_mul(vWALL, rev_read(RV_DLDIFF))
                                 - prev_r) + prev_r,
                   wren);
     }
 
     /* Early echo: 4-tap comb filter. */
-    int32_t lout = rev_mul(RVOL(SPU_R_VCOMB1), rev_read(SPU_R_MLCOMB1, 0))
-                 + rev_mul(RVOL(SPU_R_VCOMB2), rev_read(SPU_R_MLCOMB2, 0))
-                 + rev_mul(RVOL(SPU_R_VCOMB3), rev_read(SPU_R_MLCOMB3, 0))
-                 + rev_mul(RVOL(SPU_R_VCOMB4), rev_read(SPU_R_MLCOMB4, 0));
-    int32_t rout = rev_mul(RVOL(SPU_R_VCOMB1), rev_read(SPU_R_MRCOMB1, 0))
-                 + rev_mul(RVOL(SPU_R_VCOMB2), rev_read(SPU_R_MRCOMB2, 0))
-                 + rev_mul(RVOL(SPU_R_VCOMB3), rev_read(SPU_R_MRCOMB3, 0))
-                 + rev_mul(RVOL(SPU_R_VCOMB4), rev_read(SPU_R_MRCOMB4, 0));
+    int32_t lout = rev_mul(RVOL(SPU_R_VCOMB1), rev_read(RV_MLCOMB1))
+                 + rev_mul(RVOL(SPU_R_VCOMB2), rev_read(RV_MLCOMB2))
+                 + rev_mul(RVOL(SPU_R_VCOMB3), rev_read(RV_MLCOMB3))
+                 + rev_mul(RVOL(SPU_R_VCOMB4), rev_read(RV_MLCOMB4));
+    int32_t rout = rev_mul(RVOL(SPU_R_VCOMB1), rev_read(RV_MRCOMB1))
+                 + rev_mul(RVOL(SPU_R_VCOMB2), rev_read(RV_MRCOMB2))
+                 + rev_mul(RVOL(SPU_R_VCOMB3), rev_read(RV_MRCOMB3))
+                 + rev_mul(RVOL(SPU_R_VCOMB4), rev_read(RV_MRCOMB4));
 
     /* Late reverb all-pass filter 1:
      * Lout = Lout - vAPF1*[mLAPF1-dAPF1]; [mLAPF1] = Lout;
      * Lout = Lout*vAPF1 + [mLAPF1-dAPF1] */
-    lout = lout - rev_mul(vAPF1, rev_read(SPU_R_MLAPF1, dapf1));
-    rev_write(SPU_R_MLAPF1, lout, wren);
-    lout = rev_mul(vAPF1, clamp16(lout)) + rev_read(SPU_R_MLAPF1, dapf1);
-    rout = rout - rev_mul(vAPF1, rev_read(SPU_R_MRAPF1, dapf1));
-    rev_write(SPU_R_MRAPF1, rout, wren);
-    rout = rev_mul(vAPF1, clamp16(rout)) + rev_read(SPU_R_MRAPF1, dapf1);
+    lout = lout - rev_mul(vAPF1, rev_read(RV_MLAPF1_RD));
+    rev_write(RV_MLAPF1_WR, lout, wren);
+    lout = rev_mul(vAPF1, clamp16(lout)) + rev_read(RV_MLAPF1_RD);
+    rout = rout - rev_mul(vAPF1, rev_read(RV_MRAPF1_RD));
+    rev_write(RV_MRAPF1_WR, rout, wren);
+    rout = rev_mul(vAPF1, clamp16(rout)) + rev_read(RV_MRAPF1_RD);
 
     /* Late reverb all-pass filter 2. */
-    lout = lout - rev_mul(vAPF2, rev_read(SPU_R_MLAPF2, dapf2));
-    rev_write(SPU_R_MLAPF2, lout, wren);
-    lout = rev_mul(vAPF2, clamp16(lout)) + rev_read(SPU_R_MLAPF2, dapf2);
-    rout = rout - rev_mul(vAPF2, rev_read(SPU_R_MRAPF2, dapf2));
-    rev_write(SPU_R_MRAPF2, rout, wren);
-    rout = rev_mul(vAPF2, clamp16(rout)) + rev_read(SPU_R_MRAPF2, dapf2);
+    lout = lout - rev_mul(vAPF2, rev_read(RV_MLAPF2_RD));
+    rev_write(RV_MLAPF2_WR, lout, wren);
+    lout = rev_mul(vAPF2, clamp16(lout)) + rev_read(RV_MLAPF2_RD);
+    rout = rout - rev_mul(vAPF2, rev_read(RV_MRAPF2_RD));
+    rev_write(RV_MRAPF2_WR, rout, wren);
+    rout = rev_mul(vAPF2, clamp16(rout)) + rev_read(RV_MRAPF2_RD);
 
     /* Output to mixer. */
     rev_out_l = rev_mul(RVOL(SPU_R_VLOUT), clamp16(lout));
@@ -876,9 +955,10 @@ static void reverb_step(int32_t in_l, int32_t in_r, int wren) {
 
     /* Documented advance: BufferAddress = MAX(mBASE, (BufferAddress+2) AND 7FFFEh) */
     {
-        uint32_t base = rev_mbase();
+        uint32_t base = s_rev_base;
         rev_cur = (rev_cur + 2u) & 0x7FFFEu;
         if (rev_cur < base) rev_cur = base;
+        s_rev_rel = (int32_t)(rev_cur - base);
     }
 }
 
@@ -946,6 +1026,50 @@ typedef char spu_shadow_voice_count_check[
 const void* spu_shadow_tap_buffer(void) { return s_shadow_tap; }
 int         spu_shadow_tap_count(void)  { return s_shadow_tap_frame; }
 
+/* ---- Per-block register cache ------------------------------------------- */
+/* Guest register writes cannot occur while a block renders (every access
+ * path catches the SPU up first), so the register-derived per-voice inputs
+ * are constant for the whole block. Cache them once per block instead of
+ * re-reading and re-decoding them for every voice and every output sample. */
+typedef struct { SweepEnv *env; uint16_t raw; } BlockSweep;
+static uint32_t s_non_mask_block;
+static int      s_block_active;   /* caches valid only during spu_render_block */
+static uint16_t s_pitch_block[SPU_MIX_VOICES];
+static uint8_t  s_pmod_block[SPU_MIX_VOICES];
+static uint16_t s_vraw_l[SPU_MIX_VOICES], s_vraw_r[SPU_MIX_VOICES];
+static int16_t  s_vdir_l[SPU_MIX_VOICES], s_vdir_r[SPU_MIX_VOICES];
+static BlockSweep s_sweeps[SPU_MIX_VOICES * 2 + 2];
+static int      s_sweep_count;
+
+static void block_prepare_voices(int mix_voices) {
+    s_block_active = 1;
+    s_non_mask_block = (uint32_t)spu_regs[reg_index(0x1F801D94u)]
+                     | ((uint32_t)spu_regs[reg_index(0x1F801D96u)] << 16);
+    const uint32_t pmon = (uint32_t)spu_regs[reg_index(0x1F801D90u)]
+                        | ((uint32_t)spu_regs[reg_index(0x1F801D92u)] << 16);
+    s_sweep_count = 0;
+    const uint16_t main_l = spu_regs[reg_index(0x1F801D80u)];
+    const uint16_t main_r = spu_regs[reg_index(0x1F801D82u)];
+    if (main_l & 0x8000u) s_sweeps[s_sweep_count++] = (BlockSweep){ &sweep_main_env[0], main_l };
+    if (main_r & 0x8000u) s_sweeps[s_sweep_count++] = (BlockSweep){ &sweep_main_env[1], main_r };
+    for (int v = 0; v < mix_voices; v++) {
+        if (v < SPU_VOICE_COUNT) {
+            s_pitch_block[v] = voice_reg(v, 2);
+            s_pmod_block[v] = (v > 0 && (pmon & (1u << v))) ? 1 : 0;
+        } else {
+            s_pitch_block[v] = voice_reg(v, 2);
+            s_pmod_block[v] = 0;
+        }
+        const uint16_t rl = voice_reg(v, 0), rr = voice_reg(v, 1);
+        s_vraw_l[v] = rl;
+        s_vraw_r[v] = rr;
+        s_vdir_l[v] = volume_reg_decode(rl);
+        s_vdir_r[v] = volume_reg_decode(rr);
+        if (rl & 0x8000u) s_sweeps[s_sweep_count++] = (BlockSweep){ &sweep_voice_env[v][0], rl };
+        if (rr & 0x8000u) s_sweeps[s_sweep_count++] = (BlockSweep){ &sweep_voice_env[v][1], rr };
+    }
+}
+
 /* Hardware ADPCM fetches continue after Release reaches zero. Audible state
  * only gates the envelope/output; pitch and block/IRQ/ENDX state keep running.
  * PSX-SPX, SPU Interrupt / Voice Interrupt:
@@ -957,6 +1081,7 @@ static int voice_needs_clock(int idx) {
         (voice_reg(idx, 2) || v->sample_idx >= SPU_BLOCK_SAMPLES));
 }
 
+
 /* PMON uses the preceding hardware voice's current post-ADSR sample, before
  * its left/right volume. A muted modulator must still affect its successor.
  * PSX-SPX, SPU ADPCM Pitch / Pitch Counter:
@@ -964,10 +1089,12 @@ static int voice_needs_clock(int idx) {
  * Keep the full pitch register until after modulation, including its signed
  * multiply quirk, then saturate the resulting step to four samples. */
 static uint32_t voice_pitch_step(int idx, int16_t previous_sample) {
-    uint32_t pitch = voice_reg(idx, 2);
-    if (idx > 0 && idx < SPU_VOICE_COUNT &&
-        (spu_regs[reg_index(idx < 16 ? 0x1F801D90u : 0x1F801D92u)] &
-         (1u << (idx & 15)))) {
+    uint32_t pitch = s_block_active ? s_pitch_block[idx] : voice_reg(idx, 2);
+    int pmod = s_block_active ? s_pmod_block[idx]
+        : (idx > 0 && idx < SPU_VOICE_COUNT &&
+           (spu_regs[reg_index(idx < 16 ? 0x1F801D90u : 0x1F801D92u)] &
+            (1u << (idx & 15))));
+    if (pmod) {
         int32_t factor = (int32_t)previous_sample + 0x8000;
         pitch = (uint16_t)(((int32_t)(int16_t)pitch * factor) >> 15);
     }
@@ -1019,8 +1146,9 @@ static int16_t voice_next_sample(int idx, int16_t previous_sample) {
      * decoding/address advance, ENDX latching, pitch stepping, the ADSR
      * envelope and the volume stages — behaves exactly as for ADPCM. */
     int16_t raw_s = 0;
-    uint32_t non_mask = (uint32_t)spu_regs[reg_index(0x1F801D94u)]
-                      | ((uint32_t)spu_regs[reg_index(0x1F801D96u)] << 16);
+    const uint32_t non_mask = s_block_active ? s_non_mask_block
+        : ((uint32_t)spu_regs[reg_index(0x1F801D94u)]
+           | ((uint32_t)spu_regs[reg_index(0x1F801D96u)] << 16));
     if (!audible) {
         /* Silent hardware slots still clock below, without interpolation. */
     } else if (idx<SPU_VOICE_COUNT?(non_mask & (1u << idx)):
@@ -1278,6 +1406,12 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
 
     int any_voice = 0;
     int mix_voices=SPU_VOICE_COUNT+(private_enabled?SPU_PRIVATE_VOICES:0);
+    s_irq_block_on = (ctrl & 0x8040u) == 0x8040u;
+    block_prepare_voices(mix_voices);
+    const uint16_t main_raw_l = spu_regs[reg_index(0x1F801D80u)];
+    const uint16_t main_raw_r = spu_regs[reg_index(0x1F801D82u)];
+    const int16_t main_direct_l = volume_reg_decode(main_raw_l);
+    const int16_t main_direct_r = volume_reg_decode(main_raw_r);
     if (enabled) {
         for (int v = 0; v < mix_voices; v++) {
             if (voice_needs_clock(v)) { any_voice = 1; break; }
@@ -1287,6 +1421,7 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
     /* Shadow tap: arm recording for this block if the float SPU shadow is on.
      * Off by default => s_shadow_tap_on stays 0 and the mix loop is unchanged
      * and byte-identical to upstream. */
+    rev_prepare();
     s_shadow_tap_on = spu_shadow_enabled() ? 1 : 0;
     s_shadow_tap_frame = 0;
     if (s_shadow_tap_on) {
@@ -1319,20 +1454,12 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
             int32_t mix_r = 0;
             int32_t rev_send_l = 0;
             int32_t rev_send_r = 0;
-            int16_t main_l = chan_volume(spu_regs[reg_index(0x1F801D80u)],
-                                        &sweep_main_env[0]);
-            int16_t main_r = chan_volume(spu_regs[reg_index(0x1F801D82u)],
-                                        &sweep_main_env[1]);
+            int16_t main_l = (main_raw_l & 0x8000u) ? sweep_main_env[0].level : main_direct_l;
+            int16_t main_r = (main_raw_r & 0x8000u) ? sweep_main_env[1].level : main_direct_r;
 
-            sweep_env_step(&sweep_main_env[0],
-                           spu_regs[reg_index(0x1F801D80u)]);
-            sweep_env_step(&sweep_main_env[1],
-                           spu_regs[reg_index(0x1F801D82u)]);
             /* Voice volume sweeps run with no voice keyed on. */
-            for (int v = 0; v < mix_voices; v++) {
-                sweep_env_step(&sweep_voice_env[v][0], voice_reg(v, 0));
-                sweep_env_step(&sweep_voice_env[v][1], voice_reg(v, 1));
-            }
+            for (int i = 0; i < s_sweep_count; i++)
+                sweep_env_step(s_sweeps[i].env, s_sweeps[i].raw);
 
             int16_t cd_l = 0;
             int16_t cd_r = 0;
@@ -1403,6 +1530,7 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
         spu_shadow_process(out_stereo, frames);
         if (pcm_overlay) pcm_overlay(out_stereo, (uint32_t)frames);
         audio_trace_pcm(AUDIO_TAP_SPU_OUT, out_stereo, frames);
+        s_block_active = 0;
         return;
     }
 
@@ -1418,8 +1546,8 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
         /* Main L/R volumes are sweep-aware and can glide per sample. Kept
          * live-per-frame; the >>1 below preserves the shadow tap's historical
          * 1.14 volume scale (identical bytes for direct-mode registers). */
-        int16_t main_l = chan_volume(spu_regs[reg_index(0x1F801D80u)], &sweep_main_env[0]);
-        int16_t main_r = chan_volume(spu_regs[reg_index(0x1F801D82u)], &sweep_main_env[1]);
+        int16_t main_l = (main_raw_l & 0x8000u) ? sweep_main_env[0].level : main_direct_l;
+        int16_t main_r = (main_raw_r & 0x8000u) ? sweep_main_env[1].level : main_direct_r;
 
         if (enabled) {
             int32_t voice_l = 0;
@@ -1433,12 +1561,8 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
              * machinery as ADSR; no-ops for direct-mode registers. A voice's
              * volume sweep runs while the SPU is enabled whether or not the
              * voice is keyed on. */
-            sweep_env_step(&sweep_main_env[0], spu_regs[reg_index(0x1F801D80u)]);
-            sweep_env_step(&sweep_main_env[1], spu_regs[reg_index(0x1F801D82u)]);
-            for (int v = 0; v < mix_voices; v++) {
-                sweep_env_step(&sweep_voice_env[v][0], voice_reg(v, 0));
-                sweep_env_step(&sweep_voice_env[v][1], voice_reg(v, 1));
-            }
+            for (int i = 0; i < s_sweep_count; i++)
+                sweep_env_step(s_sweeps[i].env, s_sweeps[i].raw);
 
             if (any_voice) {
                 int16_t previous_sample = 0;
@@ -1447,8 +1571,8 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
                     previous_sample = s;
                     if (v == 1) v1_out = s;
                     if (v == 3) v3_out = s;
-                    int16_t vl = chan_volume(voice_reg(v, 0), &sweep_voice_env[v][0]);
-                    int16_t vr = chan_volume(voice_reg(v, 1), &sweep_voice_env[v][1]);
+                    int16_t vl = (s_vraw_l[v] & 0x8000u) ? sweep_voice_env[v][0].level : s_vdir_l[v];
+                    int16_t vr = (s_vraw_r[v] & 0x8000u) ? sweep_voice_env[v][1].level : s_vdir_r[v];
                     if (s_shadow_tap_on && f < SPU_SHADOW_TAP_FRAMES) {
                         SpuShadowVoiceTap *t = &s_shadow_tap[f].voice[v];
                         /* Tap keeps its historical 1.14 volume scale. */
@@ -1604,6 +1728,7 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
      * (post-shadow, pre host fade/mute). Placed here so every spu_render
      * block spu_catch_up renders is covered. */
     audio_trace_pcm(AUDIO_TAP_SPU_OUT, out_stereo, frames);
+    s_block_active = 0;
 }
 
 /* ---- Guest-clocked SPU (beads-eio.3.321) ------------------------------

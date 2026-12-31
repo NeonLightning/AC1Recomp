@@ -16,6 +16,7 @@ extern "C" {
 
 typedef struct PsxrecompCodegenHostConfig {
     const char* display_name;
+    const char* game_id;  /* game.toml [game] id; owns this title's overlay cache */
 
     /* Env vars (optional). Defaults: PSXRECOMP_PROJECT_ROOT / PSXRECOMP_BUILD_DIR /
      * PSXRECOMP_FORCE_SETUP when NULL. */

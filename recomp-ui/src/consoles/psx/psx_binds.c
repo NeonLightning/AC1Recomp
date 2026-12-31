@@ -17,36 +17,17 @@
 /* Keep in sync with RECOMP_LAUNCHER_MAX_PLAYERS / PSXKB_MAX_PLAYERS. */
 #define PSX_BINDS_MAX_PLAYERS 5
 
-// Rebind-spec order (psx_profile.h kPsxPadButtons, 24 entries) is a
-// DIFFERENT physical ordering than psx_keybinds.c's kButtons — this table
-// maps rebind-spec index -> ini key NAME (never by raw index).
+#include "../../../../psxrecomp/runtime/include/ac_keyboard_defaults.h"
+#define AC_KEY_NAME(name, key) #name,
+#define AC_KEY_CODE(name, key) SDL_SCANCODE_##key,
 static const char* kPsxKbKeyName[LNG_PSX_PAD_BUTTON_COUNT] = {
-    "up", "down", "left", "right",
-    "triangle", "circle", "cross", "square",
-    "l1", "l2", "r1", "r2",
-    "l3", "r3", "start", "select",
-    "ls_up", "ls_down", "ls_left", "ls_right",
-    "rs_up", "rs_down", "rs_left", "rs_right",
+    AC_KEYBOARD_DEFAULTS(AC_KEY_NAME)
 };
-
-// Defaults mirror psxrecomp's PSXKB_DEFAULTS (psx_keybinds.c) exactly, just
-// reordered into kPsxPadButtons's rebind-spec order, so a file either process
-// creates first is byte-for-byte what the other would have generated.
-// Every player slot uses the same default map (P1 historical layout).
 static const SDL_Scancode kPsxDefaults[LNG_PSX_PAD_BUTTON_COUNT] = {
-    /* Up */ SDL_SCANCODE_UP, /* Down */ SDL_SCANCODE_DOWN,
-    /* Left */ SDL_SCANCODE_LEFT, /* Right */ SDL_SCANCODE_RIGHT,
-    /* Triangle */ SDL_SCANCODE_A, /* Circle */ SDL_SCANCODE_S,
-    /* Cross */ SDL_SCANCODE_X, /* Square */ SDL_SCANCODE_Z,
-    /* L1 */ SDL_SCANCODE_Q, /* L2 */ SDL_SCANCODE_E,
-    /* R1 */ SDL_SCANCODE_W, /* R2 */ SDL_SCANCODE_R,
-    /* L3 */ SDL_SCANCODE_T, /* R3 */ SDL_SCANCODE_Y,
-    /* Start */ SDL_SCANCODE_RETURN, /* Select */ SDL_SCANCODE_RSHIFT,
-    /* LS Up */ SDL_SCANCODE_UP, /* LS Down */ SDL_SCANCODE_DOWN,
-    /* LS Left */ SDL_SCANCODE_LEFT, /* LS Right */ SDL_SCANCODE_RIGHT,
-    /* RS Up */ SDL_SCANCODE_UNKNOWN, /* RS Down */ SDL_SCANCODE_UNKNOWN,
-    /* RS Left */ SDL_SCANCODE_UNKNOWN, /* RS Right */ SDL_SCANCODE_UNKNOWN,
+    AC_KEYBOARD_DEFAULTS(AC_KEY_CODE)
 };
+#undef AC_KEY_NAME
+#undef AC_KEY_CODE
 
 static SDL_Scancode s_psx_binds[PSX_BINDS_MAX_PLAYERS][LNG_PSX_PAD_BUTTON_COUNT];
 /* Alternate (secondary) bind per input. Either slot asserts the input.

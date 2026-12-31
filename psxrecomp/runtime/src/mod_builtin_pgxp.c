@@ -3,7 +3,7 @@
  *
  * Sub-pixel vertex precision + perspective-correct texturing is a property of
  * the emulated GTE/GPU pair, not of any particular disc, so it ships here and
- * mods/builtin/packages/psx.enhancement.pgxp targets game_id "*". Default off
+ * runtime/features/builtin/packages/psx.enhancement.pgxp targets game_id "*". Default off
  * (the faithful floor, docs/ENHANCEMENTS.md G1.9); enabling arms geometry and
  * texture correction on the value-propagation engine (pgxp.cpp), cpu-mode and
  * precise culling (G1.12) per the mod options. The title's other [video] PGXP

@@ -703,19 +703,38 @@ static void vk_gpu_sync_internal(void);   /* drain queue + reclaim work pool/sta
  * operation. */
 static VkCommandBuffer s_work_cb;
 static unsigned s_work_submissions;
+/* Pool reset returns every allocated handle to the initial state. Keep the
+ * handles for the next interval, otherwise a fresh allocation on each submit
+ * makes both the driver heap and the cost of resetting the pool grow forever. */
+static VkCommandBuffer *s_work_buffers;
+static size_t s_work_capacity;
+
+static int grow_work_buffers(void) {
+    const size_t batch = 8;
+    if (s_work_capacity > SIZE_MAX / sizeof(*s_work_buffers) - batch) return 0;
+    const size_t count = s_work_capacity + batch;
+    VkCommandBuffer *buffers = realloc(s_work_buffers, count * sizeof(*buffers));
+    if (!buffers) return 0;
+    s_work_buffers = buffers;
+    VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+    ai.commandPool = s_work_pool;
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = (uint32_t)batch;
+    if (p_vkAllocateCommandBuffers(s_dev, &ai, buffers + s_work_capacity) != VK_SUCCESS)
+        return 0;
+    s_work_capacity = count;
+    return 1;
+}
 
 static VkCommandBuffer begin_oneshot(void) {
     s_perf_cur.oneshots++;
     if (s_work_cb) return s_work_cb;
-    VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
-    ai.commandPool = s_work_pool;
-    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    ai.commandBufferCount = 1;
-    VkCommandBuffer cb;
-    if (p_vkAllocateCommandBuffers(s_dev, &ai, &cb) != VK_SUCCESS) return VK_NULL_HANDLE;
+    if (s_work_submissions == s_work_capacity && !grow_work_buffers())
+        return VK_NULL_HANDLE;
+    VkCommandBuffer cb = s_work_buffers[s_work_submissions];
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    p_vkBeginCommandBuffer(cb, &bi);
+    if (p_vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) return VK_NULL_HANDLE;
     s_work_cb = cb;
     return cb;
 }
@@ -755,16 +774,21 @@ static void defer_staging(VkBuffer buf, VkDeviceMemory mem) {
 static void vk_gpu_sync_internal(void) {
     s_perf_cur.syncs++;
     flush_work();
-    if (s_work_pending) {
+    if (s_work_pending || s_work_submissions) {
         uint64_t wait_start = SDL_GetPerformanceCounter();
-        p_vkQueueWaitIdle(s_queue);
+        VkResult status = p_vkQueueWaitIdle(s_queue);
         s_perf_cur.wait_us += perf_elapsed_us(wait_start);
-        /* RELEASE_RESOURCES so the per-op command buffers allocated since the
-         * last sync are actually freed (a plain reset only recycles them, and
-         * begin_oneshot always allocates fresh -> unbounded growth). */
-        p_vkResetCommandPool(s_dev, s_work_pool, VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
-        s_work_pending = 0;
-        s_work_submissions = 0;
+        /* Only rewind the cursor when every submitted buffer can be reused. */
+        if (status != VK_SUCCESS) status = p_vkDeviceWaitIdle(s_dev);
+        if (status == VK_SUCCESS && p_vkResetCommandPool(s_dev, s_work_pool, 0) == VK_SUCCESS) {
+            s_work_pending = 0;
+            s_work_submissions = 0;
+        } else {
+            /* Keep the submitted handles out of circulation. The staging
+             * and descriptor cursors below must still be bounded. */
+            if (status != VK_SUCCESS) s_ctx_ok = 0;
+            vk_die("work command pool could not be recycled");
+        }
     }
     for (int i = 0; i < s_pending_n; i++) {
         staging_release(s_pending_buf[i], s_pending_mem[i]);
@@ -1109,13 +1133,13 @@ typedef struct {
 typedef struct { int scale, off_x, off_y; } PackPush;          /* 12 bytes */
 
 /* Create a device-local image + view (color aspect by default). */
-static int make_image(VkFormat fmt, int w, int h, VkImageUsageFlags usage,
+static int make_image_levels(unsigned levels, VkFormat fmt, int w, int h, VkImageUsageFlags usage,
                       VkImageAspectFlags aspect,
                       VkImage *img, VkDeviceMemory *mem, VkImageView *view) {
     VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
     ci.imageType = VK_IMAGE_TYPE_2D; ci.format = fmt;
     ci.extent.width = w; ci.extent.height = h; ci.extent.depth = 1;
-    ci.mipLevels = 1; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.mipLevels = levels; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL; ci.usage = usage;
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     /* Publish only complete images. Allocation failures may be retried. */
@@ -1135,7 +1159,7 @@ static int make_image(VkFormat fmt, int w, int h, VkImageUsageFlags usage,
         VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
         vi.image = image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = fmt;
         vi.subresourceRange.aspectMask = aspect;
-        vi.subresourceRange.levelCount = 1; vi.subresourceRange.layerCount = 1;
+        vi.subresourceRange.levelCount = levels; vi.subresourceRange.layerCount = 1;
         VkImageView created;
         if (p_vkCreateImageView(s_dev, &vi, NULL, &created) != VK_SUCCESS) goto fail;
         *view = created;
@@ -1147,6 +1171,11 @@ fail:
     p_vkDestroyImage(s_dev, image, NULL);
     p_vkFreeMemory(s_dev, memory, NULL);
     return vk_die("image binding or view failed");
+}
+static int make_image(VkFormat fmt, int w, int h, VkImageUsageFlags usage,
+                      VkImageAspectFlags aspect,
+                      VkImage *img, VkDeviceMemory *mem, VkImageView *view) {
+    return make_image_levels(1,fmt,w,h,usage,aspect,img,mem,view);
 }
 
 static void release_image(VkImage *img, VkDeviceMemory *mem, VkImageView *view) {
@@ -1664,6 +1693,11 @@ void vk_renderer_shutdown(void) {
     }
     destroy_swapchain();
     if (s_work_pool) p_vkDestroyCommandPool(s_dev, s_work_pool, NULL);
+    s_work_pool = VK_NULL_HANDLE;
+    s_work_cb = VK_NULL_HANDLE;
+    free(s_work_buffers);
+    s_work_buffers = NULL;
+    s_work_capacity = s_work_submissions = s_work_pending = 0;
     if (s_cmd_pool) p_vkDestroyCommandPool(s_dev, s_cmd_pool, NULL);
     p_vkDestroyDevice(s_dev, NULL); s_dev = VK_NULL_HANDLE;
     if (s_surface) p_vkDestroySurfaceKHR(s_instance, s_surface, NULL);

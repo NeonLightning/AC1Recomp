@@ -26,6 +26,13 @@ const uint16_t *gpu_get_vram(void) { return cpu_vram; }
 void gpu_timeline_note(uint8_t type,uint32_t path,uint32_t arg) {
     (void)type;(void)path;(void)arg;
 }
+int gl_renderer_render_thread_active(void) {
+#ifdef TEST_THREADED_RENDERER
+    return 1;
+#else
+    return 0;
+#endif
+}
 int gl_renderer_fbo_peek(int x,int y,int w,int h,uint16_t *out) {
     (void)x;(void)y;++peeks;
     if(!gl_available)return 0;
@@ -58,15 +65,40 @@ int psx_presentation_gpu_snapshot_read_vram(uint64_t id,uint16_t *out) {
 }
 void psx_presentation_gpu_history_set_shutdown(void (*fn)(void)) { preserve=fn; }
 
+#if defined(PSX_QUIET_DISPLAY_HISTORY) && defined(PSX_NO_DEBUG_TOOLS) && !PSX_GPU_DISPLAY_HISTORY
+#define SOCK_INVALID (-1)
+#ifdef TEST_LISTENER
+static int s_listen = 1;
+#else
+static int s_listen = SOCK_INVALID;
+#endif
+#endif
 #include "display_history.inc"
 
 static void capture(uint32_t frame,uint16_t word) {
     s_frame_count=frame;gpu_word=word;debug_server_record_display_frame();
 }
 int main(void) {
+    assert(!s_capture_mark_frame && !s_capture_mark_count && !s_capture_wide_ok && !s_capture_wide_path[0]);
+    assert(!preserve && !releases);
     display.width=320;display.height=240;
     for(unsigned i=0;i<1024*512;++i)cpu_vram[i]=0x1234;
     for(unsigned i=0;i<64;++i)capture(i,(uint16_t)(0x4000u+i));
+#ifdef EXPECT_RING_OFF
+    /* Player build, no PSX_DISPLAY_RING: no readback and no storage. */
+    assert(peeks==0 && exports==0 && !s_disp_ring_px && !s_disp_ring[10].valid);
+#ifdef TEST_LISTENER_CHANGE
+    s_listen = 1;
+    capture(64, 0x76);
+    assert(peeks == 1 && s_disp_ring[0].valid);
+    s_listen = SOCK_INVALID;
+    capture(65, 0x77);
+    assert(peeks == 1 && !s_disp_ring[1].valid);
+    free(s_disp_ring_px);
+#endif
+    puts("display history off by default without debug tools passed");
+    return 0;
+#endif
 #if PSX_GPU_DISPLAY_HISTORY
     assert(peeks==0 && exports==0);
 #else

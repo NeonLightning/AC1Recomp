@@ -1,6 +1,10 @@
 # Explicit user actions only. Leave the SDK, profiles and game files untouched.
 case "${1:-}" in
     --check-for-update|--update|--describe-update)
+        if [ "${RECOMPLAUNCHER:-}" = 1 ]; then
+            echo "RecompLauncher updates this game." >&2
+            exit 2
+        fi
         if [ -z "${APPIMAGE:-}" ] || [ ! -f "$APPIMAGE" ]; then
             echo "Run this option on the original AC1Recomp AppImage." >&2
             exit 2
