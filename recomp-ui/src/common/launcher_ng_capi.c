@@ -27,6 +27,57 @@
 
 static char g_last_relaunch_exe[512];
 
+#if defined(AC1_TITLE_MENU) && defined(PSX_GAME_SETUP_HOST)
+#include "../../../launcher/title_setup.h"
+extern const char* ac_title_setup_image(void);
+extern const char* ac_title_take_setup_request(const char* initial, const char* selected);
+
+static void start_requested_setup(LauncherModel* m, const char* initial) {
+    const char* mode = ac_title_take_setup_request(initial, m->rom_full);
+    if (!mode || !m->setup_wizard_open || !m->prepare_required_before_continue ||
+        m->setup_preparing || m->setup_prepare_satisfied || m->setup_page != 1 ||
+        !m->setup_tc_ready || !m->prepare_use_selected_rom || !m->prepare_with_progress_cb ||
+        !m->rebuild_after_prepare || !m->rebuild_with_progress_cb) return;
+
+    if (!*mode || !launcher_model_can_launch(m) ||
+        (m->num_discs > 1 && launcher_model_discs_ready_count(m) < m->num_discs)) {
+        /* Hide a cached image the user did not ask to build. */
+        if (!*mode) launcher_model_set_rom(m, NULL);
+        snprintf(m->setup_error, sizeof(m->setup_error),
+                 "Automatic setup paused. Check the disc images and BIOS, then select Set Up.");
+        return;
+    }
+    /* Both interfaces use the same verified generation and rebuild worker. */
+    launcher_model_start_prepare_disc(m, m->rom_full);
+    if (m->setup_preparing) {
+        snprintf(m->setup_progress_title, sizeof(m->setup_progress_title),
+                 "Generate & rebuild  /  %s", mode);
+        fprintf(stderr, "[launcher] Automatic setup started (%s)\n", mode);
+    }
+}
+
+// Start only once the tabbed title window owns its SDL and GL resources.
+// The progress fields are snapshots made by the existing model poller.
+static void title_setup_poll(AcTitleSetup* job) {
+    LauncherModel* m = (LauncherModel*)job->model;
+    if (job->initial) {
+        start_requested_setup(m, job->initial);
+        job->initial = NULL;
+    }
+    launcher_model_poll_prepare_disc(m);
+    job->busy = m->setup_preparing;
+    job->ready = m->action == LNG_ACTION_RELAUNCH;
+    job->fraction = m->setup_prepare_fraction;
+    job->status = m->setup_status;
+    job->error = m->setup_error;
+    if (!job->busy && !job->ready && !job->error[0]) {
+        job->error = !m->setup_tc_ready
+            ? "Setup paused. The bundled build tools are missing. Restore the complete package."
+            : "Setup paused. Check the disc and BIOS, then select Set Up.";
+    }
+}
+#endif
+
 void recomp_launcher_set_preserve_sdl(int preserve) {
     launcher_platform_set_quit_sdl(!preserve);
 }
@@ -186,14 +237,20 @@ int recomp_launcher_run_window(const char* window_title,
 
     launcher_boot_timing_mark("rui:run_window:enter");
 
+    const char* setup_image = NULL;
+#if defined(AC1_TITLE_MENU) && defined(PSX_GAME_SETUP_HOST)
+    if (game && !game->in_session) setup_image = ac_title_setup_image();
+    if (setup_image) initial_rom = setup_image;
+#endif
+
     char window_size_path[1024] = {0};
     int window_width = 1100, window_height = 880;
     if (game && launcher_window_size_path(game->config_path, window_size_path,
                                           sizeof(window_size_path)))
         launcher_window_size_load(window_size_path, &window_width, &window_height);
     LauncherPlatform plat = {0};
-    if (!launcher_platform_open(&plat, window_title ? window_title : "Launcher",
-                                window_width, window_height)) {
+    if (!setup_image && !launcher_platform_open(&plat, window_title ? window_title : "Launcher",
+                                                window_width, window_height)) {
         // Window/GL init failed — tell the caller to boot as if the launcher was
         // skipped, exactly like the old launcher's UNAVAILABLE path.
         return RECOMP_LAUNCHER_RESULT_UNAVAILABLE;
@@ -202,7 +259,7 @@ int recomp_launcher_run_window(const char* window_title,
     /* Same icon the host's game window carries — see GameInfo.window_icon_path.
      * Applied before the model is built so the window is never briefly shown
      * under the placeholder icon. */
-    launcher_platform_set_icon(&plat, game ? game->window_icon_path : NULL);
+    if (!setup_image) launcher_platform_set_icon(&plat, game ? game->window_icon_path : NULL);
 
     /* In session the host seeded *io from the RUNNING game, which can be
      * ahead of the file: fullscreen and volume hotkeys, a config.local.ini
@@ -218,6 +275,24 @@ int recomp_launcher_run_window(const char* window_title,
                                 game ? game->keybinds_path : NULL);
     const RecompLauncherCSettings before = model.s;
     launcher_boot_timing_mark("rui:model+binds_ready");
+#if defined(AC1_TITLE_MENU) && defined(PSX_GAME_SETUP_HOST)
+    if (setup_image) {
+        // Skip the generic dashboard, its modal and its settings write-back.
+        // An interactive repair re-enters the title with freshly verified inputs.
+        AcTitleSetup job = {0};
+        job.initial = initial_rom;
+        job.model = &model;
+        job.poll = title_setup_poll;
+        ac_title_run_setup(&job);
+        if (!job.ready) return RECOMP_LAUNCHER_RESULT_QUIT;
+        const char* disc = launcher_model_effective_rom_path(&model);
+        if (out_rom_path && out_rom_path_len)
+            snprintf(out_rom_path, out_rom_path_len, "%s", disc && disc[0] ? disc : initial_rom);
+        if (model.relaunch_exe[0])
+            snprintf(g_last_relaunch_exe, sizeof(g_last_relaunch_exe), "%s", model.relaunch_exe);
+        return RECOMP_LAUNCHER_RESULT_RELAUNCH;
+    }
+#endif
 
     LauncherTheme theme = launcher_theme_by_name(game ? game->theme : NULL);
 

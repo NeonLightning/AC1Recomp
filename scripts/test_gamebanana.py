@@ -202,6 +202,40 @@ class StoreTests(unittest.TestCase):
                 gb.catalog(1)
         self.assertEqual(out.getvalue().splitlines(), ["mod\t28\tone two file 3\tUnknown\t-", "more\t2"])
 
+    def test_public_ratings_are_warnings_not_visibility_flags(self):
+        index = dict(self.mod, _sName="Movie", _bHasContentRatings=True)
+        blocked = [dict(index, **{key: True}) for key in
+                   ("_bIsPrivate", "_bIsTrashed", "_bIsWithheld", "_bIsObsolete")]
+        blocked.extend([dict(index, _sInitialVisibility="hide"),
+                        dict(index, _aGame={"_idRow": 1})])
+        entries = [index, *blocked, dict(self.mod, _idRow=30, _sName="Clock")]
+        out = io.StringIO()
+        with patch.object(gb, "query", return_value={"_aRecords": entries}) as query:
+            with contextlib.redirect_stdout(out):
+                gb.catalog(1)
+            query.assert_called_once()
+        self.assertEqual(out.getvalue().splitlines(), [
+            "mod\t28\t[Content warning] Movie\tUnknown\t-",
+            "mod\t30\tClock\tUnknown\t-"])
+
+    def test_rated_files_keep_warning_and_scan_checks(self):
+        profile = dict(self.mod, _aContentRatings={"ps": "Flashing Lights & Patterns",
+                                                  "other": "Other\nnotice"})
+        file = self.file
+        for state, expected in (("pending", "Waiting for scan"), ("done", "ready")):
+            profile["_aFiles"] = [dict(file, _sAvState=state)]
+            out = io.StringIO()
+            with patch.object(gb, "query", return_value=profile) as query:
+                with contextlib.redirect_stdout(out):
+                    gb.choices(28)
+                query.assert_called_once_with("28/ProfilePage")
+            self.assertEqual(out.getvalue().splitlines(), [
+                "rating\tFlashing Lights & Patterns, Other notice",
+                f"file\t29\thangar-100.zip\t-\t{expected}"])
+        with patch.object(gb, "query", return_value=dict(profile, _bIsPrivate=True)):
+            with self.assertRaises(gb.Problem):
+                gb.choices(28)
+
     def test_no_download_without_current_scan(self):
         for update in ({"_sAvState": "pending"}, {"_sAvResult": "unknown"}, {"_bIsArchived": True},
                        {"_sAnalysisResult": "unsafe"}, {"_sFile": "run.exe"}, {"_idRow": 37},
@@ -211,6 +245,107 @@ class StoreTests(unittest.TestCase):
                 with self.assertRaises(gb.Problem):
                     gb.download(28, 29, io.BytesIO())
                 fetch.assert_not_called()
+
+    def test_one_fresh_download_for_a_timed_out_mirror(self):
+        for error in (TimeoutError(), gb.urllib.error.URLError(TimeoutError()),
+                      gb.urllib.error.HTTPError("https://gamebanana.com", 408, "Timeout", {}, None)):
+            with patch.object(gb, "query", return_value=self.mod) as profile, \
+                 patch.object(gb, "fetch", side_effect=[error, self.file["_sMd5Checksum"]]) as fetch:
+                gb.download(28, 29, io.BytesIO())
+                self.assertEqual(profile.call_count, 2)
+                self.assertEqual(fetch.call_count, 2)
+        with patch.object(gb, "query", return_value=self.mod), patch.object(gb, "fetch", side_effect=TimeoutError) as fetch:
+            with self.assertRaises(TimeoutError):
+                gb.download(28, 29, io.BytesIO())
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_timeout_rechecks_listing_and_preserves_scan_gate(self):
+        pending = dict(self.mod, _aFiles=[dict(self.file, _sAvState="pending")])
+        with patch.object(gb, "query", side_effect=[self.mod, pending]), patch.object(gb, "fetch", side_effect=TimeoutError) as fetch:
+            with self.assertRaisesRegex(gb.Problem, "Waiting for scan"):
+                gb.download(28, 29, io.BytesIO())
+            fetch.assert_called_once()
+
+    def test_denied_download_never_retries(self):
+        denied = gb.urllib.error.HTTPError("https://gamebanana.com", 403, "Forbidden", {}, None)
+        with patch.object(gb, "query", return_value=self.mod), patch.object(gb, "fetch", side_effect=denied) as fetch:
+            with self.assertRaises(gb.urllib.error.HTTPError):
+                gb.download(28, 29, io.BytesIO())
+            fetch.assert_called_once()
+
+    def test_slow_download_resume_progress_and_range_validation(self):
+        class Response(io.BytesIO):
+            status = 200
+
+            def geturl(self):
+                return "https://filecache1.gamebanana.com/pack.zip"
+
+        class Partial(Response):
+            def read1(self, n):
+                if self.tell():
+                    raise TimeoutError
+                return super().read1(12)
+
+        with patch.object(gb, "query", return_value=self.mod), patch.object(gb.urllib.request, "build_opener") as build:
+            opener = build.return_value
+            total = len(self.data)
+            correct = f"bytes 12-{total-1}/{total}"
+            for status, value, rest in [(200, correct, self.data), (206, correct + "0", self.data[12:]),
+                                        (206, correct, bytes(total-12)), (206, correct, self.data[12:])]:
+                part = Response(rest)
+                part.status = status
+                part.headers = {"Content-Range": value}
+                opener.open.side_effect = [Partial(self.data), part]
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    if status != 206 or value != correct or rest != self.data[12:]:
+                        with self.assertRaises(gb.Problem):
+                            gb.download(28, 29, io.BytesIO(), True)
+                    else:
+                        self.assertEqual(gb.download(28, 29, io.BytesIO(), True).read(), self.data)
+                        self.assertIn("progress\tDownloading 100%", out.getvalue())
+                        self.assertIn("progress\tReconnecting", out.getvalue())
+                self.assertEqual(opener.open.call_args.args[0].get_header("Range"), "bytes=12-")
+
+    def test_multiple_timeouts_resume_only_the_remaining_bytes(self):
+        class Piece(io.BytesIO):
+            def __init__(self, start, data, last=False):
+                super().__init__(data[start:] if last else data[start:start + 12])
+                self.status = 206 if start else 200
+                self.headers = {"Content-Range": f"bytes {start}-{len(data)-1}/{len(data)}"}
+                self.last = last
+
+            def geturl(self):
+                return "https://gamebanana.com/dl/29"
+
+            def read1(self, n):
+                if self.tell() and not self.last:
+                    raise TimeoutError
+                return super().read1(n)
+
+        with patch.object(gb, "query", return_value=self.mod) as query, patch.object(gb.urllib.request, "build_opener") as build:
+            calls = build.return_value.open
+            calls.side_effect = [Piece(0, self.data), Piece(12, self.data), Piece(24, self.data, True)]
+            self.assertEqual(gb.download(28, 29, io.BytesIO()).read(), self.data)
+            self.assertEqual(query.call_count, 3)
+            self.assertEqual([c.args[0].get_header("Range") for c in calls.call_args_list],
+                             [None, "bytes=12-", "bytes=24-"])
+
+    def test_slow_mirror_does_not_retry_forever(self):
+        def stall(url, size, output, progress):
+            output.write(b"x")
+            raise TimeoutError
+        with patch.object(gb, "query", return_value=self.mod), patch.object(gb, "fetch", side_effect=stall) as fetch:
+            with self.assertRaises(TimeoutError):
+                gb.download(28, 29, io.BytesIO())
+            self.assertEqual(fetch.call_count, 9)
+
+    def test_retry_does_not_accept_a_changed_archive(self):
+        changed = dict(self.mod, _aFiles=[dict(self.file, _nFilesize=len(self.data) + 3)])
+        with patch.object(gb, "query", side_effect=[self.mod, changed]), patch.object(gb, "fetch", side_effect=TimeoutError) as fetch:
+            with self.assertRaisesRegex(gb.Problem, "file changed"):
+                gb.download(28, 29, io.BytesIO())
+            fetch.assert_called_once()
 
     def test_check_integrity(self):
         class Response(io.BytesIO):

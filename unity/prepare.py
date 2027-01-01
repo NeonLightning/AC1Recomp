@@ -907,8 +907,8 @@ extern "C" int ac1_qualification_poll(void) {
 
 static void unity_mission_entry();
 static void ac_preload_step(const CPUState* cpu, uint32_t pc) {''')
-        # Keep reverse transitions presentation-only. They never acquire
-        # a reader serial or participate in the mission entry barrier.
+        # Menu returns and US 1.1 campaign captions are display-only.
+        # Neither acquires a reader serial or enters the mission barrier.
         revision='static unsigned ac_preload_revision = 0;'
         change(revision,revision+'\n'+(project/'Bridge/return.inc').read_text() + '''
 #ifdef AC1_FMV_WINDOW
@@ -978,7 +978,9 @@ extern "C" unsigned ac_opening_cursor(void);
         unity_menu_return.acResume(cpu->gpr[31]&0x1fffffffu);
 '''+lookup)
         observed='    const auto e = ac_preload_signals.observe(ac_preload_revision,pos,ra,selected,latched,controlled);'
-        change(observed,observed+'\n    unity_menu_return.acEvent(e,pos,ra,ac_preload_signals.request);')
+        # US 1.1 correctly returns None for campaigns. Observe the validated
+        # board selection and the independent latch before that early return.
+        change(observed,observed+'\n    unity_menu_return.acEvent(e,pos,ra,ac_preload_signals.request,selected,latched);')
         live='        if (!live || !AcPreload::loadingStatus() ||'
         change(live,'        if (live==&AcHardLock::pp_mission && unity_menu_return.projectInterrupted &&\n'
                '            !AcPreload::loadingStatus()) unity_menu_return.projectTick();\n'+live)

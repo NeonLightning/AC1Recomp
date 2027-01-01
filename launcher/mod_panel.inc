@@ -383,7 +383,7 @@ static void pack_folder(const char* label, const fs::path& path) {
 
 // The editor temporarily replaces both tab bars. Retain the entry point
 // until ImGui has submitted that button again, including on a delayed tab switch.
-enum class ModEntry { None, Game, Textures, Movies };
+enum class ModEntry { None, Game, Textures, Movies, Manage, Catalog, Install };
 
 static bool mod_entry_button(const char* label, ModEntry entry, ModEntry& return_to) {
     const bool opened = ImGui::Button(label);
@@ -508,6 +508,45 @@ struct LocalModMenu {
     void load(int game) {
         items = ModSettings::load(folder(), state(), AcCheats::profiles[game].serial);
         failed = false;
+    }
+
+    // Only change the selected feature. Saving the whole list could reset
+    // stale options in a different package without first showing a warning.
+    void installed() {
+        heading("MOD", "INSTALLED");
+        if (items.empty()) {
+            note(managed ? "No mods for this game. Install a package in RecompLauncher and refresh." :
+                           "No mods for this game. Browse GameBanana or install a local ZIP.");
+            return;
+        }
+        const auto enabled = std::count_if(items.begin(), items.end(),
+            [](const auto& item) { return item.enabled; });
+        ImGui::Text("%d of %d enabled", int(enabled), int(items.size()));
+        note("Switches save immediately. Use Local Mods to edit options.");
+        if (failed) ImGui::TextColored(kBad, "Could not save. Check the runtime folder.");
+        ImGui::Separator();
+        for (auto& item : items) {
+            ImGui::PushID(item.package_id.c_str());
+            ImGui::PushID(item.feature_id.c_str());
+            const bool stale = std::any_of(item.options.begin(), item.options.end(),
+                [](const auto& option) { return option.stale; });
+            bool next = item.enabled;
+            ImGui::BeginDisabled(stale && !next);
+            if (ImGui::Checkbox("##enabled", &next)) {
+                std::vector<ModFeature> changed{item};
+                changed.front().enabled = next;
+                changed.front().dirty = true;
+                failed = !ModSettings::save(state(), changed);
+                if (!failed) item = std::move(changed.front());
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::TextWrapped("%s", item.name.c_str());
+            if (!item.description.empty()) row_tip(item.description.c_str());
+            if (stale) note("Review updated options in Local Mods before enabling.");
+            ImGui::PopID();
+            ImGui::PopID();
+        }
     }
 
     Result draw(int game) {

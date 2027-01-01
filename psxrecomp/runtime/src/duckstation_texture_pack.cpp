@@ -123,8 +123,8 @@ bool query_rect(const HdTextureDrawQuery* q, Rect& r) {
         q->page_x >= 1024 || q->page_x % 64 || q->page_y > 256 || q->page_y % 256)
         return false;
     const unsigned ppw = expansion(q->depth);
-    /* A page that wraps in X is outside the initial safe subset. */
-    if (q->page_x + 256 / ppw > 1024) return false;
+    // The rightmost page can hold an entire non-wrapping draw, e.g. a
+    // 100-pixel P8 panel at word 960. Validate the requested footprint.
     r = {q->page_x + q->u_first / ppw, unsigned(q->page_y) + q->v_first,
          unsigned(q->u_last / ppw - q->u_first / ppw + 1),
          unsigned(q->v_last - q->v_first + 1)};
@@ -146,7 +146,12 @@ uint64_t palette_hash(const HdTextureDrawQuery& q, unsigned first, unsigned last
     return duck_texture_hash_words_le(q.vram + q.clut_y * 1024 + q.clut_x, count);
 }
 
-struct Entry { DuckTextureKey key{}; std::string path; bool ambiguous = false; bool traced = false; };
+struct Entry {
+    DuckTextureKey key{};
+    std::string path;
+    bool ambiguous = false, traced = false;
+    uint64_t preload_owner = 0; // Verified alias, guarded by the worker mutex.
+};
 struct Observation {
     Rect used{}; /* Original source-space native words. */
     std::array<uint16_t,256> palette{};
@@ -194,7 +199,8 @@ struct TrackedTiles {
 };
 
 Rect match_page(const HdTextureDrawQuery& q) {
-    return {q.page_x,q.page_y,256 / expansion(q.depth),256};
+    // Only track and snapshot physical VRAM. Never walk into the next row.
+    return {q.page_x,q.page_y,std::min(256 / expansion(q.depth),1024u - q.page_x),256};
 }
 Rect match_clut(const HdTextureDrawQuery& q) {
     return {q.clut_x,q.clut_y,std::min(q.depth == 0 ? 16u : 256u,1024u-q.clut_x),1};
@@ -279,6 +285,23 @@ public:
         for (unsigned i = 0; i < entries.size(); ++i) link(i);
     }
 };
+// Texture pages and uploads can name the same artwork. File length is
+// only a candidate filter. Require an exact comparison before sharing
+// an immutable decode, keeping each lookup key independent.
+bool same_texture_file(const std::string& first, const std::string& second,
+                       uintmax_t bytes) {
+    std::ifstream a(fs::u8path(first),std::ios::binary);
+    std::ifstream b(fs::u8path(second),std::ios::binary);
+    std::array<char,16384> left, right;
+    while (bytes) {
+        const auto n = std::min<uintmax_t>(bytes,left.size());
+        if (!a.read(left.data(),n) || !b.read(right.data(),n) ||
+            std::memcmp(left.data(),right.data(),n)!=0) return false;
+        bytes -= n;
+    }
+    return a.peek()==EOF && b.peek()==EOF && !a.bad() && !b.bad();
+}
+
 using Image = DecodedTextureImage;
 struct Lease { std::shared_ptr<Image> image; };
 enum class DecodeStatus { Queued, Loading, Ready, Failed };
@@ -659,7 +682,10 @@ bool finalize_source(DuckTexturePack& p, Source& source, bool keep_observations 
         key.kind = source.kind; key.depth = record.depth;
         key.semitransparent = record.semi && !p.config.dump_texture_force_alpha_channel;
         key.source_hash = source.kind == DUCK_TEXTURE_UPLOAD ? source.hash : snapshot_hash(source,crop);
-        key.source_width_words = static_cast<uint16_t>(source.rect.w);
+        // Page names describe the nominal page, even if the readable crop
+        // ends at the physical edge of VRAM. Uploads keep their real width.
+        key.source_width_words = static_cast<uint16_t>(
+            source.kind == DUCK_TEXTURE_PAGE ? 256 / ppw : source.rect.w);
         key.source_height = static_cast<uint16_t>(source.rect.h);
         key.offset_x = static_cast<uint16_t>(crop.x*ppw); key.offset_y = static_cast<uint16_t>(crop.y);
         key.width = static_cast<uint16_t>(crop.w*ppw); key.height = static_cast<uint16_t>(crop.h);
@@ -1281,7 +1307,9 @@ int duck_texture_pack_match_parts(DuckTexturePack* p, const HdTextureDrawQuery* 
         for (const auto& item : p->page_groups[q->depth]) {
             const auto& group = item.second; const auto& r = group.texels;
             Rect rect{q->page_x+r.x/ppw,q->page_y+r.y,r.w/ppw,r.h};
-            if (!intersects(rect,wanted)) continue;
+            // A replacement may extend past the right edge even if this
+            // particular draw fits. Its full hash must stay inside VRAM.
+            if (!valid_rect(rect) || !intersects(rect,wanted)) continue;
             const auto cached = std::find_if(p->rect_cache.begin(),p->rect_cache.end(),[&](const RectHash& c) {
                 return c.vram == q->vram && c.rect.x == rect.x && c.rect.y == rect.y && c.rect.w == rect.w && c.rect.h == rect.h;
             });
@@ -1383,6 +1411,7 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
         namespace tp = psx_texpreload;
         Worker& w = p->worker;
         std::vector<uint64_t> ids;
+        std::unordered_set<const Image*> resident;
         size_t per_image = 0;
         {
             std::lock_guard<std::mutex> lock(w.mutex);
@@ -1390,7 +1419,8 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
             /* The cap and result describe the pack's total pinned residency,
              * including earlier successful calls or publication prefixes. */
             for (const auto& item : w.decoded)
-                if (item.second.pinned && item.second.image)
+                if (item.second.pinned && item.second.image &&
+                    resident.insert(item.second.image.get()).second)
                     r.bytes += item.second.image->byte_size();
             for (size_t i = 0; i < p->entries.size(); ++i) {
                 if (p->entries[i].ambiguous) continue;
@@ -1433,7 +1463,38 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
             std::stable_sort(ids.begin(), ids.end(), [&](auto a, auto b){return rank[a-1]<rank[b-1];});
             if (priority) std::fprintf(stdout, "psxrecomp: precache priority: %zu matched images\n", priority);
         }
+        // The first occurrence in preload order owns the reservation.
+        // A single candidate per length bounds comparisons on large packs.
+        std::vector<size_t> owner(ids.size());
+        // Publication can stop after a pinned prefix. A retry can still
+        // attach the verified aliases without a second reservation.
+        {
+            std::lock_guard<std::mutex> lock(w.mutex);
+            for (size_t k = 0; k < ids.size(); ++k) {
+                const auto id = p->entries[ids[k]-1].preload_owner;
+                if (!id) continue;
+                const auto found = w.decoded.find(id);
+                if (found != w.decoded.end() && found->second.pinned && found->second.image) {
+                    images[k] = found->second.image;
+                    status[k] = tp::kLoaded;
+                }
+            }
+        }
+        std::unordered_map<uintmax_t,size_t> first;
+        for (size_t k = 0; k < ids.size(); ++k) {
+            owner[k] = k;
+            if (images[k]) continue;
+            const auto& path = p->entries[ids[k]-1].path;
+            std::error_code ec;
+            const auto bytes = fs::file_size(fs::u8path(path),ec);
+            if (ec || !bytes || bytes > kMaxEncoded) continue;
+            const auto where = first.emplace(bytes,k);
+            if (where.second) continue;
+            const size_t other = where.first->second;
+            if (same_texture_file(path,p->entries[ids[other]-1].path,bytes)) owner[k] = other;
+        }
         auto decode = [&](size_t k) {
+            if (owner[k] != k || images[k]) return;
             status[k] = tp::kFailed;
             const std::string& path = p->entries[ids[k] - 1].path;
             std::ifstream input(fs::u8path(path), std::ios::binary | std::ios::ate);
@@ -1469,7 +1530,14 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
         if (priority < ids.size()) r.worker_errors += static_cast<int>(
             tp::run(ids.size()-priority,max_threads,[&](size_t k){decode(k+priority);}));
         std::lock_guard<std::mutex> lock(w.mutex);
+        for (size_t k = 0; k < ids.size(); ++k)
+            if (owner[k] != k && status[owner[k]] == tp::kLoaded)
+                p->entries[ids[k]-1].preload_owner = ids[owner[k]];
         for (size_t k = 0; k < ids.size(); ++k) {
+            if (owner[k] != k) {
+                status[k] = status[owner[k]];
+                images[k] = images[owner[k]];
+            }
             if (status[k] == tp::kOverBudget) { ++r.over_budget; continue; }
             if (status[k] != tp::kLoaded) continue;
             auto it = w.decoded.find(ids[k]);
@@ -1483,15 +1551,18 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
             Decode entry;
             /* Prepare throwing metadata before touching an existing entry. */
             entry.path = p->entries[ids[k] - 1].path;
-            entry.image = std::move(images[k]); entry.status = DecodeStatus::Ready;
+            entry.image = images[k]; entry.status = DecodeStatus::Ready;
             entry.pinned = true; entry.use = ++w.tick;
             const size_t bytes = entry.image->byte_size();
+            const bool new_pixels = resident.insert(entry.image.get()).second;
             if (it == w.decoded.end()) w.decoded.emplace(ids[k], std::move(entry));
             else it->second = std::move(entry);
             w.used -= previous_bytes;
-            r.bytes += bytes;
             ++w.pinned_count; ++r.loaded;
-            ++w.decoded_images;
+            if (new_pixels) {
+                r.bytes += bytes;
+                ++w.decoded_images;
+            }
             tp::after_publish(r.loaded);
         }
         r.failed = r.requested - r.loaded - r.over_budget;
@@ -1532,7 +1603,7 @@ int duck_texture_pack_dump_draw(DuckTexturePack* p, const HdTextureDrawQuery* q,
                 if (observed.w && observed.h) changed |= record_usage(*p,*upload.source,observed,*q,st != 0);
             }
         } else {
-            const Rect page{q->page_x,q->page_y,256/expansion(q->depth),256};
+            const Rect page = match_page(*q);
             auto existing = std::find_if(p->pages.begin(),p->pages.end(),[&](const PageSource& value) {
                 return value.depth == q->depth && value.source->rect.x == page.x && value.source->rect.y == page.y &&
                     (q->depth == 2 || (value.clut_x == q->clut_x && value.clut_y == q->clut_y));

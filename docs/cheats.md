@@ -14,7 +14,9 @@ Select a game, open **Cheats**, enable cheats and choose the effects for your ne
 | Armored Core | Also Human Plus, unlimited mission time and weak enemies |
 | Master of Arena | Also weak arena opponent |
 
-**Use a separate save slot.** Credits and parts can stay in a saved game after you clear cheats. Keep a backup from before enabling them.
+For AC1 1.0 and 1.1, **Unlock parts** grants 138 usable parts. **Human Plus** grants the full set of upgrades and preserves a higher count. Enable it before entering a mission so the AC loads with those upgrades.
+
+**Use a separate save slot.** Credits, parts and Human Plus can stay in a saved game after you clear cheats. Keep a backup from before enabling them.
 
 ## Target Assist
 

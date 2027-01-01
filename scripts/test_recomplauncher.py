@@ -172,6 +172,71 @@ class ManagedLaunch(unittest.TestCase):
                         self.assertEqual(os.environ['AC1_LOCK_30FPS'], value)
         self.assertEqual(set(ready), set(adapter.TITLES))
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Uses executable Python stubs')
+    def test_managed_title_process_receives_disc_settings_and_session_switches(self):
+        # Exercise the real adapter through to a disposable process instead of
+        # relying on mocked subprocess calls to preserve argument boundaries.
+        install = self.root / 'kit with spaces' / 'runtime'
+        profile = self.root / 'outside profile Ω'
+        runtime = profile / 'runtime'
+        tool = install / 'scripts/recomplauncher.py'
+        tool.parent.mkdir(parents=True)
+        tool.write_bytes((ROOT / 'scripts/recomplauncher.py').read_bytes())
+        (install / 'setup-files.json').write_text('{}')
+        (runtime / 'games').mkdir(parents=True)
+        (runtime / 'games/prepared.json').write_text(
+            json.dumps(dict.fromkeys(adapter.TITLES, self.version)))
+        settings = runtime / 'settings.toml'
+        settings.write_text('[video]\nrenderer = "opengl"\n[disc]\nselected = 2\n')
+        (runtime / 'launcher.ini').write_text('lock_30fps=1\n')
+        (profile / 'saves').mkdir()
+        (profile / 'saves/keep.mcd').write_bytes(b'synthetic card')
+        env = dict(PATH=os.defpath, HOME=str(self.root), LANG='C.UTF-8',
+                   RECOMPLAUNCHER_DATA=str(profile), RECOMPLAUNCHER='1',
+                   AC1_LOCK_30FPS='1', AC1_RL_RESOLUTION='12x')
+        stub = """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+print(json.dumps([sys.argv, os.getcwd(), os.getenv('RECOMPLAUNCHER_DATA'),
+                  os.getenv('AC1_LOCK_30FPS'), os.getenv('AC1_RL_RESOLUTION'),
+                  Path('settings.toml').read_text()]))
+sys.exit(37)
+"""
+        for game in PROFILE['games']:
+            title = game['args'][0].split('=', 1)[1]
+            exe = runtime / adapter.TITLES[title][0]
+            exe.write_text(stub)
+            exe.chmod(0o700)
+            config = runtime / 'games' / title / 'game.toml'
+            config.parent.mkdir()
+            config.write_bytes((ROOT / 'games' / title / 'game.toml').read_bytes())
+            config.with_name('prepared.json').write_text(self.version)
+            meta = tomllib.loads(config.read_text())['game']
+            roster = meta.get('discs') or [meta['disc']]
+            for entry in roster:
+                cue = runtime / entry
+                cue.parent.mkdir(exist_ok=True)
+                cue.touch()
+                cue.with_suffix('.bin').touch()
+            # A single-disc game must ignore a shared Disc 2 preference.
+            # Arena uses it unless overridden just for this launch.
+            for slot, extra in [(len(roster), []), (1, ['--disc=1'])]:
+                with self.subTest(title=title, slot=slot, override=bool(extra)):
+                    protected = [config, settings, runtime / 'launcher.ini', profile / 'saves/keep.mcd']
+                    before = {p: p.read_bytes() for p in protected}
+                    proc = subprocess.run(
+                        [sys.executable, '-IB', tool, *game['args'], *extra,
+                         '--lock-30fps=off', '--mod-resolution=4x'],
+                        env=env, cwd=self.root, text=True, capture_output=True, timeout=15)
+                    self.assertEqual(proc.returncode, 37, proc.stderr)
+                    argv, cwd, data, cap, scale, video = json.loads(proc.stdout)
+                    self.assertEqual(argv, [str(exe), '--no-launcher', '--game', str(config),
+                                            '--disc', str(runtime / roster[slot - 1]),
+                                            '--memcard-dir', str(profile / 'saves')])
+                    self.assertEqual((cwd, data, cap, scale), (str(runtime), str(profile), '0', '4x'))
+                    self.assertEqual(video, before[settings].decode())
+                    self.assertEqual({p: p.read_bytes() for p in protected}, before)
+
     def test_local_mods_and_feature_groups(self):
         settings = {s['id']:s for s in PROFILE['settings']}
         mods = PROFILE['mods']

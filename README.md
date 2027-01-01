@@ -4,15 +4,17 @@ Play **Armored Core**, **Project Phantasma** and **Master of Arena** on Windows 
 
 AC1Recomp recompiles each game on your computer from your own US PlayStation disc image. The download includes the launcher, Unity player, OpenBIOS and offline compiler. You can set up and play without installing the Unity Editor or a separate compiler. Disc images and generated game code stay on your machine.
 
-[Download 0.4.3](https://github.com/NeonLightning/AC1Recomp/releases/tag/0.4.3) · [Installation](docs/setup.md) · [Import saves](docs/saves.md) · [Troubleshooting](docs/troubleshooting.md)
+[Download 0.4.4](https://github.com/NeonLightning/AC1Recomp/releases/tag/0.4.4) · [Installation](docs/setup.md) · [Import saves](docs/saves.md) · [Troubleshooting](docs/troubleshooting.md)
 
 <a href="https://recomplauncher.com/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-## What’s new in 0.4.3
+## What’s new in 0.4.4
 
-- **Browse mods in the launcher.** Open **Game → Local Mods → GameBanana** to browse the [Armored Core hub](https://gamebanana.com/games/26866). Choose **Install ZIP** to use a local download offline.
-- **Manage movies and HD textures per game.** Open the matching page under **Video**. Esc, Cancel and Save & Close take you back to the same button. The original game supplies movie audio. Custom music stays under **Audio**.
-- **Upgrading?** [Back up your saves](docs/saves.md) and run setup once per game. The [movie and texture guide](docs/replacements.md) explains how to package your existing replacements. Your Hangar Clock and Solstice packs still work.
+- **Set up a game in one step.** Select your disc and cache mode, then choose **Set Up**. Each game launcher has the same settings tabs as the main launcher, including **Mods**. Close a game launcher opened from the main window to return to that game’s row.
+- **Use HD artwork in Armored Core.** The middle briefing panel now accepts replacement pictures. Identical texture files can share memory, leaving more space for other artwork. The optional [Night Shift packs](docs/replacements.md#night-shift-for-armored-core) work with US 1.0 and 1.1.
+- **Explore the Garage.** Give All Items now grants all 138 equippable parts in both AC1 revisions. Human Plus unlocks all six levels. Using cheats disables achievements for the session.
+
+[Back up your saves](docs/saves.md) before upgrading. Run **Set Up** once per game to refresh its runtime. Existing Hangar Clock and Solstice mods still work.
 
 ## What you can do
 
@@ -43,8 +45,8 @@ Keep the `runtime/` directory beside the launcher when extracting an archive. Re
 | Master of Arena | Disc 1 `SLUS-01030` and Disc 2 `SLUS-01081` |
 
 1. Select a title under **Game**. Choose a CHD, a CUE with its BIN tracks, a raw BIN or a 2,352-byte-sector ISO. Keep multi-track files together and select the CUE.
-2. Click **Set Up**, verify the image and choose **Generate & rebuild**. Leave **BIOS image** empty to use OpenBIOS. The first build can take several minutes.
-3. Reopen the launcher and choose **Play**. Repeat setup for each title you want to play. Both AC1 revisions use the same executable.
+2. Choose a **Mission cache** mode or leave it on **Combat focused**. Leave **BIOS image** empty to use OpenBIOS.
+3. Click **Set Up** once. The game launcher verifies your image, runs **Generate & rebuild** and starts the game. The first build can take several minutes. Use **Play** on later runs. Both AC1 revisions use the same executable.
 
 For **Master of Arena**, supply both discs in order during setup. When the game asks for the other disc, open **Esc → Disc**, choose **Selected disc**, then **Insert disc and resume**.
 
@@ -97,9 +99,9 @@ Project Phantasma has its own patch. Master of Arena uses one patch per disc. [U
 
 Open **Video** for resolution, PGXP, filters, CRT effects, bezels and the movie and texture dump tools. Choose **Audio** for music replacements. **System** includes 8 MB RAM, CD speed and rewind. **Cheats** lists the effects for the selected game. Target Assist lives under **Controls → Scheme**.
 
-Open **Game → Local Mods** to manage installed add-ons. Try **Hangar Clock** for a HUD timer or mix the ten **Solstice** packs to change the head, core, ordinary or weapon arms, legs, boosters and weapons on your AC. Each pack works on its own in single-player combat. Your equipment, stats and saves stay the same.
+Open **Mods** in the main or individual launcher to switch installed add-ons on or off. Choose **Local Mods** for options. Try **Hangar Clock** for a HUD timer or mix the ten **Solstice** packs to change the head, core, ordinary or weapon arms, legs, boosters and weapons on your AC. Each pack works on its own in single-player combat. Your equipment, stats and saves stay the same.
 
-The [optional example collection](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.3/AC1Recomp-0.4.3-mod-source.zip) includes eleven packs and an offline model viewer. Unpack the collection first, then choose individual ZIPs from `packages/`.
+The [optional example collection](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.4/AC1Recomp-0.4.4-mod-source.zip) includes eleven packs and an offline model viewer. Unpack the collection first, then choose individual ZIPs from `packages/`.
 
 In the standalone launcher, choose **GameBanana → Files → Install** or **Install ZIP** for an offline copy. In RecompLauncher, use its [GameBanana](https://gamebanana.com/games/26866) plugin. Keep user files in `saves/`, `replacements/` and `mods/`. The launcher stores built-in features and settings under `runtime/`. See [installing local mods](docs/setup.md#recomplauncher), [making mods](docs/modding.md), [replacement folders](docs/replacements.md) and [movie scaling](docs/video.md#original-movie-scaling).
 

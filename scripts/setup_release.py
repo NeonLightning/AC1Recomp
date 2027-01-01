@@ -276,7 +276,7 @@ def check_archive(path):
         for item in ['README.txt','recomplauncher.json','scripts/recomplauncher.py','setup-files.json',
                      *MISSION_INPUTS, *MOD_INPUTS,
                      'scripts/undub.py','scripts/dump_fmvs.py','psxrecomp/runtime/src/undub.hpp',
-                     'launcher/native_analog.hpp','launcher/hard_lock.hpp',
+                     'launcher/native_analog.hpp','launcher/hard_lock.hpp','launcher/title_start.hpp','launcher/title_setup.h',
                      'psxrecomp/runtime/src/ac_pack_paths.hpp',
                      'psxrecomp/runtime/src/frame-skip.h',
                      'psxrecomp/runtime/src/ac_live_menu.inc','psxrecomp/runtime/include/ac_menu_options.hpp','psxrecomp/runtime/include/ac_state_compat.h',

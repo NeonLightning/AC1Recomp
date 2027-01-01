@@ -181,6 +181,68 @@ class LoadingChecks {
         Band(0,0,960,540);
         Check(!load.Update(session,screen,true,true) && !load.Present(session,null,null),"world hidden");
     }
+    static void TestDeployment() {
+        Environment.SetEnvironmentVariable("AC1_TITLE","armored-core");
+        var s=new AC1Session();
+        var load=new AC1Loading();
+        const uint ms=0x4d530000u;
+        Time.realtimeSinceStartupAsDouble=1;
+        Card(false);
+        foreach (uint bad in new uint[]{ms|30u,ms|64u,ms|80u,ms|93u,ms|103u,ms|115u,ms|127u,0x1234005eu}) {
+            s.returnId=bad;
+            Check(!load.Update(s,screen,true,true),"invalid deployment request");
+        }
+        s.returnId=ms|64u|30u;
+        Check(!load.Update(s,screen,false,true),"stale deployment bank");
+        Blank();
+        Check(!load.Update(s,screen,true,true),"deployment on blank fade");
+        Card(true);
+        Check(!load.Update(s,screen,true,true),"deployment over briefing");
+        Time.realtimeSinceStartupAsDouble=15;
+        Card(false);
+        Check(load.Update(s,screen,true,true) && load.Visible,"slow reprint launch");
+        Check(load.Present(s,null,null),"missing deployment artwork");
+        GUI.labels.Clear();
+        load.Draw(null,s);
+        Check(GUI.labels.Contains("REQUEST  30") && GUI.labels.Contains("LOADING") &&
+              GUI.labels.Contains("MISSION") && !GUI.labels.Contains("RETURNING") &&
+              !GUI.labels.Contains("SECTOR READS") && !GUI.labels.Contains("COMPILING") &&
+              !GUI.labels.Contains("CACHE READY") && !GUI.labels.Exists(v=>v.Contains("%")) &&
+              s.markers==0,"deployment claimed progress or issued an ack");
+        Band(84,42,156,25);
+        load.Update(s,screen,true,true);
+        Check(!load.Visible && !load.Present(s,null,null),"deployment hid world");
+        Card(false);
+        Check(!load.Update(s,screen,true,true),"deployment returned during play");
+        s.returnId=ms|128u|49u;
+        Check(load.Update(s,screen,true,true),"paired finale missing");
+        GUI.labels.Clear();
+        load.Draw(null,s);
+        Check(GUI.labels.Contains("REQUEST  49"),"paired finale mislabeled");
+        s.returnId=0;
+        load.Update(s,screen,false,true);
+        Check(!load.Visible && s.markers==0,"control did not clear deployment");
+        s.returnId=ms|192u|30u;
+        Check(load.Update(s,screen,true,true),"repeat deployment blocked");
+        load.Update(s,screen,true,false);
+        Check(!load.Visible && s.markers==0,"deployment hid menu or movie");
+        s.returnId=ms|256u|30u;
+        load.Update(s,screen,true,true);
+        Time.realtimeSinceStartupAsDouble=75;
+        load.Update(s,screen,true,true);
+        Check(!load.Visible && !load.Present(s,null,null) && s.markers==0,"stale deployment timeout");
+        s.returnId=ms|320u|30u;
+        Check(load.Update(s,screen,true,true),"deployment retry missing");
+        s.LoadingState=Word(0);
+        load.Update(s,screen,true,true);
+        Check(load.Visible && s.visible==7 && s.markers==1,"real visit lost to deployment");
+        load.Close(s);
+        foreach (string title in new[]{"project-phantasma","master-of-arena"}) {
+            Environment.SetEnvironmentVariable("AC1_TITLE",title);
+            s.LoadingState=0;
+            Check(!new AC1Loading().Update(s,screen,true,true),"reprint hint escaped AC1");
+        }
+    }
     static void TestExit(string title) {
         Environment.SetEnvironmentVariable("AC1_TITLE",title);
         var s=new AC1Session();
@@ -235,18 +297,14 @@ class LoadingChecks {
         load.Close(s);
         Time.realtimeSinceStartupAsDouble=0;
     }
-    static void TestOpening(bool master) {
+    static void TestOpening(string game,string label,string first,string last) {
         Time.realtimeSinceStartupAsDouble=0;
         Environment.SetEnvironmentVariable("PSX_LOAD_SLOT",null);
-        Environment.SetEnvironmentVariable("AC1_TITLE","armored-core");
-        var other=new AC1Loading();
-        other.BeginOpening();
-        Check(!other.Opening && other.StartupLabel=="AC1   /   LOADING","wrong game startup");
-        Environment.SetEnvironmentVariable("AC1_TITLE",master ? "master-of-arena" : "project-phantasma");
+        Environment.SetEnvironmentVariable("AC1_TITLE",game);
         Environment.SetEnvironmentVariable("PSX_LOAD_SLOT","0");
         var restore=new AC1Loading();
         restore.BeginOpening();
-        Check(!restore.Opening && restore.StartupLabel.StartsWith(master ? "MASTER OF ARENA" : "PROJECT PHANTASMA"),
+        Check(!restore.Opening && restore.StartupLabel==label+"   /   LOADING",
               "savestate ran intro or showed wrong title");
         Environment.SetEnvironmentVariable("PSX_LOAD_SLOT",null);
         var session=new AC1Session();
@@ -260,12 +318,11 @@ class LoadingChecks {
         Card(false);
         Band(8,3,540,26); Band(741,45,115,21);
         load.UpdateOpening(screen,true,true);
-        Check(load.Opening,"native PP title caption");
+        Check(load.Opening,"native title caption");
         GUI.labels.Clear();
         Check(load.Present(session,null,null),"opening background");
         load.Draw(null,session);
-        Check(GUI.labels.Contains(master ? "MASTER OF" : "PROJECT") &&
-              GUI.labels.Contains(master ? "ARENA" : "PHANTASMA") &&
+        Check(GUI.labels.Contains(first) && GUI.labels.Contains(last) &&
               GUI.labels.Contains("LOADING") && !GUI.labels.Contains("SECTOR READS") &&
               session.markers==0,"title and no progress claim");
         Blank();
@@ -296,10 +353,9 @@ class LoadingChecks {
         Check(stale.Opening,"fresh opening uses a new deadline");
         Time.realtimeSinceStartupAsDouble=0;
     }
-    static void TestStartupHandoff(bool master) {
-        Environment.SetEnvironmentVariable("AC1_TITLE",master ? "master-of-arena" : "project-phantasma");
+    static void TestStartupHandoff(string game,string title,string last) {
+        Environment.SetEnvironmentVariable("AC1_TITLE",game);
         Environment.SetEnvironmentVariable("PSX_LOAD_SLOT",null);
-        string title=master ? "MASTER OF ARENA" : "PROJECT PHANTASMA";
         var session=new AC1Session();
         Time.realtimeSinceStartupAsDouble=0;
         var load=new AC1Loading();
@@ -343,7 +399,9 @@ class LoadingChecks {
               session.visible==7,"native visit did not supersede startup");
         GUI.labels.Clear();
         load.Draw(null,session);
-        Check(GUI.labels.Contains("A.C. TEST") && !GUI.labels.Contains("SYSTEM  STARTUP"),
+        // Request zero opens the qualifier on AC1 and AC Test on the sequels.
+        Check(GUI.labels.Contains(game=="armored-core" ? "QUALIFIER" : "A.C. TEST") &&
+              !GUI.labels.Contains("SYSTEM  STARTUP"),
               "startup heading masked a visit");
         load.Close(session);
 
@@ -357,7 +415,7 @@ class LoadingChecks {
               Graphics.source==Texture2D.blackTexture,"missing shader hid title");
         GUI.labels.Clear();
         plain.Draw(null,session);
-        Check(GUI.labels.Contains(master ? "ARENA" : "PHANTASMA") &&
+        Check(GUI.labels.Contains(last) &&
               !GUI.labels.Contains("PRECACHING") && session.markers==0,"shader fallback");
         Check(plain.UpdateOpening(screen,true,true,true,false) &&
               !plain.Present(session,null,null),"shader fallback masked first film");
@@ -627,14 +685,22 @@ class LoadingChecks {
             ProbeRepeatedMasterVisit();
             return;
         }
-        TestOpening(false);
-        TestOpening(true);
-        TestStartupHandoff(false);
-        TestStartupHandoff(true);
+        Environment.SetEnvironmentVariable("AC1_TITLE","unsupported");
+        Environment.SetEnvironmentVariable("PSX_LOAD_SLOT",null);
+        var other=new AC1Loading();
+        other.BeginOpening();
+        Check(!other.Opening,"unexpected startup for unknown title");
+        TestOpening("armored-core","AC1","ARMORED","CORE");
+        TestOpening("project-phantasma","PROJECT PHANTASMA","PROJECT","PHANTASMA");
+        TestOpening("master-of-arena","MASTER OF ARENA","MASTER OF","ARENA");
+        TestStartupHandoff("armored-core","AC1","CORE");
+        TestStartupHandoff("project-phantasma","PROJECT PHANTASMA","PHANTASMA");
+        TestStartupHandoff("master-of-arena","MASTER OF ARENA","ARENA");
         TestExit("master-of-arena");
         TestMaster();
         TestMasterRails();
         TestMasterHandoff();
+        TestDeployment();
         TestExit("armored-core");
         TestExit("project-phantasma");
         Environment.SetEnvironmentVariable("AC1_TITLE","project-phantasma");

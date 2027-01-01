@@ -13571,6 +13571,14 @@ void draw_setup_wizard_modal(LauncherModel* m, const LauncherTheme& th) {
     const bool prep_section_shown =
         !media_confirm && (m->prepare_disc_cb || m->prepare_with_progress_cb);
 
+    // Keep errors visible when a paused setup reopens at the top of the form.
+    if (m->setup_error[0]) {
+        ImGui::Dummy(ImVec2(0, px(6)));
+        ImGui::PushTextWrapPos(wrap_x);
+        ImGui::TextColored(col(th.warn), "%s", m->setup_error);
+        ImGui::PopTextWrapPos();
+    }
+
     if (bios_regen && launcher_model_bios_prepare_available(m)) {
         ImGui::TextColored(col(th.accent), "%s", launcher_model_bios_prepare_title(m));
         ImGui::PushTextWrapPos(wrap_x);
@@ -13959,12 +13967,6 @@ void draw_setup_wizard_modal(LauncherModel* m, const LauncherTheme& th) {
         ImGui::Dummy(ImVec2(0, px(8)));
         ImGui::PushTextWrapPos(wrap_x);
         ImGui::TextColored(col(th.good), "%s", m->setup_status);
-        ImGui::PopTextWrapPos();
-    }
-    if (m->setup_error[0]) {
-        ImGui::Dummy(ImVec2(0, px(6)));
-        ImGui::PushTextWrapPos(wrap_x);
-        ImGui::TextColored(col(th.warn), "%s", m->setup_error);
         ImGui::PopTextWrapPos();
     }
 
@@ -14915,6 +14917,16 @@ std::string asset(const char* rel) {
     std::string out = normalized_path(base ? base : "");
     if (!out.empty() && !path.empty() && out.back() != '/')
         out.push_back('/');
+#if defined(AC1_TITLE_MENU) && defined(PSX_GAME_SETUP_HOST)
+    // The four installed executables live one level above the setup assets.
+    // A development build still uses assets beside the executable.
+    static const bool packaged = [&out] {
+        std::error_code ec;
+        return std::filesystem::is_regular_file(
+            std::filesystem::u8path(out + "runtime/setup-files.json"), ec);
+    }();
+    if (packaged && path.rfind("assets/", 0) == 0) out += "runtime/";
+#endif
     return out + path;
 }
 

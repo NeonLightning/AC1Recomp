@@ -9,10 +9,10 @@ struct GameBanana {
     std::vector<Entry> mods, files;
     Entry selected;
     int page = 1;
-    bool more = false, failed = false, installing = false;
+    bool more = false, failed = false, installing = false, downloading = false;
     SDL_Process* process = nullptr;
     Uint64 started = 0;
-    std::string output, message;
+    std::string output, message, rating;
 
     void close() {
         if (process) {
@@ -42,6 +42,7 @@ struct GameBanana {
         started = SDL_GetTicks();
         failed = !process;
         installing = write && process;
+        downloading = installing && args.front() == "install";
         message = process ? progress : "Could not start the mod installer. Check the runtime folder.";
     }
 
@@ -57,6 +58,7 @@ struct GameBanana {
         selected = entry;
         screen = Screen::Files;
         files.clear();
+        rating.clear();
         start({"files", selected.id}, "Checking files and scan results...");
     }
 
@@ -75,6 +77,7 @@ struct GameBanana {
         }
         if (field.size() == 2) {
             if (field[0] == "more") more = true;
+            if (field[0] == "rating") rating = field[1];
             if (field[0] == "error" || field[0] == "ok") {
                 message = field[1];
                 failed = field[0] == "error";
@@ -96,6 +99,18 @@ struct GameBanana {
             const size_t n = SDL_ReadIO(pipe, data, sizeof data);
             if (!n) break;
             output.append(data, n);
+            // Consume complete worker updates as they arrive, retaining any
+            // split line and the eventual result. A slow transfer can produce
+            // more than 64 KiB of status text over its lifetime.
+            while (downloading && (!output.compare(0, 9, "progress\t") ||
+                                   !output.compare(0, 9, "checking\t"))) {
+                const auto end = output.find('\n');
+                if (end == std::string::npos) break;
+                downloading = output[0] == 'p';
+                message = output.substr(9, end - 9);
+                output.erase(0, end + 1);
+                started = SDL_GetTicks();
+            }
         }
         if (!done && SDL_GetTicks() - started < (installing ? 900000u : 60000u) && output.size() <= 65536) return false;
         if (!done) close();
@@ -114,7 +129,7 @@ struct GameBanana {
         }
         const bool installed = installing && done && !code && !failed && !message.empty();
         if (installing && !installed) failed = true;
-        installing = false;
+        installing = downloading = false;
         if (failed && message.empty())
             message = done ? "Could not read the mod installer response." : "Request timed out. Refresh to try again.";
         if (installed) screen = Screen::Local;
@@ -168,10 +183,22 @@ struct GameBanana {
         ImGui::EndDisabled();
         if (page_of_files) {
             ImGui::TextWrapped("%s  /  %s", selected.name.c_str(), selected.author.c_str());
+            if (!rating.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, kAmber);
+                ImGui::TextWrapped("Content warning: %s", rating.c_str());
+                ImGui::PopStyleColor();
+            }
             note("Install adds the selected ZIP to Local Mods immediately. Only install mods from creators you trust.");
         } else {
             note("Armored Core community mods. Check the mod page for supported games and installation notes.");
         }
+        if (downloading && ImGui::Button("Cancel download")) {
+            close();
+            downloading = installing = failed = false;
+            message = "Download canceled.";
+            output.clear();
+        }
+        if (downloading) ImGui::SameLine();
         status();
         ImGui::BeginChild("store_rows", ImVec2(0, -ImGui::GetFrameHeightWithSpacing()),
                           ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
@@ -185,7 +212,7 @@ struct GameBanana {
                 const bool ready = entry.status == "ready";
                 ImGui::BeginDisabled(!ready);
                 if (ImGui::Button("Install"))
-                    start({"install", selected.id, entry.id, folder.u8string(), serial}, "Downloading and checking ZIP...", true);
+                    start({"install", "--progress", selected.id, entry.id, folder.u8string(), serial}, "Downloading and checking ZIP...", true);
                 ImGui::EndDisabled();
                 ImGui::SameLine();
                 ImGui::TextWrapped("%s  /  %s", entry.name.c_str(), entry.version.c_str());

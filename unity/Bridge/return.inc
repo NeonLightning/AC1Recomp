@@ -1,6 +1,6 @@
-// Unity only, on the emulation thread. Returning to the Nest has no
-// mission serial. Send a short-lived *display hint*, never a loading
-// request. Neither disk reads nor CPU/audio pacing depend on this state.
+// Unity only. Nest returns and US 1.1 campaign launches have no reader
+// serial. Send a display hint on the idle module channel. Neither disk
+// reads nor CPU/audio pacing depend on this state.
 struct UnityMenuReturn {
     // The game calls Income from here, then returns to this same PC.
     // Let the player read it for as long as needed, outside the timeout.
@@ -8,15 +8,21 @@ struct UnityMenuReturn {
     bool inIncome=false;
     bool acLive=false, projectLive=false, projectInterrupted=false;
     unsigned sequence=0;
+    unsigned deployment=0;
+    bool accepted=false;
     uint64_t until=0;
 
     void reset() {
         inIncome=false;
+        deployment=0;
+        accepted=false;
         acLive=projectLive=projectInterrupted=false;
         until=0;
     }
     void begin() {
         if (until || inIncome) return; // Nest and Results can identify the same exit.
+        deployment=0;
+        accepted=false;
         projectInterrupted=projectLive;
         acLive=projectLive=false;
         sequence=sequence%65535u+1u;
@@ -32,17 +38,54 @@ struct UnityMenuReturn {
         // Use the two normal layout checks without enabling Target Assist.
         if (caller!=0x795c0 || acLive || !g_psx_ram) return;
         const auto& layout=AcHardLock::ac1_mission;
-        acLive=AcHardLock::Session::overlay_valid(layout,g_psx_ram) &&
-               AcHardLock::Session::can_lock_now(layout,g_psx_ram);
-        if (acLive) {
-            inIncome=false;
-            until=0;
+        if (AcHardLock::Session::overlay_valid(layout,g_psx_ram) &&
+            AcHardLock::Session::can_lock_now(layout,g_psx_ram)) {
+            reset();
+            acLive=true;
         }
     }
-    void acEvent(AcPreload::Event event,uint32_t pc,uint32_t caller,unsigned request) {
+    // Mirror only the board guards in Signals::observe. No synthetic
+    // Sortie, drive dispatch, build or fast-load request on the reprint.
+    void observeDeployment(uint32_t pc,uint32_t caller,unsigned selected,unsigned latched) {
+        if (pc==0x883e4 && caller==0x883b8) {
+            reset();
+            if (latched==255 && selected!=49 && AcPreload::mission(selected))
+                deployment=selected;
+            return;
+        }
+        if (!deployment) return;
+        if ((pc==0x8abc4 && caller==0x8a548) || (pc==0x8aa14 && caller==0x8ab58)) {
+            reset();
+            return;
+        }
+        if (until) return; // Repeated launch callbacks belong to one visit.
+        for (const auto& exit:AcPreload::Plan::exits) {
+            if (pc==exit.pc && caller==exit.caller) { reset(); return; }
+        }
+        if (caller!=0x8a548) return;
+        if (!accepted && (pc==0x8a5b0 || pc==0x8a640)) {
+            if (selected!=deployment || latched!=deployment) { reset(); return; }
+            accepted=true;
+        }
+        if (pc!=0x8a698) return;
+        if (!accepted || latched!=selected ||
+            (selected!=deployment && !(deployment==48 && selected==49))) {
+            reset();
+            return;
+        }
+        deployment=selected;
+        sequence=sequence%1023u+1u;
+        // The caption itself controls visibility. Allow a slow first load,
+        // with a safety timeout if neither control nor a menu ever returns.
+        until=SDL_GetTicks()+60000u;
+    }
+    void acEvent(AcPreload::Event event,uint32_t pc,uint32_t caller,unsigned request,
+                 unsigned selected=255,unsigned latched=255) {
         using E=AcPreload::Event;
+        if (ac_preload_revision==11 && event==E::None)
+            observeDeployment(pc,caller,selected,latched);
         if (pc==0x8af74 && caller==incomeDone &&
-            (acLive || (until && !projectInterrupted) || event==E::Results)) {
+            (acLive || (until && !deployment && !projectInterrupted) || event==E::Results)) {
             reset();
             inIncome=true;
         } else if (event==E::Control) {
@@ -74,8 +117,9 @@ struct UnityMenuReturn {
         projectLive=true;
     }
     uint32_t hint() {
-        if (!acLive && !projectLive && !until && !inIncome) return 0;
-        if (!ac_preload_revision || !g_psx_ram || sio1_link_active || psx_netplay_active()) {
+        if (!acLive && !projectLive && !until && !inIncome && !deployment) return 0;
+        if (!ac_preload_revision || (deployment && ac_preload_revision!=11) ||
+            !g_psx_ram || sio1_link_active || psx_netplay_active()) {
             reset();
             return 0;
         }
@@ -90,9 +134,15 @@ struct UnityMenuReturn {
             else begin();
         }
         if (!until) return 0;
-        if (SDL_GetTicks()>=until) { until=0; return 0; }
-        // Every real module sample has a nonzero visit in the *high*
-        // 32 bits. Old clients already ignore visit zero.
+        if (SDL_GetTicks()>=until) {
+            if (deployment) reset();
+            else until=0;
+            return 0;
+        }
+        // Real module samples have a nonzero visit in the high 32 bits.
+        // MS uses ten sequence bits and a six-bit request. Older clients
+        // only recognize RC (the original return hint).
+        if (deployment) return 0x4d530000u|(sequence<<6)|deployment;
         return 0x52430000u|sequence;
     }
 };

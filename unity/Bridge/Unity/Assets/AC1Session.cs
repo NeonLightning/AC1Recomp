@@ -49,21 +49,22 @@ public sealed class AC1Session : IDisposable
     readonly bool loadingChannel=Environment.GetEnvironmentVariable("AC1_LOADING_CHANNEL")=="1";
     const int LoadingOffset=CombatOffset+4;
     readonly bool returnChannel=Environment.GetEnvironmentVariable("AC1_LOADING_RETURN")=="1";
-    public ulong ReadLoading(out uint returnId) {
-        returnId=0;
+    public ulong ReadLoading(out uint hintId) {
+        hintId=0;
         if (!loadingChannel) return 0;
         lock (gate) {
             if (!LoadingMapped) return 0;
             ulong word=unchecked((ulong)Marshal.ReadInt64(shared,LoadingOffset));
             if (word!=0 || !moduleChannel || !returnChannel) return word;
-            // Native visits always have a nonzero high word. A reverse
-            // transition only has a tag in the otherwise idle module slot.
+            // Native visits always have a nonzero high word. Only accept
+            // the two presentation tags in an otherwise idle module slot.
             ulong hint=unchecked((ulong)Marshal.ReadInt64(shared,LoadingOffset+16));
-            if ((hint>>16)!=0x5243ul) return 0;
+            bool reverse=(hint>>16)==0x5243ul;
+            if (!reverse && (hint>>16)!=0x4d53ul) return 0;
             Thread.MemoryBarrier();
             word=unchecked((ulong)Marshal.ReadInt64(shared,LoadingOffset));
             if (word==0 && unchecked((ulong)Marshal.ReadInt64(shared,LoadingOffset+16))==hint)
-                returnId=(uint)(hint&65535);
+                hintId=reverse ? (uint)(hint&65535) : (uint)hint;
             return word;
         }
     }

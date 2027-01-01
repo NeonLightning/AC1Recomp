@@ -5,9 +5,10 @@ using UnityEngine;
 public sealed class AC1Loading
 {
     readonly Material map;
+    readonly bool original=System.Environment.GetEnvironmentVariable("AC1_TITLE")=="armored-core";
     readonly bool project=System.Environment.GetEnvironmentVariable("AC1_TITLE")=="project-phantasma";
     readonly bool master=System.Environment.GetEnvironmentVariable("AC1_TITLE")=="master-of-arena";
-    string openingTitle => master ? "MoA" : "PP";
+    string openingTitle => master ? "MoA" : project ? "PP" : "AC1";
     // AC1 garage event 5 is neither campaign request 5 nor the qualifier.
     // Mirrors AcPreload::garageTestDestination in ac_preload_signals.hpp.
     const int GarageTest=63;
@@ -22,7 +23,9 @@ public sealed class AC1Loading
     public void BeginOpening() {
         openingDeadline=0;
         openingCard=openingPainted=false;
-        Opening=(project || master) &&
+        // Both AC1 revisions use the same title ID. A direct state load
+        // bypasses the opening on every disc, including slot zero.
+        Opening=(original || project || master) &&
             string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("PSX_LOAD_SLOT"));
         if (Opening) Debug.Log(openingTitle+" opening begin");
     }
@@ -74,9 +77,10 @@ public sealed class AC1Loading
     }
 
     uint visit, showing;
-    uint returnVisit;
-    bool returning, returnFinished;
-    double lastReturnCaption, returnDeadline;
+    uint hintVisit;
+    bool hintVisible, hintFinished;
+    double lastCaption, hintDeadline;
+    string deploymentBadge;
     bool shown, finished, masking, letters;
     int blankFrames;
     string destination, badge, counter, percent;
@@ -183,36 +187,47 @@ public sealed class AC1Loading
         return Frame.Other;
     }
 
-    void EndReturn() {
-        if (returning) Debug.Log($"AC1 return {returnVisit} end");
-        returnFinished=true;
-        returning=Visible=letters=false;
+    // Return IDs use only the low 16 bits. US 1.1 deployments carry
+    // MS, a nonzero sequence and one of the 47 known AC1 request IDs.
+    bool ValidDeployment(uint id) {
+        uint request=id&63u;
+        return original && (id>>16)==0x4d53u && (id&0xffc0u)!=0 &&
+               request>=1 && request<=50 && request!=16 && request!=29 && request!=39;
     }
 
-    // No mission started. Cover only the original caption, without a
-    // progress claim, fake sector count, native wait or completion ack.
-    void UpdateReturn(uint id,Texture2D texture,bool fresh) {
+    void EndHint() {
+        if (hintVisible) Debug.Log(deploymentBadge==null ? $"AC1 return {hintVisit} end" :
+                                   $"AC1 loading {hintVisit} end display-only");
+        hintFinished=true;
+        hintVisible=Visible=letters=false;
+    }
+
+    // Both hints cover only the stock caption. Neither can claim progress,
+    // wait on native work, or publish a completion acknowledgement.
+    void UpdateHint(uint id,Texture2D texture,bool fresh) {
         double now=Time.realtimeSinceStartupAsDouble;
-        if (returnVisit!=id) {
-            returnVisit=id;
-            returnFinished=false;
-            returnDeadline=now+11.0;
+        if (hintVisit!=id) {
+            hintVisit=id;
+            hintFinished=false;
+            deploymentBadge=id>65535 ? "REQUEST  "+(id&63u).ToString("D2") : null;
+            hintDeadline=now+(deploymentBadge==null ? 11.0 : 60.0);
             letters=false;
         }
-        if (returnFinished) return;
-        if (now>=returnDeadline) { EndReturn(); return; }
+        if (hintFinished) return;
+        if (now>=hintDeadline) { EndHint(); return; }
         if (fresh) {
             Frame frame=Detect(texture,true);
             if (frame==Frame.Loading) {
-                if (!returning) Debug.Log($"AC1 return {id} begin");
-                returning=Visible=letters=true;
-                lastReturnCaption=now;
-            } else if (returning && frame==Frame.Other) {
-                EndReturn();
-            } else if (returning && now-lastReturnCaption>.35) {
+                if (!hintVisible) Debug.Log(deploymentBadge==null ? $"AC1 return {id} begin" :
+                    $"AC1 loading {id} begin {deploymentBadge} MISSION display-only");
+                hintVisible=Visible=letters=true;
+                lastCaption=now;
+            } else if (hintVisible && frame==Frame.Other) {
+                EndHint();
+            } else if (hintVisible && now-lastCaption>.35) {
                 // Let an extended black fade through. A later strong caption
                 // can still match this id. A stale bank is never a new fade.
-                returning=Visible=letters=false;
+                hintVisible=Visible=letters=false;
             }
         }
     }
@@ -221,12 +236,13 @@ public sealed class AC1Loading
         bool previous=Visible;
         uint hintId=0;
         ulong word=map && allow ? session.ReadLoading(out hintId) : 0;
+        if (hintId>65535 && !ValidDeployment(hintId)) hintId=0;
         uint next=(uint)(word>>32);
         // A visit can start between the opening check and this channel read.
         // Never draw the startup title instead of the visit acknowledgement.
         if (Opening && (next!=0 || hintId!=0)) EndOpening("visit");
-        bool wasReturning=returning;
-        if (returning && (hintId!=returnVisit || next!=0)) EndReturn();
+        bool wasHint=hintVisible;
+        if (hintVisible && (hintId!=hintVisit || next!=0)) EndHint();
         if (next!=visit) {
             // A delayed frame from the old bank can still contain the
             // original lettering. Clear only that frame at handoff.
@@ -264,7 +280,7 @@ public sealed class AC1Loading
         if (!allow) masking=false;
         if (masking && fresh) masking=Detect(texture)==Frame.Loading;
         if (hintId!=0 && visit==0 && showing==0 && !masking) {
-            UpdateReturn(hintId,texture,fresh);
+            UpdateHint(hintId,texture,fresh);
             return previous || Visible;
         }
         if (visit!=0 && total>0 && !finished) {
@@ -328,7 +344,7 @@ public sealed class AC1Loading
                 } else Visible=false;
             }
         }
-        if (previous && !wasReturning && !Visible)
+        if (previous && !wasHint && !Visible)
             Debug.Log($"AC1 loading {showing} end reads={count}/{total} ready={ready} direct={fallback}");
         return previous || Visible || masking;
     }
@@ -387,9 +403,9 @@ public sealed class AC1Loading
         Box(x,h*.126f,end-x,s,dim);
         Box(x,h*.284f,26*s,2*s,amber);
         if (Opening) {
-            Text("ARMORED CORE",x+35*s,h*.284f,14,amber,true);
-            Text(master ? "MASTER OF" : "PROJECT",x-2*s,h*.369f,56,white,true);
-            Text(master ? "ARENA" : "PHANTASMA",x-2*s,h*.471f,56,white,true);
+            Text(original ? "RAVENS' NEST" : "ARMORED CORE",x+35*s,h*.284f,14,amber,true);
+            Text(original ? "ARMORED" : master ? "MASTER OF" : "PROJECT",x-2*s,h*.369f,56,white,true);
+            Text(original ? "CORE" : master ? "ARENA" : "PHANTASMA",x-2*s,h*.471f,56,white,true);
             Box(x,h*.858f-3*s,6*s,6*s,amber);
             Text("LOADING",x+14*s,h*.858f,12,hint,true);
             Box(x,h*.902f,end-x,2*s,dim);
@@ -400,10 +416,10 @@ public sealed class AC1Loading
             }
             return;
         }
-        if (returning) {
-            Text("MISSION  SYSTEM",x+35*s,h*.284f,14,amber,true);
-            Text("RETURNING",x-2*s,h*.369f,56,white,true);
-            Text("TO MENU",x-2*s,h*.471f,56,white,true);
+        if (hintVisible) {
+            Text(deploymentBadge ?? "MISSION  SYSTEM",x+35*s,h*.284f,14,amber,true);
+            Text(deploymentBadge==null ? "RETURNING" : "LOADING",x-2*s,h*.369f,56,white,true);
+            Text(deploymentBadge==null ? "TO MENU" : "MISSION",x-2*s,h*.471f,56,white,true);
             Box(x,h*.902f,end-x,2*s,dim);
             GUI.color=old;
             return;

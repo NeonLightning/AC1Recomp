@@ -13,6 +13,7 @@ import stat
 import struct
 import sys
 import tempfile
+import time
 import tomllib
 import urllib.error
 import urllib.parse
@@ -80,22 +81,42 @@ class StoreRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch(url, limit, output=None):
+def fetch(url, limit, output=None, progress=False):
     check_url(url)
-    request = urllib.request.Request(url, headers={"User-Agent": "AC1Recomp/0.4.3 (+https://github.com/NeonLightning/AC1Recomp)"})
-    with urllib.request.build_opener(StoreRedirects()).open(request, timeout=15) as response:
+    headers = {"User-Agent": "AC1Recomp/0.4.4 (+https://github.com/NeonLightning/AC1Recomp)"}
+    offset = output.tell() if output is not None else 0
+    if offset:
+        require(0 < offset < limit, "Download size does not match the listing.")
+        headers["Range"] = f"bytes={offset}-"
+    request = urllib.request.Request(url, headers=headers)
+    timeout = 45 if output is not None else 15
+    with urllib.request.build_opener(StoreRedirects()).open(request, timeout=timeout) as response:
         check_url(response.geturl())
-        require(response.status == 200, "GameBanana did not return the requested file.")
+        if offset:
+            require(response.status == 206 and response.headers.get("Content-Range") ==
+                    f"bytes {offset}-{limit - 1}/{limit}", "GameBanana could not resume this download.")
+        else:
+            require(response.status == 200, "GameBanana did not return the requested file.")
         if output is not None:
             digest = hashlib.md5(usedforsecurity=False)
-            left = limit
+            if offset:
+                output.seek(0)
+                for prefix in iter(lambda: output.read(CHUNK), b""):
+                    digest.update(prefix)
+                require(output.tell() == offset, "Download size does not match the listing.")
+            left = limit - offset
+            last = 0.0
             while left:
-                chunk = response.read(min(CHUNK, left))
+                chunk = response.read1(min(CHUNK, left))
                 if not chunk:
                     break
                 digest.update(chunk)
                 output.write(chunk)
                 left -= len(chunk)
+                if progress and (not left or time.monotonic() - last >= 1.0):
+                    last = time.monotonic()
+                    done = limit - left
+                    row("progress", f"Downloading {100 * done // limit}%  ({done / CHUNK:.1f} of {limit / CHUNK:.1f} MiB)")
             require(not left and not response.read(1), "Download size does not match the listing.")
             output.seek(0)
             return digest.hexdigest()
@@ -117,7 +138,7 @@ def listed(item):
             and item.get("_sModelName", "Mod") == "Mod"
             and item.get("_sInitialVisibility", "show") == "show"
             and not any(item.get(k) for k in ("_bIsTrashed", "_bIsWithheld", "_bIsPrivate",
-                                               "_bIsObsolete", "_bHasContentRatings")))
+                                               "_bIsObsolete")))
 
 
 def catalog(page):
@@ -127,7 +148,12 @@ def catalog(page):
     require(isinstance(data.get("_aRecords"), list), "Unable to read the GameBanana catalog.")
     for item in data["_aRecords"][:PAGE_SIZE]:
         if listed(item):
-            row("mod", item["_idRow"], item.get("_sName") or "Unnamed mod",
+            # The index indicates whether there is a rating. Only the full
+            # profile provides its labels. Keep browsing to one request per page.
+            name = item.get("_sName") or "Unnamed mod"
+            if item.get("_bHasContentRatings") or item.get("_aContentRatings"):
+                name = f"[Content warning] {name}"
+            row("mod", item["_idRow"], name,
                 item.get("_aSubmitter", {}).get("_sName") or "Unknown", item.get("_sVersion") or "-")
     if not data.get("_aMetadata", {}).get("_bIsComplete", True):
         row("more", page + 1)
@@ -154,27 +180,53 @@ def blocked(file):
     return ""
 
 
-def files(mod):
-    return [item for item in (profile(mod).get("_aFiles") or [])
+def active_files(record):
+    return [item for item in (record.get("_aFiles") or [])
             if isinstance(item, dict) and good_id(item.get("_idRow")) and not item.get("_bIsArchived")]
 
 
 def choices(mod):
-    for file in files(mod)[:32]:
+    record = profile(mod)
+    ratings = record.get("_aContentRatings")
+    if ratings or record.get("_bHasContentRatings"):
+        labels = ratings.values() if isinstance(ratings, dict) else ()
+        text = ", ".join(v.strip() for v in labels if isinstance(v, str) and v.strip())
+        row("rating", text if text and len(text) <= 115 else "See the mod page for all content warnings.")
+    for file in active_files(record)[:32]:
         row("file", file["_idRow"], file.get("_sFile") or "Download", file.get("_sVersion") or "-",
             blocked(file) or "ready")
 
 
-def download(mod, number, output):
-    # Recheck the current file even if it appeared eligible in an earlier view.
-    file = next((f for f in files(mod) if f["_idRow"] == number), None)
-    require(file, "That file is no longer available. Refresh the list.")
-    reason = blocked(file)
-    require(not reason, reason)
-    digest = fetch(f"{SITE}/dl/{number}", file["_nFilesize"], output)
-    require(digest == file["_sMd5Checksum"].lower(),
-            "The download does not match the file listed on GameBanana.")
-    return output
+def download(mod, number, output, progress=False):
+    # Large files can outlast several mirror connections. Retry one stall
+    # without progress and bound the total. Recheck scan, file and range.
+    original = None
+    reconnects = 0
+    stalled = False
+    while True:
+        start = output.tell()
+        try:
+            file = next((f for f in active_files(profile(mod)) if f["_idRow"] == number), None)
+            require(file, "That file is no longer available. Refresh the list.")
+            reason = blocked(file)
+            require(not reason, reason)
+            identity = file["_nFilesize"], file["_sMd5Checksum"].lower()
+            require(original in (None, identity), "That file changed. Refresh the list.")
+            original = identity
+            digest = fetch(f"{SITE}/dl/{number}", identity[0], output, progress)
+            require(digest == identity[1], "The download does not match the file listed on GameBanana.")
+            return output
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            transient = (isinstance(error, (TimeoutError, ConnectionError))
+                         or isinstance(getattr(error, "reason", None), (TimeoutError, ConnectionError))
+                         or getattr(error, "code", None) in (408, 502, 504))
+            advanced = output.tell() > start
+            if not transient or reconnects >= 8 or (stalled and not advanced):
+                raise
+            stalled = not advanced
+            reconnects += 1
+            if progress:
+                row("progress", "Reconnecting to GameBanana...")
 
 
 def component(name):
@@ -424,6 +476,7 @@ def main(argv=None):
     remote = modes.add_parser("install")
     remote.add_argument("mod", type=int)
     remote.add_argument("file", type=int)
+    remote.add_argument("--progress", action="store_true")
     local = modes.add_parser("local")
     local.add_argument("archive", type=Path)
     for sub in (local, remote):
@@ -440,7 +493,10 @@ def main(argv=None):
                 parent = install_root(args.folder).parent
                 parent.mkdir(parents=True, exist_ok=True)
                 with tempfile.TemporaryFile(dir=parent) as temp:
-                    name = install(download(args.mod, args.file, temp), args.folder, args.serial)
+                    download(args.mod, args.file, temp, args.progress)
+                    if args.progress:
+                        row("checking", "Verifying and installing ZIP...")
+                    name = install(temp, args.folder, args.serial)
             else:
                 require(args.archive.is_file() and args.archive.suffix.lower() == ".zip", "Select a mod ZIP file.")
                 with args.archive.open("rb") as f:

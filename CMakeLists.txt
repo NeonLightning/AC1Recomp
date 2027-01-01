@@ -276,7 +276,7 @@ if(AC1_RETROACHIEVEMENTS)
 endif()
 
 # The Unity games have SDL and ImGui already. Reuse the hub panels in-process.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/psxrecomp/runtime/src/input.inc"))
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
     add_library(ac-title-launcher OBJECT launcher/main.cpp launcher/mod_settings.cpp)
     target_compile_definitions(ac-title-launcher PRIVATE AC1_TITLE_LAUNCHER
         $<$<BOOL:${PSX_MOD_DEVELOPER_CHANNEL}>:PSX_MOD_DEVELOPER_CHANNEL=1>)
@@ -284,6 +284,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (WIN32 AND EXISTS "${CMAKE_CURRENT_SOUR
     target_include_directories(ac-title-launcher PRIVATE
         $<TARGET_PROPERTY:psx-launcher,INCLUDE_DIRECTORIES>)
     foreach(game psx-armored-core psx-project-phantasma psx-master-of-arena)
+        target_compile_definitions(${game} PRIVATE AC1_TITLE_MENU=1)
         target_sources(${game} PRIVATE $<TARGET_OBJECTS:ac-title-launcher>)
     endforeach()
 endif()

@@ -19,15 +19,27 @@ Under **Assets**, choose a package by its filename ending. The AppImage’s `.zs
 
 Keep `runtime/` beside the launcher and allow room for disc tracks, generated files and cache. For updates, [back up your saves](saves.md) and extract to a fresh folder. If your AppImage came from the Unity test repository, download the [main AC1Recomp AppImage](https://github.com/NeonLightning/AC1Recomp/releases) once to switch update feeds.
 
-To verify the 0.4.3 AppImage, put its matching checksum beside the file and run `sha256sum -c AC1Recomp-0.4.3-x86_64.AppImage.sha256`. For a tarball, substitute its checksum filename. In PowerShell, run `Get-FileHash .\armored-core-recomp-0.4.3-windows-x64.zip -Algorithm SHA256` and compare the result with the supplied checksum. Adjust the version to match your download.
+To verify the 0.4.4 AppImage, put its matching checksum beside the file and run `sha256sum -c AC1Recomp-0.4.4-x86_64.AppImage.sha256`. For a tarball, substitute its checksum filename. In PowerShell, run `Get-FileHash .\armored-core-recomp-0.4.4-windows-x64.zip -Algorithm SHA256` and compare the result with the supplied checksum. Adjust the version to match your download.
 
 ## Set up a game
 
 Use a [supported US disc](../README.md#start-playing). Select the CUE for multi-track images and keep all tracks beside it. Raw ISOs need 2,352-byte sectors to preserve audio. Leave **System → General & Undub → BIOS image** empty to use the bundled OpenBIOS.
 
-Select the title under **Game**, add its disc image and click **Set Up**. After verification, choose **Generate & rebuild**. The first build can take several minutes. Wait for it to finish, reopen the launcher and choose **Play**. Repeat for each game. Both AC1 revisions share the same executable.
+Select the title under **Game**, add its disc image and choose a [Mission cache](#mission-cache) mode. Click **Set Up** once. The individual launcher verifies the selection and starts **Generate & rebuild** with that mode. Keep the progress window open. The first build can take several minutes. When it finishes, the game starts automatically. Use **Play** next time. Repeat setup for each game. Both AC1 revisions share the same executable.
 
-For Master of Arena, keep both disc paths configured. At the disc prompt, press **Esc → Disc → Selected disc**, choose the requested disc, then **Insert disc and resume**.
+If an image is missing, correct its path and click **Set Up** again. If the setup wizard pauses for verification, a BIOS or missing tools, resolve the issue there and choose **Generate & rebuild**. Opening a game's settings or disc tools alone leaves the build under manual control.
+
+For Master of Arena, supply both images in order. **Start with** selects the disc to play. The shared executable is built from Disc 1 even when you start on Disc 2. At the disc prompt, press **Esc → Disc → Selected disc**, choose the requested disc, then **Insert disc and resume**.
+
+## Individual launchers
+
+In an extracted package, open `AC1`, `ArmoredCoreProjectPhantasma` or `ArmoredCoreMasterOfArena` (add `.exe` on Windows). Each opens the main launcher's tabs with one game selected. Use **Game → Disc & memory card tools** to verify a disc or inspect memory cards.
+
+Open a game’s own launcher from the main launcher to see **Back to launcher**. That button or closing the window returns to the same game on the main Game tab. When you open a game directly, **Quit** closes it. **Play** starts the selected game.
+
+An external launcher can still provide settings and command-line options. Use `--launcher` to request the game window or `--no-launcher` for direct play. Command-line options and environment overrides apply to that session. A forced mission cache mode or fast-forward speed takes precedence over saved preferences. Saving other settings keeps those preferences intact. RecompLauncher keeps control of its managed sessions.
+
+Press **F1/F2** or **LB/RB** to switch tabs. **F5** or **Start** focuses **Set Up** or **Play**. Press **Enter** or **A** to confirm.
 
 ## RecompLauncher
 
@@ -39,16 +51,18 @@ Select **Settings → Mods → Local Mods menu → Show before Play** to configu
 
 ### Standalone launcher
 
-Select the game in the main launcher or open its individual launcher, then choose **Game → Local Mods**. Choose one of two installation methods.
+Select the game in the main launcher or open its individual launcher, then open **Mods**. Press **F1** or **LB** from **Game** to go straight there. The installed list shows only mods for the selected game. Switches save immediately. Choose **Local Mods** for detailed settings and **Refresh** after adding files by hand. **Game → Local Mods** and the shortcuts under **Video** still open the same editor.
 
-- **GameBanana → Files → Install** downloads the ZIP you pick from the Armored Core hub. Check **View mod page** for compatibility first. Only files with a clean scan are available. Opening the launcher or Local Mods does not contact the store.
-- **Install ZIP** works offline. Select a single mod such as `Solstice-1.0.0.zip`. If you downloaded the [example collection](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.3/AC1Recomp-0.4.3-mod-source.zip), unpack it first and pick a ZIP from `packages/`.
+Standalone launchers offer two installation methods.
+
+- **GameBanana → Files → Install** downloads the ZIP you pick from the Armored Core hub. Public listings with content ratings carry a warning. Choose **Files** to see the ratings and **View mod page** to check compatibility. Only files with a clean scan are available. A slow download shows progress and can be canceled. If the connection drops, the installer tries once to resume the same ZIP. Opening the launcher or Local Mods does not contact the store.
+- **Install ZIP** works offline. Select a single mod such as `Solstice-1.0.0.zip`. If you downloaded the [example collection](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.4/AC1Recomp-0.4.4-mod-source.zip), unpack it first and pick a ZIP from `packages/`.
 
 For [movie and texture packs](replacements.md), run setup once for games built with an older version. Keep original disc conversions local.
 
 Installing adds files immediately. Review the mod's settings and choose **Save & Close**. **Cancel** or **Esc** discards unsaved edits and keeps installed files. To remove or replace a mod, move its folder out of `mods/installed/` before installing another copy. Save any edits before installing or refreshing.
 
-For a manual install choose **Open Mods Folder**, extract one mod per folder and choose **Refresh**. The stable AppImage uses `~/.config/ACRecomp/project-0.4.3-<build>/source/mods/installed/`. If you tested the preview, use the original ZIPs or copy your mod folders from `~/.config/ACRecomp/preview-data/mods/installed/`. If you set `XDG_CONFIG_HOME`, use that folder in place of `~/.config`.
+For a manual install choose **Open Mods Folder**, extract one mod per folder and choose **Refresh**. The stable AppImage uses `~/.config/ACRecomp/project-0.4.4-<build>/source/mods/installed/`. If you used the preview or an older version, use the original ZIPs or copy your mod folders from `~/.config/ACRecomp/preview-data/mods/installed/`. If you set `XDG_CONFIG_HOME`, use that folder in place of `~/.config`.
 
 You can also open the same editor directly from a terminal in the launcher's folder.
 
@@ -56,7 +70,7 @@ You can also open the same editor directly from a terminal in the launcher's fol
 | --- | --- |
 | Linux tarball | `./ArmoredCoreLauncher --edit-local-mods armored-core` |
 | Windows ZIP (PowerShell) | `.\ArmoredCoreLauncher.exe --edit-local-mods armored-core` |
-| Linux AppImage | `./AC1Recomp-0.4.3-x86_64.AppImage --edit-local-mods armored-core` |
+| Linux AppImage | `./AC1Recomp-0.4.4-x86_64.AppImage --edit-local-mods armored-core` |
 
 For the other games, replace `armored-core` with `project-phantasma` or `master-of-arena`. The examples archive contains **Hangar Clock**, the **Solstice** helmet and nine body and weapon packs. Extract only the ZIPs you want. A new sample is enabled by default. Your choices apply to all supported titles in that installation. To inspect the models offline, open `Solstice.html` in a browser. See [making HUD and model mods](modding.md).
 
@@ -79,9 +93,11 @@ Start in a fresh folder. Copy saved progress and any personal media into their n
 
 ## Mission cache
 
+On a normal start, the Unity player shows the title’s startup screen until the first logo, movie frame or menu. Both US revisions of Armored Core use this screen. Loading a savestate directly skips it. Startup does not report mission progress or wait for an extra timer.
+
 On an upgrade, [back up your saves](saves.md) and run setup once per game. The first setup rebuilds the matching modules. Later runs reuse them.
 
-In the Windows or Linux launcher, choose **Mission cache** before **Generate & rebuild**. **Combat focused** is the default. The custom loading screen tracks work for the current mission or arena. A first visit can take longer if a module is missing.
+In the Windows or Linux launcher, choose **Mission cache** before **Set Up**. **Combat focused** is the default. The custom loading screen tracks work for the current mission or arena. A first visit can take longer if a module is missing.
 
 | Mode | When it prepares code |
 | --- | --- |

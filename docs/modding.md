@@ -1,16 +1,16 @@
 # Making a local mod
 
-AC1Recomp 0.4.3 supports [head](#replace-the-player-head) and [body replacements](#replace-other-ac-parts), HUD labels, movies and HD textures. When upgrading, run setup once per game. Open **Game → Local Mods** in a standalone launcher or follow the [RecompLauncher instructions](setup.md#recomplauncher).
+AC1Recomp 0.4.4 supports [head](#replace-the-player-head) and [body replacements](#replace-other-ac-parts), HUD labels, movies and HD textures. When upgrading, run setup once per game. Open **Mods → Local Mods** in a standalone launcher or follow the [RecompLauncher instructions](setup.md#recomplauncher).
 
 ## Package a mod for GameBanana
 
 Put `manifest.toml`, your data files and a README at the ZIP root. Use a unique lowercase package ID, a three-part version and the format 11 declarative manifest from one of the examples. Target the supported games, or use `*` for a HUD that works everywhere. Give each release a new version. Upload individual ZIPs to the [Armored Core hub](https://gamebanana.com/games/26866) so the player can choose which parts to install.
 
-The standalone launcher accepts one mod at the root or in a single wrapper folder. For model and HUD packs use standard ZIP compression, up to 32 MiB compressed, 64 MiB expanded and 256 entries. Include only the manifest, GLBs, JSON, text or Markdown notes, and optional JPEG or PNG images. Scripts, native libraries and symbolic links are unsupported. Test the same ZIP with **Game → Local Mods → Install ZIP** before publishing. [Installation and updates](setup.md#standalone-launcher)
+The standalone launcher accepts one mod at the root or in a single wrapper folder. For model and HUD packs use standard ZIP compression, up to 32 MiB compressed, 64 MiB expanded and 256 entries. Include only the manifest, GLBs, JSON, text or Markdown notes, and optional JPEG or PNG images. Scripts, native libraries and symbolic links are unsupported. Test the same ZIP with **Mods → Install ZIP** before publishing. [Installation and updates](setup.md#standalone-launcher)
 
 ## Movie and texture mods
 
-Version 0.4.3 adds two host-only hooks for media packs. Keep movie and texture packs separate from HUD and model ZIPs. Use format 11, `resolver = "declarative"`, `save_compatibility = "shared"` and one enabled feature. Set `netplay = "host_only"` in the plugin. The manifest targets a title, and the files select a [disc folder](replacements.md#capture-your-own-files).
+The two host-only media hooks introduced in 0.4.3 still accept format 11 packs. Keep movie and texture packs separate from HUD and model ZIPs. Use format 11, `resolver = "declarative"`, `save_compatibility = "shared"` and one enabled feature. Set `netplay = "host_only"` in the plugin. The manifest targets a title, and the files select a [disc folder](replacements.md#capture-your-own-files).
 
 | Manifest target | Disc folder names |
 | --- | --- |

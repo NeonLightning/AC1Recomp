@@ -113,6 +113,49 @@ bool decode_fails(DuckTexturePack* pack, uint64_t id) {
     return status == HD_TEXTURE_LOOKUP_ERROR;
 }
 
+void preload_aliases(const fs::path& root) {
+    // Independent names in different lookup paths, identical encoded bytes.
+    const auto dir = root/"replacements";
+    const auto upload = dir/"texupload-P8-0123456789ABCDEF-0000000000000001-50x100-0-0-100x100-P1-255.png";
+    const auto page = dir/"texpage-P8-0123456789ABCDEF-0000000000000001-128x256-0-0-100x100-P1-255.png";
+    png(upload,16,4);
+    fs::copy_file(upload,page,fs::copy_options::overwrite_existing);
+    HdTexturePreloadResult r{};
+    for (int threads : {1,4}) {
+        auto pack = create(root);
+        check(duck_texture_pack_preload(pack.get(),256,threads,&r)==1 &&
+              r.requested==2 && r.loaded==2 && r.bytes==256 && !r.over_budget && !r.failed,
+              "alias pair uses one decode budget");
+        DuckTexturePixels a{},b{};
+        check(duck_texture_pack_acquire_decoded(pack.get(),1,&a)==HD_TEXTURE_LOOKUP_FOUND &&
+              duck_texture_pack_acquire_decoded(pack.get(),2,&b)==HD_TEXTURE_LOOKUP_FOUND &&
+              a.rgba && a.rgba==b.rgba,"two independently addressable leases share loaded pixels");
+        duck_texture_pixels_release(&a);
+        check(b.rgba && b.rgba[0]==23,"second lease stays valid after first release");
+        duck_texture_pixels_release(&b);
+        check(duck_texture_pack_preload(pack.get(),256,threads,&r)==1 && r.loaded==2 && r.bytes==256,
+              "repeated alias preload counts unique pinned bytes");
+        check(duck_texture_pack_preload(pack.get(),255,threads,&r)==-1 && r.bytes==256,
+              "alias cap still covers all unique pinned pixels");
+    }
+    {
+        auto pair = create(root);
+        psx_texpreload::fault_mode() = 3;
+        const int first = duck_texture_pack_preload(pair.get(),256,1,&r);
+        psx_texpreload::fault_mode() = 0;
+        check(first==-1 && r.loaded==1 && r.bytes==256,"alias publication can retain one entry");
+        check(duck_texture_pack_preload(pair.get(),256,2,&r)==1 && r.loaded==2 && r.bytes==256,
+              "complete an interrupted alias pair without another reservation");
+    }
+    // Keep the byte count identical but invalidate only the page payload.
+    { std::fstream f(page,std::ios::in|std::ios::out|std::ios::binary); f.put('!'); }
+    auto pack = create(root);
+    check(duck_texture_pack_preload(pack.get(),512,2,&r)==0 &&
+          r.requested==2 && r.loaded==1 && r.failed==1 && r.bytes==256,
+          "same-length changed content cannot reuse another file");
+}
+
+
 void preload(const fs::path& root) {
     namespace tp = psx_texpreload;
     const char* name = "texpage-P4-3631D2A04EC85311-9CBCDEA9305D7528-64x256-4-2-8x2-P0-15.png";
@@ -319,6 +362,54 @@ void reload_tracking(const fs::path& root) {
     auto second = create(root); duck_texture_pack_copy_tracking(second.get(),old.get());
     check(duck_texture_pack_match(second.get(),&q,&match) == HD_TEXTURE_LOOKUP_FOUND,"destination invalidation leaves original tracker intact");
 }
+
+void right_edge_draws(const fs::path& root) {
+    // The second briefing picture begins at x=960. Its P8 rectangle fits
+    // in one row even though a nominal 128-word texture page would wrap.
+    std::vector<uint16_t> vram(1024*512);
+    place(vram,960,256,50,words(50*100));
+    place(vram,512,100,256,words(256));
+    char error[512]{};
+    auto q = query(vram,960,256,1,0,99,0,99,512,100);
+    for (int mode = 0; mode != 3; ++mode) {
+        auto dir = root/std::to_string(mode);
+        if (mode) config(dir, mode == 1 ? "DumpTexturePages: true\n" :
+                            "DumpTexturePages: true\nDumpFullTexturePages: true\n");
+        auto pack = create(dir);
+        check(duck_texture_pack_track_upload(pack.get(),960,256,50,100,vram.data(),vram.size()),"track rightmost P8 image");
+        auto wrap = q; wrap.u_last = 128;
+        check(duck_texture_pack_dump_draw(pack.get(),&wrap,0,error,sizeof(error)) == HD_TEXTURE_LOOKUP_NONE,
+              "reject a query crossing the last physical word");
+        check(duck_texture_pack_dump_draw(pack.get(),&q,0,error,sizeof(error)) == HD_TEXTURE_LOOKUP_FOUND,
+              "record a valid draw on a partial page");
+        flush(pack.get());
+        const auto files = dumps(dir);
+        check(files.size()==1,"exactly one right-edge image");
+        if (files.size()!=1) continue;
+        DuckTextureKey key{};
+        check(duck_texture_parse_name(psx_path::utf8(files[0].filename()).c_str(),&key),"round trip edge key");
+        check(key.kind==(mode ? DUCK_TEXTURE_PAGE : DUCK_TEXTURE_UPLOAD) &&
+              key.source_width_words==(mode ? 128 : 50) && key.source_height==(mode ? 256 : 100) &&
+              key.width==(mode==2 ? 128 : 100) && key.height==(mode==2 ? 256 : 100),
+              "logical page dimensions and physical crop stay distinct");
+        read_png(files[0],key.width,key.height);
+        png(dir/"replacements"/files[0].filename(),key.width*2,key.height*2);
+        auto installed = create(dir);
+        if (!mode) duck_texture_pack_track_upload(installed.get(),960,256,50,100,vram.data(),vram.size());
+        DuckTextureMatch match{};
+        check(duck_texture_pack_match(installed.get(),&q,&match)==HD_TEXTURE_LOOKUP_FOUND,"edge image matches");
+        check(duck_texture_pack_match(installed.get(),&wrap,&match)==HD_TEXTURE_LOOKUP_NONE,"wrapping draw rejected");
+        if (mode==2) {
+            auto corner = q; corner.u_first = corner.u_last = 127; corner.v_first = corner.v_last = 255;
+            check(duck_texture_pack_match(installed.get(),&corner,&match)==HD_TEXTURE_LOOKUP_FOUND,"last VRAM word valid");
+            vram.back() ^= 1;
+            duck_texture_pack_invalidate(installed.get(),1023,511,1,1);
+            check(duck_texture_pack_match(installed.get(),&q,&match)==HD_TEXTURE_LOOKUP_NONE,
+                  "changing last word invalidates the clipped page");
+        }
+    }
+}
+
 
 void palettes(const fs::path& root) {
     std::vector<uint16_t> vram(1024*512); place(vram,128,0,1,words(2));
@@ -724,10 +815,10 @@ int main(int argc, char** argv) {
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
         fixed_hash_vectors(); names(); page_and_decode(root/"page"); upload(root/"upload"); reload_tracking(root/"reload");
-        palettes(root/"palettes"); st_alias_duplicates(root/"keys"); failed_payloads(root/"invalid"); dumping(root/"dump");
+        right_edge_draws(root/"right-edge"); palettes(root/"palettes"); st_alias_duplicates(root/"keys"); failed_payloads(root/"invalid"); dumping(root/"dump");
         official_binary_oracle(root/"official-oracle"); defaults_and_options(root/"defaults");
         immutable_palettes_and_pages(root/"snapshots"); split_coalesce_copy_parts(root/"lifecycle"); copied_pack_ownership(root/"ownership");
-        resident_checkpoint(root/"resident"); preload(root/"preload"); preload_pool();
+        resident_checkpoint(root/"resident"); preload(root/"preload"); preload_aliases(root/"aliases"); preload_pool();
         release_while_another_source_splits(root/"release-split");
         /* Every artifact is created beneath this fresh, explicitly named test
          * root. No user-provided paths participate in recursive cleanup. */

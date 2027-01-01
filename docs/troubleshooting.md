@@ -4,10 +4,16 @@
 
 ## Setup fails
 
+- **Set Up brings you back to Game** — Check that each image is a readable file. Master of Arena needs two distinct paths, with Disc 1 first even when you want to play Disc 2.
+- **Setup pauses before building** — Check the disc and BIOS messages in the individual launcher. Correct the highlighted field and choose **Generate & rebuild**. Opening the disc tools directly always waits for your input.
 - **Unrecognized disc** — Check the US revision and choose the CUE if your image uses multiple tracks. Keep all referenced files together. Use a raw 2,352-byte image or CHD with the audio intact.
 - **Missing tools** — Extract the entire archive again in a fresh writable folder. Keep `runtime/toolchain/` beside the other runtime files.
 - **Path too long on Windows or Wine** — Shorten both the install path and data path. Try `C:\AC1` and `C:\ACData`.
 - **AppImage fails to start** — Enable execution in file properties or use the Linux tarball. Close running copies before switching builds.
+
+## A game skips its launcher
+
+Run the game's executable with `--launcher` to show its settings, even if you normally skip the menu. For example, run `./AC1 --launcher` on Linux or `.\AC1.exe --launcher` in PowerShell. Use `--no-launcher` for direct play. RecompLauncher uses its own settings and launch flow.
 
 ## Undub
 
@@ -23,9 +29,9 @@ Check **System → Memory card folder**, the enabled card slots and the BIOS sub
 
 ## A model mod is missing
 
-Rebuild each game once after updating to 0.4.3. Open **Game → Local Mods** in the launcher, choose **Open Mods Folder** and check that each mod has its own folder with `manifest.toml` beside the GLBs. Choose **Refresh**, enable one replacement per part, save and restart. Test in AC Test, a mission or Arena. The garage shows the equipped part. Ordinary arms and arms with built-in weapons have separate packs.
+Rebuild each game once after updating to 0.4.4. Open **Mods** in the launcher, choose **Open Mods Folder** and check that each mod has its own folder with `manifest.toml` beside the GLBs. Choose **Refresh**, enable one replacement per part, save and restart. Test in AC Test, a mission or Arena. The garage shows the equipped part. Ordinary arms and arms with built-in weapons have separate packs.
 
-Look for `Player model loaded`, `Player model rejected` or `Player model conflict` in `runtime/logs/unity-game.log`. The standalone AppImage keeps the log under `~/.config/ACRecomp/project-0.4.3-<build>/source/` or your configured XDG config directory. RecompLauncher uses `recompdata/`.
+Look for `Player model loaded`, `Player model rejected` or `Player model conflict` in `runtime/logs/unity-game.log`. The standalone AppImage keeps the log under `~/.config/ACRecomp/project-0.4.4-<build>/source/` or your configured XDG config directory. RecompLauncher uses `recompdata/`.
 
 ## Black screen or stutter
 

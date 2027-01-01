@@ -3,6 +3,7 @@
 
 #include <SDL3/SDL.h>
 #include "../psxrecomp/runtime/include/ac_keyboard_defaults.h"
+#include "../psxrecomp/runtime/include/fast_forward.h"
 #if defined(__linux__) || defined(_WIN32)
 #include "../psxrecomp/runtime/include/link_pad.hpp"
 #endif
@@ -10,6 +11,11 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "cheats.hpp"
+#include "title_start.hpp"
+#include "title_setup.h"
+#ifdef AC1_TITLE_LAUNCHER
+#include "../psxrecomp/recompiler/src/config_loader.h"
+#endif
 #include "../psxrecomp/runtime/include/ac_linux_toolchain.hpp"
 #include "../psxrecomp/runtime/src/ac_pack_paths.hpp"
 #include "../psxrecomp/runtime/src/undub.hpp"
@@ -38,6 +44,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -201,6 +209,7 @@ static const char* const kHotPadKey[] = {"menu_pad", "fullscreen_pad", "fast_for
                                          "restart_pad"};
 static const int kHotPadDef[] = {1032, 0, 1528, 0, 2040, 1272, 0, 0, 0, 0, 0};
 
+static const char* const kRendererNames[] = {"Software", "OpenGL", "Vulkan"};
 static const int kWindowW[] = {960, 1280, 1600, 1920, 2560};
 static const int kRates[] = {22050, 32000, 44100, 48000};
 static const int kRewindDepth[] = {50, 100, 150, 200};
@@ -212,6 +221,14 @@ static const char* const kResNames[] = {
     "720p", "1080p", "1440p", "4K", "5K", "8K", "Match display"};
 
 static fs::path g_exe_dir;
+static AcTitle::Launch g_title_launch;
+static double g_launch_speed = 0; // 0 uses the saved slider, -1 is unlimited.
+static int g_launch_cache = -1;
+static bool g_cache_chosen = false;
+static bool g_launch_analog = false;
+static bool g_product_profile = false;
+static bool g_setup_busy = false;
+static bool g_back_to_hub = false;
 static fs::path g_root;
 static CommonSettings g_common;
 static GameState g_state[3];
@@ -710,8 +727,8 @@ static const char* bind_name(SDL_Scancode sc) {
     return n && n[0] ? n : "None";
 }
 
-static void save_hub() {
-    std::ofstream f(hub_ini(), std::ios::trunc);
+static std::string hub_state() {
+    std::ostringstream f;
     f << "device_key=" << g_device_key << "\n";
     f << "link_port=" << g_link_port << "\n";
     f << "mod_preferences_migrated=" << g_mod_preferences_migrated << "\n";
@@ -734,6 +751,36 @@ static void save_hub() {
             if (g_state[g].edit[i][0])
                 f << "path." << kGames[g].id << "." << (i + 1) << "=" << g_state[g].edit[i].data() << "\n";
     }
+    return f.str();
+}
+
+static std::string last_hub_state;
+
+static void save_hub() {
+    // launcher.ini is a flat list. Keep the normal hub serializer authoritative
+    // and retain unrelated keys from external tools. Include previously written
+    // keys so clearing an optional music or disc path actually removes it.
+    const auto current = hub_state();
+    std::set<std::string> owned;
+    const auto collect = [&](const std::string& data) {
+        std::istringstream in(data);
+        std::string line;
+        while (std::getline(in, line)) owned.insert(line.substr(0, line.find('=')));
+    };
+    collect(last_hub_state);
+    collect(current);
+    std::string extras;
+    {
+        std::ifstream in(hub_ini());
+        std::string line;
+        while (std::getline(in, line)) {
+            const auto eq = line.find('=');
+            if (eq == std::string::npos || !owned.count(trim(line.substr(0, eq))))
+                extras += line + "\n";
+        }
+        if (in.bad()) return;
+    }
+    if (std::ofstream(hub_ini(), std::ios::trunc) << current << extras) last_hub_state = current;
 }
 
 // Every game reads keybinds.ini from its own folder, so one shared mapping is written to each.
@@ -1128,10 +1175,12 @@ static bool panel_begin(const char* id, float w) {
 #include "music.inc"
 #include "mod_panel.inc"
 
+static constexpr float kTwoPanelWidth = 660.0f;
+
 template<class Left, class Right>
 static void two_panels(Left left, Right right) {
     const float available = ImGui::GetContentRegionAvail().x;
-    const bool stacked = available < 660 * g_ui;
+    const bool stacked = available < kTwoPanelWidth * g_ui;
     const float w = stacked ? available : (available - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
     panel_begin("left", w);
     left();
@@ -1161,8 +1210,7 @@ static void panel_display(int selected) {
         wins[i] = win[i];
     }
     combo_row("Window size", &c.window, wins, 5, "Size of the game window when it is not fullscreen.");
-    static const char* const kRend[] = {"Software", "OpenGL", "Vulkan"};
-    combo_row("Renderer", &c.renderer, kRend, 3,
+    combo_row("Renderer", &c.renderer, kRendererNames, 3,
               "Vulkan is recommended. OpenGL and Software are also available.");
     static const char* const kFull[] = {"Off", "Borderless", "Exclusive"};
     combo_row("Fullscreen", &c.fullscreen, kFull, 3,
@@ -1297,6 +1345,7 @@ static void panel_system(int selected) {
     check_row("Skip FMVs", &c.skipfmv, "Automatically skips pre-rendered movies.");
     feature_controls("8mb-ram");
     ImGui::Spacing();
+    ImGui::BeginDisabled(g_setup_busy);
     path_row("BIOS image (empty = bundled OpenBIOS)", c.bios, false, false, "OpenBIOS",
              "Pick a retail BIOS image. Leave it empty to use the bundled OpenBIOS.");
     if (ImGui::Button("Use OpenBIOS")) c.bios[0] = 0;
@@ -1307,12 +1356,20 @@ static void panel_system(int selected) {
     }
     if (ImGui::IsItemHovered())
         tooltip("Delete this title's generated C and overlay caches, then open its Generate & rebuild setup.");
+    ImGui::EndDisabled();
 }
 
 static void panel_speed() {
     heading("CD", "DISC SPEED");
     feature_controls("cd-speed");
-    slider_row("Fast forward speed", &g_common.ff_speed, 2, 16, "%dx",
+    // Overrides also accept fractions, 1x and unlimited. Keep the integer
+    // preference independently editable and never round the active value into it.
+    if (g_launch_speed) {
+        row_label("Fast forward speed");
+        if (g_launch_speed < 0) ImGui::TextColored(kAmber, "Unlimited (this launch)");
+        else ImGui::TextColored(kAmber, "%gx (this launch)", g_launch_speed);
+    }
+    slider_row(g_launch_speed ? "Saved speed" : "Fast forward speed", &g_common.ff_speed, 2, 16, "%dx",
                "Speed while the fast-forward hotkey is held.");
     ImGui::Spacing();
     if (ImGui::CollapsingHeader("Advanced")) {
@@ -1399,7 +1456,7 @@ static void panel_device() {
     ImGui::PopStyleColor();
     check_row("Dual analog buttons", &c.dual,
               "Maps the right stick to buttons so two-stick control works with a digital pad.");
-    if (c.dual)
+    if (c.dual || g_launch_analog)
         check_row("Proportional sticks", &c.native_analog,
                   "Single-player controls. Stick travel adjusts walking, turning and vertical aim. Boost and menus keep their original behavior.");
     if (c.dual)
@@ -1678,6 +1735,9 @@ static constexpr bool single_title = true;
 static constexpr bool single_title = false;
 #endif
 static bool g_own_launcher = false;
+static bool g_rebuild_requested = false;
+static bool g_setup_once = false;
+static int g_setup_missing = -1;
 static int g_launch = -1;
 
 #include "link_vs.inc"
@@ -1686,9 +1746,30 @@ static int g_launch = -1;
 #include "ra/panel.inc"
 #endif
 
+static bool needs_first_run(int g);
+
+static bool setup_images_present(const GameState& state) {
+    if (state.edit.empty()) return false;
+    for (size_t i = 0; i < state.edit.size(); ++i) {
+        std::error_code ec;
+        const auto& path = state.edit[i];
+        if (!path[0] || !fs::is_regular_file(path.data(), ec)) return false;
+        const auto absolute = fs::absolute(path.data(), ec);
+        if (ec || absolute.string().size() >= path.size()) return false;
+        if (i && fs::equivalent(state.edit[0].data(), absolute, ec)) return false;
+    }
+    return true;
+}
+
 static void panel_game(int g) {
     GameState& s = g_state[g];
     heading("DISC", "DISC");
+    if (g_setup_missing == g && setup_images_present(s)) g_setup_missing = -1;
+    if (g_setup_missing == g) {
+        ImGui::TextColored(kAmber, "%s", s.multi()
+            ? "Choose both Master of Arena disc images before starting setup."
+            : "Choose a readable disc image before starting setup.");
+    }
     if (s.multi()) {
         s.boot = std::clamp(s.boot, 1, (int)s.edit.size());
         ImGui::PushStyleColor(ImGuiCol_Text, kText);
@@ -1744,13 +1825,19 @@ static void panel_game(int g) {
             } else if (!first) {
                 remaining=ImGui::GetContentRegionAvail().x;
             }
-            ImGui::RadioButton(title, &g_common.mission_cache, value);
+            if (ImGui::RadioButton(title, &g_common.mission_cache, value))
+                g_cache_chosen = true;
             remaining-=button;
         };
         option(combat, 3, true);
         option(quick, 0);
         option(load, 2);
         option(full, 1);
+        if (g_launch_cache >= 0 && g_common.mission_cache != g_launch_cache &&
+            !needs_first_run(g)) {
+            ImGui::TextWrapped("This launch still uses %s. Your selection changes the saved mode.",
+                               AcTitle::cache_modes[g_launch_cache].label);
+        }
         if (g==2) note(g_common.mission_cache == 3 ?
             "Prepare shared combat code from Disc 1 for missions and both Arena discs." :
             g_common.mission_cache == 2 ?
@@ -1776,18 +1863,25 @@ static void panel_game(int g) {
 #endif
     if (g == 0) undub_disc_status();
     if (g_undub[g]) note("For live Undub, select an original US disc and import Xdelta under System > General & Undub. Already patched images work with Undub off.");
-    if (ImGui::Button(single_title ? "Advanced disc and memory card tools" :
-                      "Open this game's own launcher") && undub_ready(g)) {
+    // Keep Local Mods in the same place when the title is already open.
+    constexpr auto open_title = "Open this game's own launcher";
+    const float button_width = std::min(ImGui::GetContentRegionAvail().x,
+        ImGui::CalcTextSize(open_title).x + 2 * ImGui::GetStyle().FramePadding.x);
+    if (ImGui::Button(single_title ? "Disc & memory card tools" : open_title,
+                      ImVec2(button_width, 0)) && undub_ready(g)) {
         g_launch = g;
         g_own_launcher = true;
     }
+    if (single_title && ImGui::IsItemHovered())
+        tooltip("Open disc verification, setup and memory card settings.");
 }
 
-static void sync_selected_game_sidecars(int g) {
+static void sync_selected_game_sidecars(int g, bool update) {
     const fs::path selected_dir = config_dir(g);
     const char* names[] = {"settings.toml", "keybinds.ini", "input.ini"};
     for (const char* name : names) {
         std::error_code ec;
+        if (!update && fs::exists(g_exe_dir / name, ec)) continue;
         const fs::path source = selected_dir / name;
         if (!fs::exists(source, ec) || ec) continue;
 #ifdef _WIN32
@@ -1814,6 +1908,97 @@ static bool needs_first_run(int g) {
     game += ".exe";
 #endif
     return !fs::is_regular_file(game, ec);
+}
+
+// A fixed slot keeps the tabs and action buttons stationary when the compiler
+// reports a new path. Only draw a completion percentage supplied by the worker.
+static void setup_progress(const AcTitleSetup& job) {
+    const auto p = ImGui::GetCursorScreenPos();
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float height = ImGui::GetTextLineHeight();
+    auto* draw = ImGui::GetWindowDrawList();
+    const bool failed = job.error && job.error[0];
+    const char* text = failed ? job.error : job.status && job.status[0] ? job.status : "Preparing game files...";
+    const auto color = failed ? kBad : kAmber;
+    const char* mode = AcTitle::cache_modes[g_common.mission_cache].label;
+    char heading[112];
+    std::snprintf(heading, sizeof(heading), "%s   /   %s", failed ? "SETUP PAUSED" : "GENERATE & REBUILD", mode);
+    draw->AddText(p, u32(color), heading);
+    const float line = p.y + height + 4 * g_ui;
+    const ImVec2 start(p.x, line), end(p.x + width, line + height);
+    ImGui::RenderTextEllipsis(draw, start, end, end.x, end.x, text, text + std::strlen(text), nullptr);
+    const float y = end.y + 6 * g_ui;
+    if (!failed) {
+        const float h = 5 * g_ui;
+        draw->AddRectFilled({p.x, y}, {end.x, y + h}, u32(kBorder));
+        if (job.fraction >= 0) {
+            const float value = std::min(1.f, job.fraction);
+            draw->AddRectFilled({p.x, y}, {p.x + width * value, y + h}, u32(kCyan));
+            char percent[16];
+            std::snprintf(percent, sizeof(percent), "%.0f%%", 100.f * value);
+            draw->AddText({end.x - ImGui::CalcTextSize(percent).x, p.y}, u32(kCyan), percent);
+        } else {
+            const float x = float(0.4 + 0.4 * std::sin(3.0 * ImGui::GetTime()));
+            draw->AddRectFilled({p.x + width * x, y}, {p.x + width * (x + .2f), y + h}, u32(kCyan));
+        }
+    }
+    ImGui::Dummy({width, 55 * g_ui});
+    if (ImGui::IsItemHovered()) tooltip(text);
+}
+
+// Use the title column for the actual selection rather than offering games
+// this executable cannot launch. All readouts come from the existing controls.
+static void title_summary(int game, bool setup) {
+    // Keep the title row in view on short desktops. Drop whole readouts
+    // when the space below it runs out, starting with the video summary.
+    const float line = ImGui::GetTextLineHeightWithSpacing();
+    const float gap = ImGui::GetStyle().ItemSpacing.y;
+    if (ImGui::GetContentRegionAvail().y < 3 * gap + 1 + 2 * line) return;
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    ImGui::TextColored(kMuted, "INSTALLATION");
+    ImGui::TextColored(setup ? kAmber : kGood, "%s",
+                       g_setup_busy ? "Setup in progress" : setup ? "Setup required" : "Game built");
+
+    const auto& state = g_state[game];
+    if (ImGui::GetContentRegionAvail().y < gap + (state.multi() ? 3 : 2) * line) return;
+    ImGui::Spacing();
+    ImGui::TextColored(kMuted, "START DISC");
+    if (state.multi())
+        ImGui::Text("Disc %d of %d", state.boot, int(state.edit.size()));
+    const int slot = state.boot - 1;
+    const char* path = slot >= 0 && slot < int(state.edit.size()) ? state.edit[slot].data() : "";
+    if (*path) {
+        const char* name = path;
+        for (const char* c = path; *c; ++c)
+            if (*c == '/' || *c == '\\') name = c + 1;
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float width = ImGui::GetContentRegionAvail().x;
+        const ImVec2 extent(p.x + width, p.y + ImGui::GetTextLineHeight());
+        ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), p, extent, extent.x, extent.x,
+                                  name, name + std::strlen(name), nullptr);
+        ImGui::Dummy(ImVec2(width, extent.y - p.y));
+        if (ImGui::IsItemHovered()) tooltip(path);
+    } else note("Choose a disc in Game.");
+
+    const ImVec2 available = ImGui::GetContentRegionAvail();
+    if (available.y < gap + 4 * line) return;
+    const char* resolution = kResNames[g_common.res];
+    if (auto* feature = find_feature("internal-resolution")) {
+        if (!feature->enabled) resolution = "Native";
+        else if (auto* option = feature->option("resolution")) {
+            for (const auto& choice : option->choices)
+                if (choice.value == option->value) resolution = choice.label.c_str();
+        }
+    }
+    const float height = ImGui::CalcTextSize(resolution, nullptr, false, available.x).y;
+    if (available.y < 2 * gap + 3 * line + height) return;
+    ImGui::Spacing();
+    ImGui::TextColored(kMuted, "VIDEO SETTINGS");
+    ImGui::TextUnformatted(kRendererNames[g_common.renderer]);
+    ImGui::TextWrapped("%s", resolution);
+    ImGui::TextUnformatted(g_common.lock_30fps ? "30 FPS lock on" : "30 FPS lock off");
 }
 
 static bool remove_build_cache_path(const fs::path& path, std::string& error) {
@@ -1882,6 +2067,7 @@ static void draw_invalidate_build_modal() {
             g_invalidate_game = -1;
             g_launch = game;
             g_own_launcher = true;
+            g_rebuild_requested = true;
             ImGui::CloseCurrentPopup();
         } else {
             g_invalidate_error = error;
@@ -1913,8 +2099,49 @@ static void launch_icon(ImDrawList* draw, ImVec2 c, bool setup) {
     }
 }
 
-static bool launch_game(int g, bool own_launcher) {
-    sync_selected_game_sidecars(g);
+// One-use markers carry only the selected title. A child never accepts an
+// executable path from its caller and Play cannot inherit a return request.
+static bool set_launch_marker(const char* name, const char* value) {
+#ifdef _WIN32
+    return _putenv_s(name, value ? value : "") == 0;
+#else
+    return (value ? setenv(name, value, 1) : unsetenv(name)) == 0;
+#endif
+}
+
+static std::string take_launch_marker(const char* name) {
+    const auto* value = std::getenv(name);
+    if (!value) return {};
+    std::string id = value;
+    set_launch_marker(name, nullptr);
+    return id;
+}
+
+static bool start_sibling(const char* name, std::vector<std::string> args) {
+    auto exe = AcPacks::user_dir(g_exe_dir) / name;
+#ifdef _WIN32
+    exe += ".exe";
+#endif
+    const std::string e = exe.u8string();
+    args.insert(args.begin(), e);
+    std::vector<char*> child;
+    for (auto& arg : args) child.push_back(arg.data());
+    child.push_back(nullptr);
+#ifdef _WIN32
+    // SDL quotes each Windows argument, including paths with spaces.
+    SDL_Process* process = SDL_CreateProcess(child.data(), false);
+    if (!process) return false;
+    SDL_DestroyProcess(process);
+    return true;
+#else
+    execv(e.c_str(), child.data());
+    return false;
+#endif
+}
+
+static bool launch_game(int g, bool own_launcher, bool update) {
+    const bool open_title = own_launcher && !single_title && !g_rebuild_requested;
+    if (update || !open_title) sync_selected_game_sidecars(g, update);
     // Only the selected single-player child inherits this setting.
     const auto& profile = AcCheats::profiles[g];
     const unsigned mask = (g_cheats[g] & AcCheats::Enabled) ? g_cheats[g] & profile.allowed : 0;
@@ -1926,35 +2153,29 @@ static bool launch_game(int g, bool own_launcher) {
     const auto pack = game_pack_folder(g);
     const auto soundtrack = (pack / "music").u8string();
     const auto choice = std::string(profile.serial) + ":" + std::to_string(mask);
+    // An external launcher can already have supplied these settings. Avoid
+    // seeding stale defaults when the hub is opening an editable title UI.
+    const auto set_default = [open_title](const char* name, const char* value) {
+        if (open_title || std::getenv(name)) return true;
 #ifdef _WIN32
-    if (_putenv_s("AC1_MISSION_CACHE",g_common.mission_cache == 3 ? "combat" :
-                  g_common.mission_cache == 2 ? "load" : g_common.mission_cache == 1 ? "full" : "quick") ||
-        _putenv_s("AC1_LOCK_30FPS",g_common.lock_30fps?"1":"0") ||
-        _putenv_s("AC1_CAMERA_STEP",camera.c_str()) ||
-        _putenv_s("AC1_NATIVE_ANALOG",analog?"1":"0") ||
-        _putenv_s("AC1_HARD_LOCK",hard_lock?"1":"0")) return false;
-    if (_putenv_s("AC1_MUSIC_DIR", soundtrack.c_str()) != 0) return false;
-    if (_putenv_s("AC1_MUSIC", music.c_str()) != 0) return false;
-    if (_putenv_s("AC1_UNDUB", undub.c_str()) != 0) return false;
-    if (_putenv_s("AC1_CHEATS", choice.c_str()) != 0) return false;
+        return _putenv_s(name, value) == 0;
 #else
-    if (setenv("AC1_MISSION_CACHE",g_common.mission_cache == 3 ? "combat" :
-                       g_common.mission_cache == 2 ? "load" : g_common.mission_cache == 1 ? "full" : "quick",1)) return false;
-    if (setenv("AC1_LOCK_30FPS",g_common.lock_30fps?"1":"0",1) ||
-        setenv("AC1_CAMERA_STEP",camera.c_str(),1) ||
-        setenv("AC1_NATIVE_ANALOG",analog?"1":"0",1) ||
-        setenv("AC1_HARD_LOCK",hard_lock?"1":"0",1)) return false;
-    if (setenv("AC1_MUSIC_DIR", soundtrack.c_str(), 1) != 0) return false;
-    if (setenv("AC1_MUSIC", music.c_str(), 1) != 0) return false;
-    if (setenv("AC1_UNDUB", undub.c_str(), 1) != 0) return false;
-    if (setenv("AC1_CHEATS", choice.c_str(), 1) != 0) return false;
+        return setenv(name, value, 0) == 0;
 #endif
-    const fs::path exe = AcPacks::user_dir(g_exe_dir) / (std::string(kGames[g].exe)
-#ifdef _WIN32
-                                      + ".exe"
-#endif
-    );
-    const std::string e = exe.string();
+    };
+    const auto* mode = AcTitle::cache_modes[g_common.mission_cache].value;
+    // A deliberate choice before Set Up wins for this build. Otherwise
+    // preserve the caller's environment, including ordinary Play and tools.
+    if (g_setup_once && g_cache_chosen && !set_launch_marker("AC1_MISSION_CACHE", mode)) return false;
+    if (!set_default("AC1_MISSION_CACHE", mode) ||
+        !set_default("AC1_LOCK_30FPS", g_common.lock_30fps ? "1" : "0") ||
+        !set_default("AC1_CAMERA_STEP", camera.c_str()) ||
+        !set_default("AC1_NATIVE_ANALOG", analog ? "1" : "0") ||
+        !set_default("AC1_HARD_LOCK", hard_lock ? "1" : "0") ||
+        !set_default("AC1_MUSIC_DIR", soundtrack.c_str()) ||
+        !set_default("AC1_MUSIC", music.c_str()) ||
+        !set_default("AC1_UNDUB", undub.c_str()) ||
+        !set_default("AC1_CHEATS", choice.c_str())) return false;
     const fs::path game_config = config_dir(g) / "game.toml";
     const std::string game_arg = game_config.string();
     GameState& state = g_state[g];
@@ -1964,54 +2185,31 @@ static bool launch_game(int g, bool own_launcher) {
         ? std::string(state.edit[(size_t)selected].data()) : std::string();
     // The runtime settings parser accepts only 1x through 5x. Higher
     // requests use its process-local override, respecting an explicit one.
-    if (g_common.ff_speed > 5 && !std::getenv("PSX_FAST_FORWARD_SPEED")) {
-        const auto speed = std::to_string(g_common.ff_speed);
-#ifdef _WIN32
-        if (_putenv_s("PSX_FAST_FORWARD_SPEED", speed.c_str()) != 0) return false;
-#else
-        if (setenv("PSX_FAST_FORWARD_SPEED", speed.c_str(), 0) != 0) return false;
-#endif
-    }
+    if (g_common.ff_speed > 5 &&
+        !set_default("PSX_FAST_FORWARD_SPEED", std::to_string(g_common.ff_speed).c_str())) return false;
     // Keep project discovery and relative output inside the selected package.
     std::error_code ec;
     if (fs::is_regular_file(g_exe_dir / "setup-files.json", ec)) {
         fs::current_path(g_exe_dir, ec);
         if (ec) return false;
     }
-#ifdef AC1_TITLE_LAUNCHER
-    // Leave the original disc verifier, card editor and low-level options reachable.
-#ifdef _WIN32
-    if (own_launcher && _putenv_s("AC1_DISC_TOOLS", "1") != 0) return false;
-#else
-    if (own_launcher && setenv("AC1_DISC_TOOLS", "1", 1) != 0) return false;
-#endif
-#endif
-    const char* flag = own_launcher ? "--launcher" : "--no-launcher";
-#ifdef _WIN32
-    if (!disc_arg.empty()) {
-        const char* args[] = {e.c_str(), flag, "--game", game_arg.c_str(),
-                              "--disc", disc_arg.c_str(), nullptr};
-        if (_spawnv(_P_NOWAIT, e.c_str(), args) < 0) return false;
-    } else {
-        const char* args[] = {e.c_str(), flag, "--game", game_arg.c_str(), nullptr};
-        if (_spawnv(_P_NOWAIT, e.c_str(), args) < 0) return false;
+    // Generated players also have an older, separately seeded profile.
+    // An unchanged direct start there should keep using that profile.
+    if (!own_launcher && (update || !g_product_profile) &&
+        fs::is_regular_file(g_exe_dir / "settings.toml", ec) &&
+        !set_default("AC1_ACTIVE_PROFILE", "1")) return false;
+    // Explicit tools and rebuilds must not open the same title UI again.
+    if (own_launcher && (single_title || g_rebuild_requested) &&
+        !set_default("AC1_DISC_TOOLS", "1")) return false;
+
+    // The yellow Set Up action alone requests automatic generation. Opening
+    // a game's launcher or its disc tools must always leave the user in control.
+    if (g_setup_once && !own_launcher && !disc_arg.empty() && needs_first_run(g)) {
+        if (!set_launch_marker("AC1_SETUP_ONCE", kGames[g].id)) return false;
     }
-    std::exit(0);
-#else
-    if (!disc_arg.empty()) {
-        char* args[] = {const_cast<char*>(e.c_str()), const_cast<char*>(flag),
-                        const_cast<char*>("--game"), const_cast<char*>(game_arg.c_str()),
-                        const_cast<char*>("--disc"), const_cast<char*>(disc_arg.c_str()),
-                        nullptr};
-        execv(e.c_str(), args);
-    } else {
-        char* args[] = {const_cast<char*>(e.c_str()), const_cast<char*>(flag),
-                        const_cast<char*>("--game"), const_cast<char*>(game_arg.c_str()),
-                        nullptr};
-        execv(e.c_str(), args);
-    }
-    return false;
-#endif
+    if ((open_title || (g_setup_once && (!single_title || g_back_to_hub))) &&
+        !set_launch_marker("AC1_RETURN_TO_HUB", kGames[g].id)) return false;
+    return start_sibling(kGames[g].exe, g_title_launch.child(own_launcher, game_arg, disc_arg));
 }
 
 static void apply_style(bool light) {
@@ -2093,7 +2291,7 @@ static void set_window_icon(SDL_Window* win) {
     stbi_image_free(px);
 }
 
-static void load_launcher_settings(int argc, char** argv, int selected) {
+static void load_launcher_settings() {
     std::error_code ec;
     for (const auto& dir : {AcPacks::user_dir(g_exe_dir) / "mods/installed",
                             AcPacks::user_dir(g_exe_dir) / "saves", g_exe_dir / "undub"}) {
@@ -2128,21 +2326,58 @@ static void load_launcher_settings(int argc, char** argv, int selected) {
     reset_padmap();
     reset_hotkeys();
     load_hub();
-    if (single_title) {
-        auto& game = g_state[selected];
-        for (int i = 1; i + 1 < argc; ++i) {
-            if (std::strcmp(argv[i], "--disc") != 0) continue;
-            const auto disc = fs::absolute(argv[++i], ec).lexically_normal();
-            if (ec) continue;
-            int slot = std::clamp(game.boot, 1, (int)game.edit.size()) - 1;
-            for (size_t j = 0; j < game.edit.size(); ++j) {
-                if (fs::equivalent(disc, game.edit[j].data(), ec)) slot = (int)j;
-            }
-            game.boot = slot + 1;
-            set_buf(game.edit[slot].data(), disc.string());
-        }
-    }
+    last_hub_state = hub_state();
     load_mod_features();
+}
+
+// Run-specific overrides should be visible without making them permanent
+// preferences when the user saves an unrelated change.
+static void show_title_options(int selected) {
+    const auto renderer = g_title_launch.option("--renderer");
+    if (renderer == "software") g_common.renderer = 0;
+    else if (renderer == "opengl") g_common.renderer = 1;
+    else if (renderer == "vulkan") g_common.renderer = 2;
+    if (const char* cap = std::getenv("AC1_LOCK_30FPS")) {
+        if (!std::strcmp(cap, "0")) g_common.lock_30fps = 0;
+        if (!std::strcmp(cap, "1")) g_common.lock_30fps = 1;
+    }
+    if (const char* speed = std::getenv("PSX_FAST_FORWARD_SPEED")) {
+        // A valid override produces the same result for any saved preference.
+        const double value = psx_fast_forward_target(1.0, speed);
+        if (value == psx_fast_forward_target(5.0, speed)) g_launch_speed = value;
+    }
+    if (const char* lock = std::getenv("AC1_HARD_LOCK"); lock && *lock)
+        g_common.hard_lock = !std::strcmp(lock, "1");
+    if (const char* analog = std::getenv("AC1_NATIVE_ANALOG")) {
+        g_launch_analog = !std::strcmp(analog, "1");
+        g_common.native_analog = g_launch_analog;
+    }
+    if (const char* step = std::getenv("AC1_CAMERA_STEP"); selected == 0 && step)
+        g_common.camera_step = *step >= '0' && *step <= '4' && !step[1] ? *step - '0' : 0;
+    if (const char* low = std::getenv("PSX_LOW_LATENCY_INPUT")) g_common.lowlat = std::atoi(low) != 0;
+    if (const char* sync = std::getenv("PSX_VSYNC")) {
+        const int interval = std::atoi(sync);
+        if (interval >= -1 && interval <= 1) g_common.vsync = interval == -1 ? 2 : interval;
+    }
+    if (const char* cheats = std::getenv("AC1_CHEATS")) {
+        const auto* id = AcCheats::profiles[selected].serial;
+        AcCheats::Session request;
+        request.start(id, id, cheats, false);
+        g_cheats[selected] = request.flags ? request.flags | AcCheats::Enabled : 0;
+    }
+    const auto bios = g_title_launch.option("--bios");
+    const auto cards = g_title_launch.option("--memcard-dir");
+    if (!bios.empty()) set_buf(g_common.bios, bios);
+    if (!cards.empty()) set_buf(g_common.memcard_dir, cards);
+    if (!g_title_launch.disc.empty()) {
+        std::error_code ec;
+        auto& game = g_state[selected];
+        int slot = std::clamp(game.boot, 1, (int)game.edit.size()) - 1;
+        for (size_t j = 0; j < game.edit.size(); ++j)
+            if (fs::equivalent(g_title_launch.disc, game.edit[j].data(), ec)) slot = (int)j;
+        game.boot = slot + 1;
+        set_buf(game.edit[slot].data(), g_title_launch.disc);
+    }
 }
 
 // RecompLauncher owns updates and the process lifetime. Run the packaged
@@ -2169,27 +2404,108 @@ static int managed_main(int argc, char** argv) {
     return waited ? result : 1;
 }
 
+// One window and one set of panels for the hub, a standalone title and
+// generation. The setup host supplies a poller instead of opening a dashboard.
+static int run_launcher(int argc, char** argv, int selected, AcTitleSetup* job);
+
 #ifdef AC1_TITLE_LAUNCHER
-int ac_title_launcher(int argc, char** argv, const fs::path& exe) {
-    int selected = 0;
-    while (selected < kGameCount && exe.stem() != kGames[selected].exe) ++selected;
-    if (selected == kGameCount) return -1;
-    const auto root = AcPacks::project(exe.parent_path());
-    // Preserve custom game configs and CLI arguments for the runtime launcher.
-    for (int i = 1; i < argc; ++i) {
-        if (!std::strcmp(argv[i], "--launcher")) continue;
-        if (i + 1 >= argc) return -1;
-        if (!std::strcmp(argv[i], "--game")) {
-            std::error_code error;
-            if (!fs::equivalent(argv[++i], root / kGames[selected].config_rel / "game.toml", error))
-                return -1;
-        } else if (!std::strcmp(argv[i], "--disc")) {
-            ++i;
-        } else return -1;
+static fs::path title_bin;
+static int setup_game = -1;
+
+// An outside profile may have no launcher.ini at all. Use the runtime's
+// own parser and only overlay fields that the caller actually specified.
+static void load_player_preferences(const PSXRecompV4::UserSettings& us) {
+    auto& c = g_common;
+    if (us.has_renderer) c.renderer = std::clamp(us.renderer, 0, 2);
+    if (us.has_window_width) {
+        for (int i = 0; i < (int)std::size(kWindowW); ++i)
+            if (us.window_width == kWindowW[i]) c.window = i;
     }
+    if (us.has_fullscreen) c.fullscreen = std::clamp(us.fullscreen, 0, 2);
+    if (us.has_aspect_ratio) {
+        if (us.aspect_num == 4 && us.aspect_den == 3) c.aspect = 0;
+        if (us.aspect_num == 16 && us.aspect_den == 9) c.aspect = 1;
+        if (us.aspect_num == 21 && us.aspect_den == 9) c.aspect = 2;
+    }
+    if (us.has_vsync) c.vsync = us.vsync == -1 ? 2 : std::clamp(us.vsync, 0, 2);
+    if (us.has_frame_interpolation) c.interp = us.frame_interpolation;
+    if (us.has_dynamic_frame_skip) c.dynamic_frame_skip = us.dynamic_frame_skip;
+    if (us.has_low_latency_input) c.lowlat = us.low_latency_input;
+    if (us.has_volume) c.volume = std::clamp(us.volume, 0, 100);
+    if (us.has_fast_forward_audio) c.ff_audio = us.fast_forward_audio;
+    if (us.has_fast_boot) c.fastboot = us.fast_boot;
+    if (us.has_auto_skip_fmv) c.skipfmv = us.auto_skip_fmv;
+    if (us.has_bios_hle) c.bioshle = us.bios_hle;
+    if (us.has_bios_path) set_buf(c.bios, us.bios_path.string());
+    if (us.has_memcard_dir) set_buf(c.memcard_dir, us.memcard_dir.string());
+    if (us.has_memcard1_enabled) c.card1 = us.memcard1_enabled;
+    if (us.has_memcard2_enabled) c.card2 = us.memcard2_enabled;
+    if (us.has_hard_lock) c.hard_lock = us.hard_lock;
+    if (us.has_dual_analog_buttons) c.dual = us.dual_analog_buttons;
+    if (us.has_dual_analog_duplicate_face) c.dual_dup = us.dual_analog_duplicate_face;
+}
+
+// Validate the actual setup input before considering a remembered image
+// or the runtime's normalized mount path (a BIN can have a companion CUE).
+extern "C" const char* ac_title_setup_image() {
+    return g_setup_once ? g_title_launch.disc.c_str() : nullptr;
+}
+
+// Consume once even on failure. Null means manual, empty means invalid.
+extern "C" const char* ac_title_take_setup_request(const char* initial, const char* selected) {
+    if (!g_setup_once) return nullptr;
+    g_setup_once = false;
+    if (!g_title_launch.matches_setup_disc(initial, selected)) return "";
+    const char* mode = std::getenv("AC1_MISSION_CACHE");
+    return AcTitle::cache_modes[mode ? AcTitle::cache_mode(mode) : 3].label;
+}
+
+int ac_title_launcher(int argc, char** argv, const char* game_config, const fs::path& bin) {
+    const auto setup = take_launch_marker("AC1_SETUP_ONCE");
+    // Bind identity to the compiled target, even for renamed executables.
+    const auto config = fs::path(game_config);
+    int selected = 0;
+    while (selected < kGameCount && config.parent_path() != kGames[selected].config_rel) ++selected;
+    if (selected == kGameCount) return -1;
+    title_bin = bin;
+    const char* force = std::getenv(selected == 0 ? "AC1_FORCE_SETUP" :
+                                    selected == 1 ? "ACPP_FORCE_SETUP" : "ACMOA_FORCE_SETUP");
+    if (force && *force && *force != '0') return -1;
+    if (!g_title_launch.parse(argc, argv, AcPacks::project(bin) / config)) {
+        // Only a hub-style --no-launcher invocation with a named disc can
+        // request the first-run worker. Managed launches have their own setup.
+        g_setup_once = setup == kGames[selected].id && argc > 1 &&
+                       !std::strcmp(argv[1], "--no-launcher") &&
+                       !g_title_launch.disc.empty() && !std::getenv("RECOMPLAUNCHER") &&
+                       !std::getenv("RECOMPLAUNCHER_DATA");
+        if (g_setup_once) setup_game = selected;
+        return -1;
+    }
+    if (g_title_launch.disc.size() >= kPathCap) return -1;
+    return run_launcher(argc, argv, selected, nullptr);
+}
+
+extern "C" void ac_title_run_setup(AcTitleSetup* job) {
+    if (setup_game < 0 || !job || !job->poll) return;
+    const int game = setup_game;
+    setup_game = -1;
+    run_launcher(0, nullptr, game, job);
+}
 #else
 int main(int argc, char** argv) {
-    int selected = 0;
+    take_launch_marker("AC1_SETUP_ONCE");  // An inherited request cannot turn Play into setup.
+    return run_launcher(argc, argv, 0, nullptr);
+}
+#endif
+
+static int run_launcher(int argc, char** argv, int selected, AcTitleSetup* job) {
+#ifdef AC1_TITLE_LAUNCHER
+    std::error_code profile_error;
+    g_product_profile = title_bin.filename() == "build-release" &&
+                        fs::is_regular_file(title_bin / "settings.toml", profile_error);
+    const auto settings = PSXRecompV4::load_user_settings(title_bin / "settings.toml");
+    if (!job && !g_title_launch.explicit_launcher && settings.has_skip_launcher && settings.skip_launcher)
+        return -1;
 #endif
     const char* base = SDL_GetBasePath();
     g_exe_dir = base ? fs::path(base) : fs::current_path();
@@ -2198,6 +2514,24 @@ int main(int argc, char** argv) {
 #ifdef __linux__
     if (g_exe_dir.filename() == "runtime") ac_linux_toolchain(g_exe_dir);
 #endif
+    g_back_to_hub = single_title &&
+        take_launch_marker("AC1_RETURN_TO_HUB") == kGames[selected].id;
+    bool returned = false;
+    if (!single_title && argc == 1) {
+        auto previous = take_launch_marker("AC1_HUB_SELECTED");
+        // Both Unity players supply these two values on Return to launcher.
+        // A direct hub invocation should ignore an unrelated AC1_TITLE.
+        if (!take_launch_marker("AC1_RETURN_FILE").empty()) {
+            auto played = take_launch_marker("AC1_TITLE");
+            if (previous.empty()) previous = played;
+        }
+        for (int game = 0; game < kGameCount; ++game) {
+            if (previous != kGames[game].id) continue;
+            selected = game;
+            returned = true;
+            break;
+        }
+    }
     const char* managed = std::getenv("RECOMPLAUNCHER_DATA");
     const bool local_editor = !single_title && argc == 3 && !std::strcmp(argv[1], "--edit-local-mods");
     if (!single_title && managed && *managed && !local_editor) return managed_main(argc, argv);
@@ -2207,7 +2541,28 @@ int main(int argc, char** argv) {
         g_root = managed && *managed ? fs::u8path(managed) : AcPacks::user_dir(g_exe_dir);
         if (!g_root.is_absolute()) return 1;
     } else {
-        load_launcher_settings(argc, argv, selected);
+        load_launcher_settings();
+#ifdef AC1_TITLE_LAUNCHER
+        const auto title = PSXRecompV4::load_user_settings(settings_path(selected));
+        load_player_preferences(title);
+        load_player_preferences(settings);
+        // A shared profile may have another game's disc. Accept its path
+        // only if it matches this roster. A stored disc index wins over a path.
+        auto& game = g_state[selected];
+        const auto& disc = title.has_disc_index || title.has_disc_path ? title : settings;
+        if (disc.has_disc_index && disc.disc_index > 0 && disc.disc_index <= (int)game.edit.size())
+            game.boot = disc.disc_index;
+        if (disc.has_disc_path && !disc.disc_path.empty()) {
+            const auto path = disc.disc_path.is_absolute() ? disc.disc_path : g_exe_dir / disc.disc_path;
+            if (!disc.has_disc_index) {
+                for (size_t i = 0; i < game.edit.size(); ++i)
+                    if (fs::equivalent(path, game.edit[i].data(), profile_error)) game.boot = int(i) + 1;
+            }
+            const int slot = std::clamp(game.boot, 1, int(game.edit.size())) - 1;
+            if (title.has_disc_path && (!game.multi() || !game.edit[slot][0]))
+                set_buf(game.edit[slot].data(), path.string());
+        }
+#endif
     }
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
@@ -2269,12 +2624,65 @@ int main(int argc, char** argv) {
     int brand_w = 0, brand_h = 0;
     const GLuint brand = load_texture(g_exe_dir / "assets/ac1.png", &brand_w, &brand_h);
 
-    const auto apply_settings = [&] {
-        if (single_title) apply_to_game(selected);
-        else for (int g = 0; g < kGameCount; ++g) apply_to_game(g);
+    const auto preferences = g_common;
+    const auto roster = g_state[selected];
+    const auto saved_cheats = g_cheats[selected];
+    if (single_title) show_title_options(selected);
+    if (const char* mode = std::getenv("AC1_MISSION_CACHE"))
+        g_common.mission_cache = g_launch_cache = AcTitle::cache_mode(mode);
+    const auto shown_cheats = g_cheats[selected];
+    const auto shown = g_common;
+    const auto shown_roster = g_state[selected];
+    const auto initial_settings = local_editor ? std::string() : hub_state();
+    const auto feature_values = [] {
+        std::vector<std::string> values;
+        for (const auto& f : g_mod_features) {
+            values.push_back(f.enabled ? "1" : "0");
+            for (const auto& opt : f.options) values.push_back(opt.value);
+            for (const auto& res : f.resources) values.push_back(res.path);
+        }
+        return values;
     };
+    const auto initial_features = feature_values();
+    bool update_sidecars = false;
+    const auto apply_settings = [&] {
+        update_sidecars = true;
+        if (!single_title) {
+            const int active = g_common.mission_cache;
+            if (!g_cache_chosen) g_common.mission_cache = preferences.mission_cache;
+            save_hub();
+            g_common.mission_cache = active;
+            for (int g = 0; g < kGameCount; ++g) apply_to_game(g);
+            return;
+        }
+        const auto current = g_common;
+        auto& game = g_state[selected];
+        const auto current_game = game;
+        const auto current_cheats = g_cheats[selected];
+        if (current_cheats == shown_cheats) g_cheats[selected] = saved_cheats;
+        for (auto field : {&CommonSettings::renderer, &CommonSettings::lock_30fps,
+                           &CommonSettings::mission_cache, &CommonSettings::hard_lock,
+                           &CommonSettings::native_analog, &CommonSettings::camera_step,
+                           &CommonSettings::lowlat, &CommonSettings::vsync})
+            if (current.*field == shown.*field) g_common.*field = preferences.*field;
+        if (!std::strcmp(current.bios, shown.bios)) set_buf(g_common.bios, preferences.bios);
+        if (!std::strcmp(current.memcard_dir, shown.memcard_dir))
+            set_buf(g_common.memcard_dir, preferences.memcard_dir);
+        if (game.boot == shown_roster.boot) game.boot = roster.boot;
+        for (size_t i = 0; i < game.edit.size(); ++i)
+            if (game.edit[i] == shown_roster.edit[i]) game.edit[i] = roster.edit[i];
+        save_hub();
+        apply_to_game(selected);
+        g_cheats[selected] = current_cheats;
+        g_common = current;
+        game = current_game;
+    };
+    // Keep AC_HUB_TAB values stable, including optional platform tabs.
+    constexpr int tab_count = 9;
+    int mod_list_game = -1;
     int active_tab = 0;
     int first_tab = std::getenv("AC_HUB_TAB") ? std::atoi(std::getenv("AC_HUB_TAB")) : -1;
+    if (returned) first_tab = 0;
     bool initial_focus = true;
     bool running = true;
     LocalModMenu local_mods;
@@ -2292,6 +2700,15 @@ int main(int argc, char** argv) {
     auto local_result = LocalModMenu::Result::Cancel;
     refresh_pads();
     while (running && g_launch < 0) {
+        if (job) {
+            // Load the roster and open the real window first. The worker
+            // rewrites game.toml, so never re-read it on a progress frame.
+            if (job->initial)
+                std::fprintf(stderr, "[launcher] Tabbed setup for %s\n", kGames[selected].id);
+            job->poll(job);
+            g_setup_busy = job->busy != 0;
+            if (job->ready) break;
+        }
 #ifdef AC1_RETROACHIEVEMENTS
         Achievements::pump();
 #endif
@@ -2398,8 +2815,15 @@ int main(int argc, char** argv) {
                 continue;
             }
             ImGui_ImplSDL3_ProcessEvent(&ev);
-            if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) running = false;
+            if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+                // The preparation thread owns a borrowed model through the
+                // chained rebuild. Never unwind that stack while it is live.
+                if (g_setup_busy) continue;
+                running = false;
+                break;
+            }
         }
+        if (!running) break;
         if (pads_changed) refresh_pads();
         if (g_hot_capture >= 0 && SDL_GetTicks() / 1000.0 - g_hot_t0 >= kCaptureSecs) {
             if (g_hot_col == 1) {
@@ -2434,8 +2858,7 @@ int main(int argc, char** argv) {
                          int(pressed(ImGuiKey_F1, ImGuiKey_GamepadL1));
         if (step && !editing_mods) {
             do {
-                active_tab = (active_tab + step + 8) % 8;
-                if (single_title && selected != 0 && active_tab == 6) continue;
+                active_tab = (active_tab + step + tab_count) % tab_count;
 #if !defined(__linux__) && !defined(_WIN32)
                 if (active_tab == 6) continue;
 #endif
@@ -2467,6 +2890,7 @@ int main(int argc, char** argv) {
                 if (local_editor) running = false;
                 else {
                     editing_mods = false;
+                    mod_list_game = -1;  // Drop cancelled edits and pick up any new installations.
                     first_tab = active_tab;
                 }
             }
@@ -2477,6 +2901,13 @@ int main(int argc, char** argv) {
             if (!(SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS)) SDL_Delay(45);
             continue;
         }
+
+        // Let a narrow single-game window use the full width for its settings.
+        const float games_width = 230.0f * g_ui;
+        const bool show_games = !single_title ||
+            ImGui::GetContentRegionAvail().x >= games_width + ImGui::GetStyle().ItemSpacing.x + kTwoPanelWidth * g_ui;
+        const int header_game = selected;
+        const bool title_setup = job || needs_first_run(header_game);
 
         // Header: brand mark, title, subtitle, cyan rule.
         {
@@ -2499,9 +2930,14 @@ int main(int argc, char** argv) {
             ImGui::SetCursorScreenPos(ImVec2(tx, p.y + 28 * g_ui));
             ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
             ImGui::TextUnformatted("PLAYSTATION");
-            const char* hints = single_title
-                ? "F1/F2 or LB/RB  Tabs     Esc or B  Back to tabs     F5 or Start  Focus Play"
-                : "F1/F2 or LB/RB  Tabs     Esc or B  Games     F5 or Start  Focus Play";
+            char hints[128];
+            if (g_setup_busy)
+                std::snprintf(hints, sizeof(hints), "F1/F2 or LB/RB  Tabs     Setup in progress");
+            else
+                std::snprintf(hints, sizeof(hints),
+                              "F1/F2 or LB/RB  Tabs     Esc or B  %s     F5 or Start  Focus %s",
+                              !show_games ? "Back to tabs" : single_title ? "Game" : "Games",
+                              title_setup ? "Set Up" : "Play");
             const float hint_x = left - ImGui::CalcTextSize(hints).x - ImGui::GetStyle().ItemSpacing.x;
             if (hint_x > tx + 160 * g_ui) {
                 ImGui::SameLine(hint_x);
@@ -2546,28 +2982,37 @@ int main(int argc, char** argv) {
             ImGui::Dummy(ImVec2(0, 12 * g_ui));
         }
 
-        const float footer = 76.0f * g_ui;
+        const float footer = (job ? 139.0f : 76.0f) * g_ui;
         bool focus_tab = back || (initial_focus && first_tab < 0);
-        if (!single_title) {
-            ImGui::BeginChild("games", ImVec2(230.0f * g_ui, -footer), ImGuiChildFlags_NavFlattened);
+        if (show_games) {
+            ImGui::BeginChild("games", ImVec2(games_width, -footer), ImGuiChildFlags_NavFlattened);
             ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
             focus_tab = ImGui::IsWindowFocused() &&
                                    pressed(ImGuiKey_RightArrow, ImGuiKey_GamepadDpadRight);
-            ImGui::TextUnformatted("SELECT GAME");
+            ImGui::TextUnformatted(single_title ? "CURRENT GAME" : "SELECT GAME");
             ImGui::PopStyleColor();
             ImGui::Spacing();
             for (int g = 0; g < kGameCount; ++g) {
+                if (single_title && g != selected) continue;
                 const ImVec2 p = ImGui::GetCursorScreenPos();
                 const float h = ImGui::GetFrameHeight() * 1.6f;
                 // Keep the focus rectangle inside the child. ImGui clears gamepad
                 // focus on movement if a full-width selectable extends past its edge.
                 if (ImGui::Selectable(kGames[g].title, selected == g,
-                                      ImGuiSelectableFlags_NoPadWithHalfSpacing, ImVec2(0, h)))
-                    selected = g;
-                if (g == selected && (initial_focus || back)) focus_menu_item();
+                                      ImGuiSelectableFlags_NoPadWithHalfSpacing, ImVec2(0, h))) {
+                    if (single_title) first_tab = 0;
+                    else selected = g;
+                }
+                if (g == selected && (initial_focus || back)) {
+                    // Override ImGui's pending first-row selection before moving
+                    // focus into the child, so Enter keeps the returning title.
+                    if (initial_focus) ImGui::SetItemDefaultFocus();
+                    focus_menu_item();
+                }
                 if (selected == g)
                     ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + 3 * g_ui, p.y + h), u32(kAmber));
             }
+            if (single_title) title_summary(selected, title_setup);
             ImGui::EndChild();
 
             ImGui::SameLine();
@@ -2589,7 +3034,7 @@ int main(int argc, char** argv) {
             if (tab("Game", 0)) {
                 ImGui::BeginChild("tab_game", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
                 g_row_x = ImGui::GetContentRegionAvail().x * 0.48f;
-                ImGui::BeginDisabled(linking);
+                ImGui::BeginDisabled(linking || g_setup_busy);
                 panel_game(selected);
                 const float mod_width = ImGui::CalcTextSize("Local Mods").x + 2 * ImGui::GetStyle().FramePadding.x;
                 if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + mod_width <=
@@ -2603,6 +3048,8 @@ int main(int argc, char** argv) {
                 ImGui::EndTabItem();
             }
             if (tab("Video", 1)) {
+                const char* movie_tab = ImGui::GetContentRegionAvail().x < 700 * g_ui
+                    ? "FMVs###video_fmvs" : "Custom FMVs###video_fmvs";
                 if (ImGui::BeginTabBar("video", ImGuiTabBarFlags_FittingPolicyScroll)) {
                     if (ImGui::BeginTabItem("Display")) {
                         enter_menu_panel(down);
@@ -2625,12 +3072,16 @@ int main(int argc, char** argv) {
                     };
                     if (media_tab("Textures & Bezels", ModEntry::Textures)) {
                         enter_menu_panel(down);
+                        ImGui::BeginDisabled(g_setup_busy);
                         two_panels([&] { if (texture_controls(selected, mod_return)) open_local_mods(); }, bezel_controls);
+                        ImGui::EndDisabled();
                         ImGui::EndTabItem();
                     }
-                    if (media_tab("Custom FMVs", ModEntry::Movies)) {
+                    if (media_tab(movie_tab, ModEntry::Movies)) {
                         enter_menu_panel(down);
+                        ImGui::BeginDisabled(g_setup_busy);
                         two_panels([&] { if (fmv_controls(selected, mod_return)) open_local_mods(); }, [&] { fmv_dump_controls(selected); });
+                        ImGui::EndDisabled();
                         ImGui::EndTabItem();
                     }
                     ImGui::EndTabBar();
@@ -2698,7 +3149,11 @@ int main(int argc, char** argv) {
                 if (ImGui::BeginTabBar("system", ImGuiTabBarFlags_FittingPolicyScroll)) {
                     if (ImGui::BeginTabItem("General & Undub")) {
                         enter_menu_panel(down);
-                        two_panels([&] { panel_system(selected); }, [&] { undub_controls(selected); });
+                        two_panels([&] { panel_system(selected); }, [&] {
+                            ImGui::BeginDisabled(g_setup_busy);
+                            undub_controls(selected);
+                            ImGui::EndDisabled();
+                        });
                         ImGui::EndTabItem();
                     }
                     if (ImGui::BeginTabItem("Saves & Speed")) {
@@ -2711,10 +3166,12 @@ int main(int argc, char** argv) {
                 ImGui::EndTabItem();
             }
 #if defined(__linux__) || defined(_WIN32)
-            if ((!single_title || selected == 0) && tab("Link VS", 6)) {
+            if (tab("Link VS", 6)) {
                 link_tab = true;
                 panel_begin("p_link", ImGui::GetContentRegionAvail().x);
+                ImGui::BeginDisabled(g_setup_busy);
                 LinkVS::panel(selected);
+                ImGui::EndDisabled();
                 ImGui::EndChild();
                 ImGui::EndTabItem();
             }
@@ -2727,6 +3184,45 @@ int main(int argc, char** argv) {
                 ImGui::EndTabItem();
             }
 #endif
+            if (tab("Mods", 8)) {
+                // No filesystem polling or store requests while the tab is idle.
+                if (mod_list_game != selected) {
+                    local_mods.load(selected);
+                    mod_list_game = selected;
+                }
+                ImGui::BeginDisabled(linking || g_setup_busy);
+                two_panels([&] {
+                    heading("MOD", "MANAGE MODS");
+                    ImGui::TextWrapped("%s", kGames[selected].title);
+                    if (mod_entry_button("Local Mods", ModEntry::Manage, mod_return)) open_local_mods();
+                    ImGui::SameLine();
+                    if (ImGui::Button("Refresh")) local_mods.load(selected);
+                    if (local_mods.managed) {
+                        note("Use RecompLauncher to install, update or remove mods.");
+                    } else {
+                        ImGui::Spacing();
+                        if (mod_entry_button("GameBanana", ModEntry::Catalog, mod_return)) {
+                            open_local_mods();
+                            local_mods.store.catalog(1);
+                        }
+                        if (ImGui::GetContentRegionAvail().x > 285 * g_ui) ImGui::SameLine();
+                        if (mod_entry_button("Install ZIP...", ModEntry::Install, mod_return)) {
+                            local_mods.store.message.clear();
+                            local_mods.store.local(local_mods.folder(), AcCheats::profiles[selected].serial);
+                            if (local_mods.store.process || !local_mods.store.message.empty())
+                                editing_mods = true;
+                        }
+                        note("Browse online or install a ZIP offline. Enable the mod after installing.");
+                    }
+                    ImGui::Spacing();
+                    folder_button("Open Mods Folder", local_mods.folder());
+                    note("mods/installed");
+                }, [&] { local_mods.installed(); });
+                ImGui::EndDisabled();
+                ImGui::EndTabItem();
+            } else {
+                mod_list_game = -1;
+            }
             ImGui::EndTabBar();
             first_tab = -1;
         }
@@ -2738,24 +3234,34 @@ int main(int argc, char** argv) {
         if (!pad_visible) g_pad_capture = -1;
         if (!hotkeys_visible) g_hot_capture = -1;
 
+        if (job) setup_progress(*job);
+
         // Footer rule, Quit, and the amber PLAY button with a glow.
         {
             const ImVec2 r = ImGui::GetCursorScreenPos();
             ImGui::GetWindowDrawList()->AddLine(r, ImVec2(r.x + ImGui::GetContentRegionAvail().x, r.y),
                                                 u32(ImVec4(kCyan.x, kCyan.y, kCyan.z, 0.55f)), 2 * g_ui);
             ImGui::Dummy(ImVec2(0, 8 * g_ui));
-            if (ImGui::Button("Quit")) running = false;
+            const bool compact = ImGui::GetWindowWidth() < 780 * g_ui;
+            ImGui::BeginDisabled(g_setup_busy);
+            const char* close = g_back_to_hub ? (compact ? "Back###close" : "Back to launcher###close") : "Quit";
+            if (ImGui::Button(close)) running = false;
             ImGui::SameLine();
             if (ImGui::Button(single_title ? "Save settings" : "Sync settings to games")) {
                 const bool saved = save_mod_features();
-                save_hub();
                 apply_settings();
                 if (saved) g_synced_until = SDL_GetTicks() / 1000.0 + 3.0;
             }
             if (ImGui::IsItemHovered())
                 tooltip(single_title ? "Save shared launcher preferences and apply them to this game." :
                         "Writes these settings, controls and hotkeys into every game's own launcher settings now.");
-            if (SDL_GetTicks() / 1000.0 < g_synced_until) {
+            ImGui::EndDisabled();
+            if (g_setup_busy && !compact) {
+                ImGui::SameLine();
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextColored(kMuted, "Edits apply when setup finishes.");
+            }
+            if (!compact && SDL_GetTicks() / 1000.0 < g_synced_until) {
                 ImGui::SameLine();
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextColored(kGood, "%s", single_title ? "Settings saved" : "Settings synced to all games");
@@ -2772,18 +3278,32 @@ int main(int argc, char** argv) {
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, rgb(0xFFB333));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, rgb(0xBF7300));
             ImGui::PushStyleColor(ImGuiCol_Text, rgb(0x000000));
-            ImGui::BeginDisabled(linking || link_tab);
-            const bool show_icon = !linking && !link_tab;
-            const bool setup = show_icon && needs_first_run(selected);
-            const char* label = linking ? "LINK ACTIVE" : link_tab ? "LINK VS" : setup ? "SET UP" : "PLAY";
+            ImGui::BeginDisabled(g_setup_busy || linking || link_tab);
+            const bool show_icon = !g_setup_busy && !linking && !link_tab;
+            const bool setup = show_icon && (selected == header_game ? title_setup : needs_first_run(selected));
+            const char* label = g_setup_busy ? "BUILDING" : linking ? "LINK ACTIVE" : link_tab ? "LINK VS" : setup ? "SET UP" : "PLAY";
             const float text_width = ImGui::CalcTextSize(label).x;
             const float offset = show_icon ? 15 * g_ui : 0;
             ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign,
                                 ImVec2(.5f + offset / (bw - text_width), .5f));
             ImGui::PushStyleColor(ImGuiCol_NavCursor, kCyan);
             if (ImGui::Button(label, ImVec2(bw, bh)) && undub_ready(selected)) {
-                g_launch = selected;
-                g_own_launcher = false;
+                if (setup && !setup_images_present(g_state[selected])) {
+                    first_tab = 0;
+                    g_setup_missing = selected;
+                } else {
+                    // The setup host changes to runtime/ before resolving its arguments.
+                    if (setup) {
+                        for (auto& path : g_state[selected].edit) {
+                            std::error_code ec;
+                            const auto absolute = fs::absolute(path.data(), ec);
+                            if (!ec) set_buf(path.data(), absolute.string());
+                        }
+                    }
+                    g_launch = selected;
+                    g_own_launcher = false;
+                    g_setup_once = setup;
+                }
             }
             if (focus_play && show_icon) focus_menu_item();
             ImGui::PopStyleVar();
@@ -2818,9 +3338,19 @@ int main(int argc, char** argv) {
     Achievements::shutdown();
 #endif
     if (!local_editor) {
-        save_mod_features();
-        save_hub();
-        apply_settings();
+        // Moving between launchers or closing an unchanged window must not
+        // rewrite outside preferences. The hub stages its settings for Play,
+        // and a first-run title seeds defaults only if it has no profile.
+        const bool edited = initial_settings != hub_state();
+        const bool play = g_launch >= 0 && !g_own_launcher;
+        std::error_code ec;
+        const bool fresh = play && single_title && !g_product_profile &&
+                           !fs::exists(settings_path(selected), ec) && !ec &&
+                           !fs::exists(g_exe_dir / "settings.toml", ec) && !ec;
+        if (edited || play || feature_values() != initial_features) save_mod_features();
+        if (edited || fresh || (play && !single_title)) apply_settings();
+        if (job && job->ready && update_sidecars)
+            sync_selected_game_sidecars(selected, true);
     }
 
 #if defined(__linux__) || defined(_WIN32)
@@ -2845,7 +3375,15 @@ int main(int argc, char** argv) {
         const bool saved = local_result == LocalModMenu::Result::Saved && !local_mods.can_play;
         return saved || local_result == LocalModMenu::Result::Play ? 0 : 2;
     }
-    if (g_launch >= 0 && !launch_game(g_launch, g_own_launcher)) {
+    // Successful setup hands control to the existing native relaunch once.
+    if (job && job->ready) return 0;
+    if (g_launch < 0 && g_back_to_hub) {
+        if (set_launch_marker("AC1_HUB_SELECTED", kGames[selected].id) &&
+            start_sibling("ArmoredCoreLauncher", {})) return 0;
+        std::fprintf(stderr, "launcher: could not return to ArmoredCoreLauncher\n");
+        return 1;
+    }
+    if (g_launch >= 0 && !launch_game(g_launch, g_own_launcher, update_sidecars)) {
         std::fprintf(stderr, "launcher: could not start %s in %s\n", kGames[g_launch].exe,
                      g_exe_dir.string().c_str());
         return 1;

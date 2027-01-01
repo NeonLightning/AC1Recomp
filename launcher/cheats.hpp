@@ -10,15 +10,18 @@ enum Flag : unsigned {
     Credits=1, Armor=2, Energy=4, Ammo=8, Parts=16, Plus=32, Time=64, Weak=128,
     Enabled=256
 };
+// Launcher and runtime can each bind a session. Table addresses are not game IDs.
+enum class Title { AC1, Phantasma, Arena };
 struct Profile {
+    Title title;
     const char* serial;
     unsigned credits, inventory, energy, ammo, armor, arena, allowed;
 };
 constexpr unsigned common = Credits|Armor|Energy|Ammo|Parts;
-constexpr Profile profiles[] = {
-    {"SCUS-94182",0x39ca4,0x31a94,0x40fbe,0x4128a,0x1a2818,0,common|Plus|Time|Weak},
-    {"SLUS-00670",0x3bcd0,0x342f0,0x42506,0x427d8,0x1e2f40,0x1d1e80,common},
-    {"SLUS-01030",0x3ea74,0x36fec,0x451ae,0x45480,0x1e73b0,0x1d8d70,common|Weak}
+inline constexpr Profile profiles[] = {
+    {Title::AC1,"SCUS-94182",0x39ca4,0x31a94,0x40fbe,0x4128a,0x1a2818,0,common|Plus|Time|Weak},
+    {Title::Phantasma,"SLUS-00670",0x3bcd0,0x342f0,0x42506,0x427d8,0x1e2f40,0x1d1e80,common},
+    {Title::Arena,"SLUS-01030",0x3ea74,0x36fec,0x451ae,0x45480,0x1e73b0,0x1d8d70,common|Weak}
 };
 
 inline const Profile* profile_for(const char* id, const char* serial, bool network) {
@@ -26,7 +29,7 @@ inline const Profile* profile_for(const char* id, const char* serial, bool netwo
     for (const auto& entry : profiles) {
         if (std::strcmp(entry.serial, id)) continue;
         if (!std::strcmp(serial, id) || AcDisc::is_ac1_rerelease(id, serial) ||
-            (&entry == profiles + 2 && !std::strcmp(serial, "SLUS-01081"))) return &entry;
+            (entry.title == Title::Arena && !std::strcmp(serial, "SLUS-01081"))) return &entry;
     }
     return nullptr;
 }
@@ -48,21 +51,31 @@ struct Session {
         if (!p || !ram) return;
         auto read = [ram](unsigned a) -> unsigned { return ram[a] | (ram[a+1] << 8); };
         auto set = [ram](unsigned a,unsigned v) { ram[a] = uint8_t(v); ram[a+1] = uint8_t(v >> 8); };
-        const bool original = p == profiles;
-        const bool arenaGame = p == profiles+2;
+        const bool original = p->title == Title::AC1;
+        const bool arenaGame = p->title == Title::Arena;
         if (flags & Credits) {
             constexpr unsigned money = 9999999;
             set(p->credits,money);
             set(p->credits+2,money >> 16);
         }
-        if (flags & Plus) set(0x39d20,1);
+        if (original && (flags & Plus)) {
+            // The pilot has a one-byte counter. Combat checks through tier 6.
+            // Never reduce a higher count or clear the flag in the next byte.
+            auto& plus = ram[0x39d20];
+            if (plus < 6) plus = 6;
+        }
         if (flags & Parts) {
             // Only ownership bytes. Never overwrite an equipped index.
             auto give = [ram,this](unsigned first,unsigned last) {
                 for (auto i=first;i<=last;i++) if (!ram[p->inventory+i]) ram[p->inventory+i]=1;
             };
             if (original) {
-                give(0,147);
+                // Both AC1 discs have 147 records. Skip the eight dummy
+                // legs and the right-hand No Weapon entry. The next byte
+                // after the 147 records is outside this game's inventory.
+                give(0,35); give(37,37); give(39,40); give(42,43);
+                give(45,48); give(50,52); give(55,57); give(59,126);
+                give(128,146);
             } else if (arenaGame) {
                 // Earlier grants exposed three placeholders. The arm and
                 // FCS entries stall Sell. Repair old inventories in memory

@@ -194,6 +194,9 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "disc_path.h"
 #include "disc_boot_image.h" /* text-image guard: the boot EXE on the disc */
 #include "psx_keybinds.h"
+#if defined(AC1_TITLE_MENU)
+#include "../../../launcher/title_start.hpp"
+#endif
 #include "host_overlay.h"
 #include "psx_disc_tray.h"
 #include "psx_runtime_menu.h"
@@ -3168,9 +3171,20 @@ static std::filesystem::path exe_dir_from_argv(const char* argv0) {
     return exe_dir;
 }
 
+// Only launcher-initiated Play uses the staged runtime profile. Generated
+// code, BIOS, assets and cache resolution stay anchored to the executable.
+static std::filesystem::path player_profile_dir(const char* argv0) {
+    const auto bin = exe_dir_from_argv(argv0);
+#if defined(AC1_TITLE_MENU)
+    return AcTitle::profile_dir(bin);
+#else
+    return bin;
+#endif
+}
+
 static void load_host_keymap(const char *argv0) {
     namespace fs = std::filesystem;
-    const fs::path config = exe_dir_from_argv(argv0) / "config.ini";
+    const fs::path config = player_profile_dir(argv0) / "config.ini";
     std::error_code ec;
     if (fs::is_regular_file(config, ec))
         host_keymap_load(config.string().c_str());
@@ -3248,7 +3262,7 @@ static std::filesystem::path anchor_on_exe_dir(const char* argv0,
 static std::filesystem::path anchor_card_path(const char* argv0,
                                               const std::filesystem::path& p) {
     if (p.empty() || PSXRecompV4::host_path_is_absolute(p)) return p;
-    return anchor_on_exe_dir(argv0, p).lexically_normal();
+    return PSXRecompV4::host_resolve(player_profile_dir(argv0), p).lexically_normal();
 }
 
 static std::filesystem::path read_cached_path(const char* argv0, const char* filename) {
@@ -6126,18 +6140,18 @@ static void load_input_config(const char* argv0) {
     set_default_controller_mapping();
 
     namespace fs = std::filesystem;
-    fs::path config_path = exe_dir_from_argv(argv0) / "input.ini";
+    fs::path config_path = player_profile_dir(argv0) / "input.ini";
     std::error_code ec;
     if (!fs::exists(config_path, ec)) {
         std::ofstream out(config_path, std::ios::binary);
         if (out) out << default_input_ini_text();
-        psx_keybinds_init(argv0);
+        psx_keybinds_init(player_profile_dir(argv0).string().c_str());
         return;
     }
 
     std::ifstream in(config_path);
     if (!in) {
-        psx_keybinds_init(argv0);
+        psx_keybinds_init(player_profile_dir(argv0).string().c_str());
         return;
     }
 
@@ -6205,7 +6219,7 @@ static void load_input_config(const char* argv0) {
      * from input.ini's gamepad map. Loads the user's map (or writes defaults on
      * first run). The launcher may have just edited+saved this file; we re-read
      * it here so the runtime always reflects the current bindings. */
-    psx_keybinds_init(argv0);
+    psx_keybinds_init(player_profile_dir(argv0).string().c_str());
 }
 
 static PsxJogconFfbBackend player_ffb_backend(PlayerInput& p) {
@@ -18222,7 +18236,7 @@ namespace {
     };
 
     void ae_rui_set_sidecar_paths(const char* argv0) {
-        const auto exe = exe_dir_from_argv(argv0 ? argv0 : "");
+        const auto exe = player_profile_dir(argv0 ? argv0 : "");
         g_rui_keybinds_path = (exe / "keybinds.ini").string();
         g_rui_config_ini_path = (exe / "config.ini").string();
     }
@@ -19257,8 +19271,9 @@ static void recomp_overlay_setup(const char* argv0, const std::string& title,
     g_ovl_lock_device = lock_device;
     for (int i = 0; i < PSX_MAX_PLAYERS; ++i) g_ovl_locked_modes[i] = locked_modes[i];
     g_ovl_argv0 = argv0 ? argv0 : "";
-    g_ovl_keybinds = (dir / "keybinds.ini").string();
-    g_ovl_config = (dir / "config.ini").string();
+    const auto profile = player_profile_dir(argv0);
+    g_ovl_keybinds = (profile / "keybinds.ini").string();
+    g_ovl_config = (profile / "config.ini").string();
     g_ovl_assets = (dir / "assets").string();
     g_menu_host.assets_dir = g_ovl_assets.c_str();
     live_init();
@@ -19383,7 +19398,7 @@ static void host_pause_service(void) {
     if (have_video) (void)psx_video_apply_live(&video);
 #if defined(RECOMP_LAUNCHER)
     if (have_ls) {
-        const auto settings_path = exe_dir_from_argv(g_ovl_argv0.c_str()) / "settings.toml";
+        const auto settings_path = player_profile_dir(g_ovl_argv0.c_str()) / "settings.toml";
         auto settings = PSXRecompV4::load_user_settings(settings_path);
         bool controls_changed = false;
         for (int i = 0; i < PSX_MAX_PLAYERS && i < RECOMP_LAUNCHER_MAX_PLAYERS; ++i) {
@@ -19437,7 +19452,7 @@ static void host_pause_service(void) {
         if ((post.jogcon_force_feedback != 0) != (psx_jogcon_ffb_player_enabled() != 0)) {
             psx_jogcon_ffb_set_player_enabled(post.jogcon_force_feedback);
             const auto settings_path =
-                exe_dir_from_argv(g_ovl_argv0.c_str()) / "settings.toml";
+                player_profile_dir(g_ovl_argv0.c_str()) / "settings.toml";
             PSXRecompV4::UserSettings us = PSXRecompV4::load_user_settings(settings_path);
             us.jogcon_force_feedback = post.jogcon_force_feedback != 0;
             us.has_jogcon_force_feedback = true;
@@ -19462,7 +19477,7 @@ static void host_pause_service(void) {
         (void)savestate_submit_slot(slot, (req & 0x100) ? 1 : 0);
     }
     if (g_ovl_reload_binds.exchange(0)) {
-        psx_keybinds_init(g_ovl_argv0.c_str());
+        psx_keybinds_init(player_profile_dir(g_ovl_argv0.c_str()).string().c_str());
         load_input_config(g_ovl_argv0.c_str());
         load_host_keymap(g_ovl_argv0.c_str());
     }
@@ -19607,7 +19622,20 @@ static const PsxRuntimeMenuHost kRuntimeMenuHost = {
 #if defined(__linux__) && defined(PSX_GAME_SETUP_HOST)
 #include "ac_linux_toolchain.hpp"
 #endif
+#if defined(AC1_TITLE_MENU)
+int ac_title_launcher(int argc, char** argv, const char* game_config, const std::filesystem::path& bin);
+#if defined(PSX_GAME_SETUP_HOST)
+extern "C" const char* ac_title_setup_image();
+#endif
+#endif
 int main(int argc, char** argv) {
+#if defined(AC1_TITLE_MENU)
+    // Run before the setup host changes directory or forwards to the product.
+    // The same entry point also covers starting a generated game directly.
+    const int title_result = ac_title_launcher(argc, argv, PSX_DEFAULT_GAME_CONFIG_PATH,
+                                               exe_dir_from_argv(argv[0]));
+    if (title_result >= 0) return title_result;
+#endif
 #if defined(PSX_GAME_SETUP_HOST)
     const auto setup_dir = exe_dir_from_argv(argv[0]);
     std::error_code path_error;
@@ -20767,7 +20795,7 @@ int main(int argc, char** argv) {
     [[maybe_unused]] bool settings_hard_lock = false;
     {
         std::filesystem::path settings_path =
-            exe_dir_from_argv(argv[0]) / "settings.toml";
+            player_profile_dir(argv[0]) / "settings.toml";
 #if defined(RECOMP_LAUNCHER)
 #if defined(PSX_HAS_GAME_THEME)
         /* Loaded here, not only in the launcher, so --no-launcher keeps the
@@ -20907,12 +20935,12 @@ int main(int argc, char** argv) {
             g_hotkey_pad_fast_forward_toggle = normalize_hotkey_pad_binding(
                 us.hotkey_pad_fast_forward_toggle, 0);
         if (us.has_bios_path && !bios_from_cli && !us.bios_path.empty()) {
-            settings_bios_storage = anchor_on_exe_dir(argv[0], us.bios_path).string();
+            settings_bios_storage = PSXRecompV4::host_resolve(player_profile_dir(argv[0]), us.bios_path).string();
             bios_path = settings_bios_storage.c_str();
             bios_explicit = true;
         }
         if (us.has_disc_path && !disc_override_path)
-            resolved_disc = resolve_persisted_disc_path(us.disc_path, exe_dir_from_argv(argv[0]));
+            resolved_disc = resolve_persisted_disc_path(us.disc_path, player_profile_dir(argv[0]));
         /* Multi-disc precedence. [disc] selected is authoritative ONLY WHEN
          * PRESENT; absent it, [disc] path decides and the index is derived
          * from it.
@@ -21508,7 +21536,7 @@ int main(int argc, char** argv) {
                                            : "launcher first (no disc set up yet)");
         }
     }
-    player_settings_configure(exe_dir_from_argv(argv[0])/"settings.toml",
+    player_settings_configure(player_profile_dir(argv[0])/"settings.toml",
         player_settings_baseline(fast_boot,bios_hle,bios_hle_keep_intro,resolved_audio_buffer_ms,memcard_dir));
     const bool want_launcher =
         force_launcher ||
@@ -22009,12 +22037,25 @@ int main(int argc, char** argv) {
 #endif
             char rui_out_disc[1024] = {0};
             launcher_boot_timing_mark("host:before_run_window");
+#if defined(AC1_TITLE_MENU) && defined(PSX_GAME_SETUP_HOST)
+            const bool title_setup = ac_title_setup_image() != nullptr;
+#endif
             int rui_rc = recomp_launcher_run_window(
                 rui_title.c_str(), &ls, &gi, assets_dir_str.c_str(),
                 rui_initial_disc.c_str(), rui_out_disc, sizeof(rui_out_disc));
             launcher_boot_timing_mark("host:after_run_window");
 
             lr = rui_rc;
+#if defined(AC1_TITLE_MENU) && defined(PSX_GAME_SETUP_HOST)
+            // The shared launcher has already saved any edits. In particular,
+            // do not overwrite a repaired profile with the pre-setup snapshot.
+            if (title_setup && lr == RECOMP_LAUNCHER_RESULT_QUIT) {
+                psx_crash_trace_set_exit_origin("launcher_closed");
+                if (overlay_init_thread.joinable()) overlay_init_thread.join();
+                SDL_Quit();
+                return 0;
+            }
+#endif
             if (lr == RECOMP_LAUNCHER_RESULT_PROFILE) {
                 if (overlay_init_thread.joinable()) overlay_init_thread.join();
                 SDL_Quit();
@@ -22306,7 +22347,7 @@ int main(int argc, char** argv) {
                     player_settings_merge(seed);
                     PSXRecompV4::UserSettings save = seed;
                     (void)PSXRecompV4::save_user_settings(
-                        exe_dir_from_argv(argv[0]) / "settings.toml", save);
+                        player_profile_dir(argv[0]) / "settings.toml", save);
                 }
                 std::fprintf(stdout, "psxrecomp: launcher closed; exiting.\n");
                 /* Not a refusal, but it ends before the first frame like one;
@@ -22393,7 +22434,7 @@ int main(int argc, char** argv) {
                 if (seed.has_low_latency_input) g_low_latency_input=seed.low_latency_input;
                 if (seed.has_mouse_sensitivity) { g_mouse_sensitivity=seed.mouse_sensitivity; g_mouse_sensitivity_set=1; }
                 if (seed.has_mouse_capture) { g_mouse_capture_wanted=seed.mouse_capture; g_mouse_capture_set=1; }
-                if (seed.has_memcard_dir && !cli_memcard_dir) memcard_dir=anchor_on_exe_dir(argv[0],seed.memcard_dir);
+                if (seed.has_memcard_dir && !cli_memcard_dir) memcard_dir=anchor_card_path(argv[0],seed.memcard_dir);
                 g_video_renderer  = seed.renderer;
                 /* Internal resolution (and with it dynamic resolution) was
                  * adopted with the write-back above. */
@@ -22485,7 +22526,7 @@ int main(int argc, char** argv) {
                     player_settings_merge(seed);
                     PSXRecompV4::UserSettings save = seed;
                     (void)PSXRecompV4::save_user_settings(
-                        exe_dir_from_argv(argv[0]) / "settings.toml", save);
+                        player_profile_dir(argv[0]) / "settings.toml", save);
                 }
             }
         }
@@ -23233,7 +23274,7 @@ session_reboot:
             [](void) -> int { return cdrom_disc_selected(); });
     }
     disc_menu_session = { &selected_disc_index, &disc_path_str, &resolved_disc,
-                          exe_dir_from_argv(argv[0]) / "settings.toml" };
+                          player_profile_dir(argv[0]) / "settings.toml" };
     psx_disc_tray_set_host_hook([](void *ctx, int disc, const char *path) {
         auto &session = *static_cast<DiscMenuSession*>(ctx);
         *session.selected = disc;
@@ -24900,7 +24941,7 @@ soft_return_lobby:
             /* The rematch launcher can rebind keys just like the first-boot
              * one; the first-boot path re-reads keybinds.ini after the
              * launcher returns, and so must this one. */
-            psx_keybinds_init(argv[0]);
+            psx_keybinds_init(player_profile_dir(argv[0]).string().c_str());
             host_volume_set(ls.volume);
             if (rui_out_disc[0]) {
                 resolved_disc = normalize_disc_path_for_launch(rui_out_disc);
@@ -25002,7 +25043,7 @@ soft_return_lobby:
              * the rest of settings.toml — merge into the on-disk file. */
             {
                 const auto settings_path =
-                    exe_dir_from_argv(argv[0]) / "settings.toml";
+                    player_profile_dir(argv[0]) / "settings.toml";
                 PSXRecompV4::UserSettings us =
                     PSXRecompV4::load_user_settings(settings_path);
                 apply_extra_player_settings(us,bios_hle_keep_intro,resolved_audio_buffer_ms);

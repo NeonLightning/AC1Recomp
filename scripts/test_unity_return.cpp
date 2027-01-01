@@ -23,6 +23,84 @@ namespace AcHardLock {
 }
 #include "../unity/Bridge/return.inc"
 
+static void checkDeployments() {
+    using E=AcPreload::Event;
+    auto& view=unity_menu_return;
+    AcPreload::Signals signals;
+    ac_preload_revision=11;
+    auto hit=[&](unsigned pc,unsigned caller,unsigned selected=255,unsigned latched=255) {
+        const auto e=signals.observe(ac_preload_revision,pc,caller,selected,latched,false);
+        if (ac_preload_revision==11) assert(e==E::None); // The reader stays idle.
+        view.acEvent(e,pc,caller,signals.request,selected,latched);
+    };
+    auto brief=[&](unsigned id) {hit(0x883e4,0x883b8,id);};
+    auto accept=[&](unsigned id) {hit(0x8a5b0,0x8a548,id,id);};
+    auto launch=[&](unsigned id) {hit(0x8a698,0x8a548,id,id);};
+    unsigned count=0,previous=0;
+    for (const auto& m:AcPreload::Plan::missions) {
+        const unsigned id=m.id,shown=id==49 ? 48 : id;
+        brief(shown);
+        assert(signals.allowReprintDiscovery() && !view.hint());
+        if (count%2==0 || id==49) accept(shown);
+        hit(0x8a640,0x8a548,id,id); // The paired final request may now be 49.
+        assert(!view.hint());
+        launch(id);
+        const auto hint=view.hint();
+        assert((hint>>16)==0x4d53 && (hint&0xffc0u) && (hint&63)==id && hint!=previous);
+        previous=hint;
+        launch(id);
+        now+=12500;
+        assert(view.hint()==hint && !signals.awaitingControl() && !loading);
+        live=true;
+        view.acTick(0x795c0);
+        assert(!view.hint());
+        live=false;
+        ++count;
+    }
+    assert(count==47);
+    view.reset();
+    // A display request needs the row, independent latch and launch site.
+    brief(49); accept(49); launch(49); assert(!view.hint());
+    brief(16); accept(16); launch(16); assert(!view.hint());
+    hit(0x883e4,0x883b8,30,30); accept(30); launch(30); assert(!view.hint());
+    brief(30); launch(30); assert(!view.hint());
+    brief(30); accept(32); launch(30); assert(!view.hint());
+    brief(30); accept(30); hit(0x8a698,0x8a548,30,31); assert(!view.hint());
+    brief(30); accept(30); launch(49); assert(!view.hint());
+    brief(30); accept(30); hit(0x8a698,0x12345,30,30); assert(!view.hint());
+    hit(0x8abc4,0x8a548); launch(30); assert(!view.hint());
+    for (const auto& exit:AcPreload::Plan::exits) {
+        brief(30); accept(30); hit(exit.pc,exit.caller); launch(30);
+        assert(!view.hint());
+    }
+    for (unsigned i=0;i<10;++i) {
+        brief(30); accept(30); launch(30);
+        assert(view.hint() && view.hint()!=previous);
+        previous=view.hint();
+        switch (i) {
+            case 0: hit(0x8abc4,0x8a548); break;
+            case 1: brief(32); break;
+            case 2: view.reset(); break;
+            case 3: loading=1ull<<32; break;
+            case 4: netplay=true; break;
+            case 5: sio1_link_active=true; break;
+            case 6: ac_preload_revision=10; break;
+            case 7: g_psx_ram=nullptr; break;
+            case 8: now+=60000; break;
+            case 9: hit(0x8aa14,0x8ab58); break;
+        }
+        assert(!view.hint());
+        ac_preload_revision=11;
+        loading=0;
+        netplay=sio1_link_active=false;
+        g_psx_ram=&stub;
+        assert(!view.hint());
+    }
+    ac_preload_revision=10;
+    brief(30); accept(30); launch(30); assert(!view.hint());
+    view.reset();
+}
+
 int main() {
     using E=AcPreload::Event;
     auto& state=unity_menu_return;
@@ -91,6 +169,7 @@ int main() {
     };
     run(10);
     run(11);
+    checkDeployments();
     state.reset();
     ac_preload_revision=12;
     const uint64_t mission=(1ull<<32)|(2ull<<22);

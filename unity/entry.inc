@@ -15,28 +15,10 @@ static std::filesystem::path ac_current_exe(std::error_code& ec) {
     return std::filesystem::read_symlink("/proc/self/exe",ec);
 }
 #endif
-int ac_title_launcher(int argc, char** argv, const std::filesystem::path& exe);
 int main(int argc, char** argv) {
 #if !defined(PSX_GAME_SETUP_HOST)
-    // Only interactive launches use the title-specific hub. Keep scripted and
-    // managed sessions, native tools and Unity renderer children on their own paths.
-    bool interactive = argc == 1 && !getenv("PSX_NO_LAUNCHER");
-    for (int i = 1; i < argc; ++i)
-        if (!strcmp(argv[i], "--launcher")) interactive = true;
-    if (interactive && !getenv("AC1_DISC_TOOLS") && !getenv("PSX_SIO1_FD") && !getenv("PSX_SIO1_PORT") &&
-        !getenv("PSX_HEADLESS") && !getenv("AC1_NATIVE") && !getenv("AC1_UNITY_RENDER_CHILD") &&
-        !getenv("AC1_UNITY_TRANSPORT") && !getenv("RECOMPLAUNCHER_DATA")) {
-        std::error_code ec;
-        auto exe = ac_current_exe(ec);
-        if (!ec && argc == 1) {
-            const auto us = PSXRecompV4::load_user_settings(exe.parent_path() / "settings.toml");
-            if (us.has_skip_launcher && us.skip_launcher) interactive = false;
-        }
-        if (!ec && interactive) {
-            const int result = ac_title_launcher(argc, argv, exe);
-            if (result >= 0) return result;
-        }
-    }
+    // Unity handles direct Play first. The common runtime entry handles the
+    // title launcher once for both generated games and packaged setup hosts.
     bool present = false, skip = false;
     for (int i=1; i<argc; ++i) {
         if (!strcmp(argv[i],"--no-launcher")) present=true;

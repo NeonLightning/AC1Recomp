@@ -62,6 +62,10 @@ static char g_toolchain_bin[1400];
 static char g_cli_toolchain_bin[1400];
 static int g_ready;
 static int g_relaunch_is_helper;
+/* main's argv lives through the wizard. Do not save these in a profile or
+ * pass them to the compiler. Only the final player consumes the overrides. */
+static int g_start_argc;
+static char** g_start_argv;
 /* Wizard BIOS pick (survives cwd-relative bios.cfg misses on Windows). */
 static char g_wizard_bios[1100];
 /* Set when heal removes a broken latest/ / stamp at wizard open. */
@@ -4860,6 +4864,20 @@ static int host_prepare_generate(const char* source_path, char* out_path,
     if (on_progress)
         on_progress(progress_ctx, 0.02f, "Starting psxrecomp generate…");
 
+    /* Master of Arena has one compiled program, named SLUS_010.30 on
+     * Disc 1 and SLUS_010.81 on Disc 2. Generate against the configured
+     * boot executable while keeping the selected image for the player. */
+    const char* build_disc = source_path;
+#if defined(AC1_TITLE_MENU)
+    if (g_cfg->game_id && !strcmp(g_cfg->game_id, "SLUS-01030")) {
+        if (g_wizard_disc_count != 2 || !g_wizard_discs[0][0] || !g_wizard_discs[1][0]) {
+            snprintf(err_msg, err_cap, "Select Master of Arena Disc 1 and Disc 2 before building.");
+            return 0;
+        }
+        build_disc = g_wizard_discs[0];
+    }
+#endif
+
     /* Must precede the CLI: generate reads game.toml. */
     host_update_disc_set(on_progress, progress_ctx);
 
@@ -4883,7 +4901,8 @@ static int host_prepare_generate(const char* source_path, char* out_path,
             snprintf(err_msg, err_cap, "Staged BIOS not found: %s", g_wizard_bios);
             return 0;
         }
-        host_persist_setup(NULL, source_path,
+        /* The multi-disc callback already saved the complete ordered roster. */
+        host_persist_setup(NULL, g_wizard_disc_count > 1 ? NULL : source_path,
                            g_wizard_bios[0] ? g_wizard_bios : "");
     }
 
@@ -4892,7 +4911,7 @@ static int host_prepare_generate(const char* source_path, char* out_path,
     const int have_bios =
         g_wizard_bios[0] &&
         absolutize_existing_file(bios_path, sizeof(bios_path), g_wizard_bios);
-    fprintf(stderr, "psxrecomp-codegen: generate disc=%s bios=%s\n", source_path,
+    fprintf(stderr, "psxrecomp-codegen: generate disc=%s bios=%s\n", build_disc,
             have_bios ? bios_path : "(OpenBIOS)");
 
     /* The exact dispatch filename this host (and CMakeLists GEN_MARKER) will
@@ -4912,13 +4931,13 @@ static int host_prepare_generate(const char* source_path, char* out_path,
                  "\"%s\" \"%s\" generate --project-root \"%s\" --config \"%s\" "
                  "--disc \"%s\" --bios \"%s\" --gen-marker \"%s\" "
                  "--json-progress",
-                 g_python, g_cli_path, g_project_root, g_game_toml, source_path,
+                 g_python, g_cli_path, g_project_root, g_game_toml, build_disc,
                  bios_path, marker_name);
     } else {
         snprintf(cmdline, sizeof(cmdline),
                  "\"%s\" \"%s\" generate --project-root \"%s\" --config \"%s\" "
                  "--disc \"%s\" --gen-marker \"%s\" --json-progress",
-                 g_python, g_cli_path, g_project_root, g_game_toml, source_path,
+                 g_python, g_cli_path, g_project_root, g_game_toml, build_disc,
                  marker_name);
     }
     if (!run_cli_win(cmdline, on_progress, progress_ctx, err_msg, err_cap,
@@ -4935,7 +4954,7 @@ static int host_prepare_generate(const char* source_path, char* out_path,
     argv[argc++] = "--config";
     argv[argc++] = g_game_toml;
     argv[argc++] = "--disc";
-    argv[argc++] = (char*)source_path;
+    argv[argc++] = (char*)build_disc;
     if (have_bios) {
         argv[argc++] = "--bios";
         argv[argc++] = bios_path;
@@ -5088,7 +5107,17 @@ static int write_windows_deferred_rebuild_helper(int force_pgo,
             "if defined GEN_MARKER if not exist \"%%GEN_MARKER%%\" goto no_gen\r\n"
             "if not exist \"%%EXE_FINAL%%\" goto no_exe\r\n"
             "echo Starting %%DISPLAY%%...\r\n"
+#if defined(AC1_TITLE_MENU)
+            /* The helper already needs the offline Python to rebuild. Keep
+             * caller-supplied values out of batch syntax and launch without
+             * a command shell. Pop the one-use argument string before Play. */
+            "\"%%PYTHON%%\" -I -B -c \"import os,subprocess; exe=os.environ['EXE_FINAL']; "
+            "args=os.environ.pop('AC1_SETUP_PLAY_ARGS','--no-launcher'); "
+            "subprocess.Popen(subprocess.list2cmdline([exe])+' '+args,executable=exe,cwd=os.environ['ROOT'])\"\r\n"
+            "if errorlevel 1 exit /b 1\r\n"
+#else
             "start \"\" /D \"%%ROOT%%\" \"%%EXE_FINAL%%\" --launcher\r\n"
+#endif
             "endlocal\r\n"
             "exit /b 0\r\n"
             ":no_gen\r\n"
@@ -5537,9 +5566,65 @@ static int handover_adds_launcher(int argc, char** argv) {
 }
 #endif
 
+/* Rebuild is a fresh Play request. Keep the chosen disc and just the
+ * supported player flags. Replaying setup or --launcher here can loop. */
+static char** host_player_args(char* exe, const char* disc_path) {
+    char** args = (char**)calloc((size_t)g_start_argc + 5, sizeof(*args));
+    if (!args) return NULL;
+    int n = 0;
+    args[n++] = exe;
+    args[n++] = "--no-launcher";
+    if (disc_path && disc_path[0]) {
+        args[n++] = "--disc";
+        args[n++] = (char*)disc_path;
+    }
+    for (int i = 1; i < g_start_argc; ++i) {
+        char* arg = g_start_argv[i];
+        if (!strcmp(arg, "--game-mode") || !strcmp(arg, "--no-game-mode")) {
+            args[n++] = arg;
+        } else if (!strcmp(arg, "--game") || !strcmp(arg, "--renderer") ||
+                   !strcmp(arg, "--bios") || !strcmp(arg, "--memcard-dir") ||
+                   !strcmp(arg, "--debug-port") || !strcmp(arg, "--window-title")) {
+            if (i + 1 >= g_start_argc || !g_start_argv[i + 1][0] ||
+                !strncmp(g_start_argv[i + 1], "--", 2)) continue;
+            args[n++] = arg;
+            args[n++] = g_start_argv[++i];
+        }
+    }
+    return args;
+}
+
+#if defined(_WIN32)
+/* CreateProcess receives one string. Quote values as the CRT reads them,
+ * including embedded quotes and backslashes before a closing quote. */
+static int host_append_arg(char* cmd, size_t cap, size_t* used, const char* value) {
+    size_t n = *used;
+    if (cap - n < 4 || strlen(value) > (cap - n - 4) / 2) return 0;
+    if (n) cmd[n++] = ' ';
+    cmd[n++] = '"';
+    for (;;) {
+        size_t slashes = 0;
+        while (*value == '\\') { ++slashes; ++value; }
+        if (!*value || *value == '"') slashes *= 2;
+        if (*value == '"') ++slashes;
+        for (size_t j = 0; j < slashes; ++j) cmd[n++] = '\\';
+        if (!*value) break;
+        cmd[n++] = *value++;
+    }
+    cmd[n++] = '"';
+    cmd[n] = 0;
+    *used = n;
+    return 1;
+}
+#endif
+
 /* Setup-host zip-root exe → build-release product (bios/mods/assets/settings). */
 void psxrecomp_codegen_host_forward_if_built(
     const PsxrecompCodegenHostConfig* cfg, int argc, char** argv) {
+#if defined(AC1_TITLE_MENU)
+    g_start_argc = argv && argc > 0 ? argc : 0;
+    g_start_argv = argv;
+#endif
     host_selfcheck_or_return(cfg, argc, argv); /* exits when requested */
 #if defined(PSX_HAS_GAME_DISPATCH)
     /* Full game binary — already the product tree. */
@@ -5596,27 +5681,19 @@ void psxrecomp_codegen_host_forward_if_built(
     {
         STARTUPINFOA si;
         PROCESS_INFORMATION pi;
-        char cmd[4096];
+        char cmd[32768];
         size_t pos = 0;
-        int i;
         memset(&si, 0, sizeof(si));
         memset(&pi, 0, sizeof(pi));
         si.cb = sizeof(si);
-        pos += (size_t)snprintf(cmd + pos, sizeof(cmd) - pos, "\"%s\"",
-                                g_exe_path);
-        /* Preserve caller argv (skip argv[0]); ensure --launcher so skip_launcher
-         * in the product tree cannot hide the UI on first handoff, unless the
-         * caller asked for a start without it (handover_adds_launcher). */
-        {
-            for (i = 1; i < argc && argv && argv[i]; ++i) {
-                int n;
-                n = snprintf(cmd + pos, sizeof(cmd) - pos, " \"%s\"", argv[i]);
-                if (n <= 0 || (size_t)n >= sizeof(cmd) - pos)
-                    break;
-                pos += (size_t)n;
-            }
-            if (handover_adds_launcher(argc, argv) && pos + 12 < sizeof(cmd))
-                snprintf(cmd + pos, sizeof(cmd) - pos, " --launcher");
+        int ok = host_append_arg(cmd, sizeof(cmd), &pos, g_exe_path);
+        for (int i = 1; ok && i < argc && argv && argv[i]; ++i)
+            ok = host_append_arg(cmd, sizeof(cmd), &pos, argv[i]);
+        if (ok && handover_adds_launcher(argc, argv))
+            ok = host_append_arg(cmd, sizeof(cmd), &pos, "--launcher");
+        if (!ok) {
+            fprintf(stderr, "psxrecomp-codegen: product arguments too long\n");
+            return;
         }
         if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL,
                             g_project_root[0] ? g_project_root : NULL, &si,
@@ -5666,17 +5743,36 @@ void psxrecomp_codegen_host_relaunch_or_exit(const char* disc_path) {
     /* Prefer the final game binary (build/<exe>) over a Windows helper bat. */
     near_exe = g_exe_path[0] ? g_exe_path : exe;
     persist_relaunch_sidecars(near_exe, disc_path);
+    char** args = host_player_args(exe, disc_path);
+    if (!args) {
+        fprintf(stderr, "psxrecomp-codegen: cannot allocate player arguments\n");
+        exit(1);
+    }
 
 #if defined(_WIN32)
     {
         STARTUPINFOA si;
         PROCESS_INFORMATION pi;
-        char cmd[1536];
+        char cmd[32768];
         DWORD flags = 0;
+        size_t pos = 0;
         memset(&si, 0, sizeof(si));
         memset(&pi, 0, sizeof(pi));
         si.cb = sizeof(si);
+        for (int i = g_relaunch_is_helper ? 1 : 0; args[i]; ++i) {
+            if (!host_append_arg(cmd, sizeof(cmd), &pos, args[i])) {
+                fprintf(stderr, "psxrecomp-codegen: player arguments too long\n");
+                exit(1);
+            }
+        }
+        free(args);
         if (g_relaunch_is_helper) {
+#if defined(AC1_TITLE_MENU)
+            if (!SetEnvironmentVariableA("AC1_SETUP_PLAY_ARGS", cmd)) {
+                fprintf(stderr, "psxrecomp-codegen: cannot pass player arguments to helper\n");
+                exit(1);
+            }
+#endif
             fprintf(stderr,
                     "psxrecomp-codegen: starting deferred rebuild helper\n");
             /* cmd /C strips the first and last quote of the command line
@@ -5687,11 +5783,6 @@ void psxrecomp_codegen_host_relaunch_or_exit(const char* disc_path) {
             flags = CREATE_NEW_CONSOLE;
         } else {
             fprintf(stderr, "psxrecomp-codegen: rebuilding complete; launching game %s\n", exe);
-            if (disc_path && disc_path[0])
-                snprintf(cmd, sizeof(cmd), "\"%s\" --no-launcher --disc \"%s\"",
-                         exe, disc_path);
-            else
-                snprintf(cmd, sizeof(cmd), "\"%s\" --no-launcher", exe);
         }
         if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, flags, NULL,
                             g_project_root, &si, &pi)) {
@@ -5709,14 +5800,7 @@ void psxrecomp_codegen_host_relaunch_or_exit(const char* disc_path) {
                     g_project_root, strerror(errno));
         }
         fprintf(stderr, "psxrecomp-codegen: rebuild complete; launching game %s\n", exe);
-        if (disc_path && disc_path[0]) {
-            char* args[] = {exe, "--no-launcher", "--disc",
-                            (char*)disc_path, NULL};
-            execv(exe, args);
-        } else {
-            char* args[] = {exe, "--no-launcher", NULL};
-            execv(exe, args);
-        }
+        execv(exe, args);
         perror("psxrecomp-codegen: execv failed");
         exit(1);
     }

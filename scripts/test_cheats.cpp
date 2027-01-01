@@ -88,6 +88,36 @@ int main(int argc, char** argv) {
         }
         ram.assign(ram.size(),0);
     }
+    for (auto serial : {"SCUS-94182","SLUS-01323"}) {
+        // Simulate a profile bound in a different translation unit. The
+        // Phantasma grant also writes past the end of the AC1 inventory.
+        ram.assign(ram.size(),0);
+        session.start("SCUS-94182",serial,"SCUS-94182:48",false);
+        assert(session.p && session.flags == (Parts|Plus));
+        const Profile copy = *session.p;
+        session.p = &copy;
+        const unsigned inv = copy.inventory;
+        ram[inv+32] = 2;
+        ram[0x39d21] = 0xa5;
+        auto expected = ram;
+        for (int i=0;i<147;i++) expected[inv+i]=1;
+        expected[inv+32] = 2;
+        for (int i : {36,38,41,44,49,53,54,58,127}) expected[inv+i]=0;
+        expected[0x39d20] = 6;
+        session.tick(ram.data());
+        assert(ram == expected);
+        for (int level : {1,4,5,6,7,255}) {
+            ram[0x39d20] = level;
+            expected[0x39d20] = level < 6 ? 6 : level;
+            session.tick(ram.data());
+            assert(ram == expected);
+        }
+        session.start("SCUS-94182",serial,"SCUS-94182:48",true);
+        ram.assign(ram.size(),0);
+        expected = ram;
+        session.tick(ram.data());
+        assert(ram == expected);
+    }
     for (auto serial : {"SLUS-01030","SLUS-01081"}) {
         ram.assign(ram.size(),0);
         const auto inv=profiles[2].inventory;
@@ -99,6 +129,8 @@ int main(int argc, char** argv) {
         session.tick(ram.data());
         assert(ram[inv+52]==1 && ram[inv+82]==1 && ram[inv+123]==1 && ram[inv+42]==0);
         session.start("SLUS-01030",serial,"SLUS-01030:16",false);
+        const Profile copy = *session.p;
+        session.p = &copy;
         session.tick(ram.data());
         unsigned parts=0;
         for (int i=0;i<248;i++) parts+=ram[inv+i]!=0;
@@ -137,6 +169,6 @@ int main(int argc, char** argv) {
         put(0x40fbe,500); put(0x4128a,8); put(0x1a2818,4000);
         session.tick(ram.data());
         assert(get(0x40fbe)==28000 && get(0x4128a)==200 && get(0x1a2818)==33536);
-        assert(get(0x39d20)==1 && get(0x19f52c)==65535);
+        assert(ram[0x39d20]>=6 && get(0x19f52c)==65535);
     }
 }
