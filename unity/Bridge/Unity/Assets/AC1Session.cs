@@ -22,21 +22,76 @@ public sealed class AC1Session : IDisposable
     public int FrameWidth { get; private set; } = Width;
     public int FrameHeight { get; private set; } = Height;
 
+    // Legacy pixels, movie and scene descriptors stay at their original
+    // offsets. Only a negotiated direct session may use the new banks.
+    const int WindowOffset=16*1024*1024, WindowBytes=7680*4320*4;
+    const int WindowFrame=-2;
+    readonly bool windowChannel=Environment.GetEnvironmentVariable("AC1_WINDOW_CHANNEL")=="2";
+    bool windowConfirmed;
+    int windowRequest, sentWindow, menuViewport, sentViewport, menuState, sentMenuState;
+    bool windowPixels;
+    public static bool WindowValid(int w,int h) =>
+        w>=64 && h>=64 && w<=8192 && h<=8192 && w*h<=WindowBytes/4;
+    public void SetMenuViewport(int w,int h,int state) {
+        if (!windowChannel || !WindowValid(w,h)) return;
+        lock (gate) {
+            menuViewport=w<<16 | h;
+            // Screen.SetResolution is deferred. Keep the last confirmed mode
+            // until the display reports the new one on a subsequent frame.
+            if (state!=0) menuState=state;
+            SendWindowSize();
+        }
+    }
+    public void SetWindowSize(int w,int h) {
+        if (!windowChannel || !WindowValid(w,h)) return;
+        lock (gate) {
+            windowRequest=w<<16 | h;
+            SendWindowSize();
+        }
+    }
+    void SendWindowSize() {
+        // Publish each size as one aligned word. An output change in
+        // fullscreen must leave the menu at the physical window size.
+        if (!windowConfirmed || !LoadingMapped || !loadingChannel) return;
+        if (menuViewport!=sentViewport) {
+            Marshal.WriteInt32(shared,WindowOffset-8,menuViewport);
+            sentViewport=menuViewport;
+        }
+        if (menuState!=sentMenuState) {
+            Thread.MemoryBarrier();
+            Marshal.WriteInt32(shared,WindowOffset-12,menuState);
+            sentMenuState=menuState;
+        }
+        if (windowRequest==sentWindow) return;
+        Marshal.WriteInt32(shared,WindowOffset-4,windowRequest);
+        sentWindow=windowRequest;
+    }
+    IntPtr PixelBank(int index,bool window) =>
+        IntPtr.Add(shared,window ? WindowOffset+index*WindowBytes : index*Bytes);
+
     // Read the scene header under the same bank lock as the pixel copy.
-    void ReadFrameFormat()
+    bool ReadFrameFormat()
     {
+        windowPixels=false;
         MovieFilter=-1;
         FrameWidth=Width;
         FrameHeight=Height;
-        if (!sceneReady || shared==IntPtr.Zero) return;
+        if (!sceneReady || shared==IntPtr.Zero) return true;
         var header=IntPtr.Add(shared,2*Bytes+4+bank*SceneBytes);
-        if (Marshal.ReadInt32(header)!=-1) return;
+        int kind=Marshal.ReadInt32(header);
+        if (kind>=0) return true;
         int width=Marshal.ReadInt32(header,12);
         int height=Marshal.ReadInt32(header,16);
-        if (width<=0 || width>Width || height<=0 || height>Height) return;
+        if (kind==WindowFrame) {
+            if (!windowChannel || sentWindow==0 || !WindowValid(width,height)) return false;
+            windowPixels=true;
+        } else {
+            if (kind!=-1 || width<=0 || width>Width || height<=0 || height>Height) return false;
+            MovieFilter=Math.Max(0,Math.Min(3,Marshal.ReadInt32(header,4)));
+        }
         FrameWidth=width;
         FrameHeight=height;
-        MovieFilter=Math.Max(0,Math.Min(3,Marshal.ReadInt32(header,4)));
+        return true;
     }
 
     // Older hosts and fallback transports must not access the loading slots.
@@ -57,10 +112,12 @@ public sealed class AC1Session : IDisposable
             ulong word=unchecked((ulong)Marshal.ReadInt64(shared,LoadingOffset));
             if (word!=0 || !moduleChannel || !returnChannel) return word;
             // Native visits always have a nonzero high word. Only accept
-            // the two presentation tags in an otherwise idle module slot.
+            // recognised presentation tags in an otherwise idle module slot.
             ulong hint=unchecked((ulong)Marshal.ReadInt64(shared,LoadingOffset+16));
             bool reverse=(hint>>16)==0x5243ul;
-            if (!reverse && (hint>>16)!=0x4d53ul) return 0;
+            if (!reverse && (hint>>16)!=0x4d53ul && (hint>>16)!=0x4d41ul && (hint>>16)!=0x4d54ul &&
+                (hint>>16)!=0x4d52ul && (hint>>16)!=0x4d4eul && (hint>>16)!=0x4d58ul &&
+                hint!=0x4c560001ul) return 0;
             Thread.MemoryBarrier();
             word=unchecked((ulong)Marshal.ReadInt64(shared,LoadingOffset));
             if (word==0 && unchecked((ulong)Marshal.ReadInt64(shared,LoadingOffset+16))==hint)
@@ -165,6 +222,7 @@ public sealed class AC1Session : IDisposable
     // Save at most one image. Ordinary frames do no pixel comparisons.
     long savedAt;
     bool savedMovie;
+    int savedWidth, savedHeight;
     byte[] savedPixels;
 
     void DropSaved() {
@@ -176,37 +234,40 @@ public sealed class AC1Session : IDisposable
 #if UNITY_STANDALONE_LINUX && !UNITY_EDITOR
     [DllImport("libc",EntryPoint="memcmp")]
     static extern int ComparePixels(IntPtr a,IntPtr b,UIntPtr count);
-    int MatchingBytes(int next,long arrived,out bool movie) {
-        movie=false;
+    int MatchingBytes(int next,long arrived,out int kind) {
+        kind=0;
         if ((!moviePace && !combatPace) || pace || !active || !sceneReady ||
             shared==IntPtr.Zero || Transport!="shared memory" || next==bank ||
             readyAt==0 || arrived<readyAt || arrived-readyAt>Stopwatch.Frequency/20 ||
             LoadingState!=0) return 0;
         var a=IntPtr.Add(shared,2*Bytes+4+bank*SceneBytes);
         var b=IntPtr.Add(shared,2*Bytes+4+next*SceneBytes);
-        int kind=Marshal.ReadInt32(a);
+        kind=Marshal.ReadInt32(a);
         if (kind!=Marshal.ReadInt32(b)) return 0;
         if (kind==0) return combatPace && CombatActive ? Bytes : 0;
-        if (kind!=-1 || !moviePace) return 0;
         int w=Marshal.ReadInt32(a,12), h=Marshal.ReadInt32(a,16);
-        if (w<=0 || w>Width || h<=0 || h>Height ||
-            w!=Marshal.ReadInt32(b,12) || h!=Marshal.ReadInt32(b,16) ||
-            Marshal.ReadInt32(a,4)!=Marshal.ReadInt32(b,4)) return 0;
-        movie=true;
+        if (w!=Marshal.ReadInt32(b,12) || h!=Marshal.ReadInt32(b,16)) return 0;
+        if (kind==WindowFrame) {
+            if (!windowChannel || sentWindow==0 || !combatPace || !CombatActive || !WindowValid(w,h)) return 0;
+        } else if (kind!=-1 || !moviePace || w<=0 || w>Width || h<=0 || h>Height ||
+                   Marshal.ReadInt32(a,4)!=Marshal.ReadInt32(b,4)) return 0;
         return w*h*4;
     }
 
     void SaveUnread(int next,long arrived) {
-        int count=MatchingBytes(next,arrived,out bool movie);
+        int count=MatchingBytes(next,arrived,out int kind);
         if (count==0) { DropSaved(); return; }
-        IntPtr first=IntPtr.Add(shared,bank*Bytes);
-        IntPtr second=IntPtr.Add(shared,next*Bytes);
+        IntPtr first=PixelBank(bank,kind==WindowFrame);
+        IntPtr second=PixelBank(next,kind==WindowFrame);
         if (ComparePixels(first,second,new UIntPtr((uint)count))==0) return;
         DropSaved();
         if (savedPixels==null || savedPixels.Length!=count) savedPixels=new byte[count];
         Marshal.Copy(first,savedPixels,0,count);
         savedAt=readyAt;
-        savedMovie=movie;
+        savedMovie=kind==-1;
+        var header=IntPtr.Add(shared,2*Bytes+4+bank*SceneBytes);
+        savedWidth=kind==0 ? Width : Marshal.ReadInt32(header,12);
+        savedHeight=kind==0 ? Height : Marshal.ReadInt32(header,16);
         ready=false;
     }
 #endif
@@ -214,6 +275,7 @@ public sealed class AC1Session : IDisposable
     // explicit repeats from the host do not publish a bank.
     void PublishBank(bool direct, ref int next)
     {
+        if (direct) SendWindowSize();
         long arrived=Stopwatch.GetTimestamp();
         // Both banks are complete. Give the main thread a short chance to
         // take the earlier one in Update or OnPreCull before recycling it.
@@ -251,7 +313,7 @@ public sealed class AC1Session : IDisposable
     bool relativePointer;
 
     public void SetInput(ulong keys, int x, int y, int mouse, int wheel, bool focused = true,
-                         bool relative = false,int dx = 0,int dy = 0)
+                         bool relative = false,int dx = 0,int dy = 0,bool keepPointer = false)
     {
         lock (gate) {
             active = focused;
@@ -259,8 +321,10 @@ public sealed class AC1Session : IDisposable
             if (!focused) { pressed = 0; clicks = 0; scroll = 0; }
             pressed |= keys & ~held;
             held = keys;
-            pointerX = x;
-            pointerY = y;
+            if (!keepPointer || mouse!=heldMouse || wheel!=0 || relative) {
+                pointerX = x;
+                pointerY = y;
+            }
             relativePointer=focused && relative;
             if (relativePointer) {
                 mouseDeltaX=Math.Clamp(mouseDeltaX+dx,-16384,16383);
@@ -302,6 +366,8 @@ public sealed class AC1Session : IDisposable
     [DllImport("AC1Frontend", CallingConvention=CallingConvention.Cdecl)]
     static extern int ac_loading_channel(IntPtr view, int offset, int bytes);
     [DllImport("AC1Frontend", CallingConvention=CallingConvention.Cdecl)]
+    static extern int ac_window_channel(IntPtr view, int start, int stride);
+    [DllImport("AC1Frontend", CallingConvention=CallingConvention.Cdecl)]
     static extern int ac_exchange(byte[] input, int bank, int mesh);
 
     void PumpWindows()
@@ -316,6 +382,10 @@ public sealed class AC1Session : IDisposable
             }
             lock (gate) {
                 shared = mapping;
+                if (windowChannel && matched) {
+                    try { windowConfirmed=ac_window_channel(mapping,WindowOffset,WindowBytes)==1; }
+                    catch (EntryPointNotFoundException) { /* Legacy mapping, keep original banks. */ }
+                }
                 windowsLoading = matched;
                 Transport = "Windows shared memory";
             }
@@ -381,6 +451,9 @@ public sealed class AC1Session : IDisposable
                 if (!primed) {
                     Pack(request);
                     if (requestShared) request[12] |= (byte)(128 | next << 2 | (offscreen ? 8 : 0) | (WantMesh ? 16 : 0));
+                    // Request explicit acknowledgement on a direct transport.
+                    // A stale environment flag never grants memory access.
+                    if (channel>=0 && offscreen && windowChannel && !windowConfirmed) request[12]&=0x7f;
                     if (channel>=0) {
                         if (Transfer(request,true)==0 && !closing) throw new IOException("AC1 host disconnected. Check .local/game.log");
                     } else {
@@ -395,7 +468,8 @@ public sealed class AC1Session : IDisposable
                     id = BitConverter.ToInt32(header,0);
                 }
                 if (id == -2) continue; // No new offscreen frame yet.
-                bool direct = id == -3;
+                bool confirmed=id==-4 && channel>=0 && offscreen && windowChannel;
+                bool direct = id == -3 || confirmed;
                 if (direct) {
                     if (!Read(output,header)) return;
                     id = BitConverter.ToInt32(header,0);
@@ -412,7 +486,10 @@ public sealed class AC1Session : IDisposable
                     Transport = direct ? "shared memory" : "MIT-SHM";
                     // Publish only complete images. The reader holds gate until
                     // Texture2D has copied its bank, before the host reuses it.
-                    lock (gate) PublishBank(direct,ref next);
+                    lock (gate) {
+                        if (confirmed) windowConfirmed=true;
+                        PublishBank(direct,ref next);
+                    }
                 } else {
                     if (frame == null) {
                         frame = new byte[Bytes];
@@ -460,7 +537,13 @@ public sealed class AC1Session : IDisposable
             moviePace=paceMovies;
             combatPace=paceCombat;
             if (!ready) return false;
-            ReadFrameFormat();
+            if (!ReadFrameFormat()) {
+                ready=false;
+                DropSaved();
+                Error="Invalid Unity frame dimensions. Check the installed player files.";
+                if (waiting) Monitor.Pulse(gate);
+                return false;
+            }
             if (savedAt!=0) {
                 long age=Stopwatch.GetTimestamp()-savedAt;
                 if (!closing && sceneReady && scene==null && shared!=IntPtr.Zero &&
@@ -468,6 +551,7 @@ public sealed class AC1Session : IDisposable
                     age>=0 && age<=Stopwatch.Frequency/15 &&
                     (savedMovie ? moviePace && MovieFilter>=0 :
                                   combatPace && MovieFilter<0 && CombatActive) &&
+                    savedWidth==FrameWidth && savedHeight==FrameHeight &&
                     savedPixels.Length==FrameWidth*FrameHeight*4) {
                     FrameArrival=(double)savedAt/Stopwatch.Frequency;
                     savedAt=0;
@@ -480,7 +564,7 @@ public sealed class AC1Session : IDisposable
             FrameArrival=(double)readyAt/Stopwatch.Frequency;
             if (shared == IntPtr.Zero) fallback(pending);
             else if (!sceneReady || scene==null || !scene(shared,bank))
-                upload(IntPtr.Add(shared,bank*Bytes),FrameWidth*FrameHeight*4);
+                upload(PixelBank(bank,windowPixels),FrameWidth*FrameHeight*4);
             ready = false;
             if (waiting) Monitor.Pulse(gate);
             return true;

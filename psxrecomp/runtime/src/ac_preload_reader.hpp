@@ -669,7 +669,18 @@ public:
     uint64_t loadingStatus() const {
         return current && available() ? current->status() : 0;
     }
+    uint32_t arenaWarmup(const uint8_t* ram=nullptr,uint64_t now=0) {
+        if (!layout.combat || !Combat::master(revision) || revision!=layout.combat->revision ||
+            current || !available()) return 0;
+        // Only an existing mounted reader may label replay or return.
+        // It supplies no read schedule and cannot ask for fast loading.
+        const uint32_t result=gate.resultHint(revision,ram,now);
+        if (result) return sound ? 0 : result;
+        gate.samplePicker(revision,ram,now);
+        return sound ? 0 : gate.arenaWarmup();
+    }
     void finishLoading() {
+        gate.endWarmup();
         if (current) {
             if (stats && current->serial &&
                 (layout.combat || current->destination==garageTestDestination))

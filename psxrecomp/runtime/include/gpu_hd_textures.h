@@ -19,6 +19,11 @@ int gpu_hd_textures_configure(const char* root, int replacements_enabled,
 int gpu_hd_textures_configure_mods(const char* const* roots, size_t count,
                                    const char* captures, int dump_enabled,
                                    char* error, size_t capacity);
+/* Optional parallel ranks. Larger ranks win overlaps. The unranked API
+ * retains the original duplicate-key safety checks for legacy callers. */
+int gpu_hd_textures_configure_ranked_mods(const char* const* roots, const int* ranks, size_t count,
+                                           const char* captures, int dump_enabled,
+                                           char* error, size_t capacity);
 /* Installer-only scan; never changes the active renderer session or user files.
  * Checks declared target and every replacement image; not full-game coverage. */
 int gpu_hd_textures_validate_install(const char* input, const char* game_id,

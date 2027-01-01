@@ -1,4 +1,4 @@
-"""Check the staged Phantasma VRAM self-copy path without a disc or GPU."""
+"""Check the staged Phantasma and Master of Arena VRAM self-copy path without a disc or GPU."""
 from pathlib import Path
 import os
 import shutil
@@ -25,6 +25,8 @@ static int next_op;
 static int gpu_hd_textures_active(){return active;}
 static bool combat=true;
 int ac_pp_draws_combat(){return combat && !netplay;}
+static bool manual_turbo=false;
+int ac_moa_draws_combat(){return manual_turbo && combat && !netplay;}
 
 static bool gpu_display_is_depth24(){return depth24;}
 struct DuckTextureConfig { int convert_copies_to_writes; };
@@ -62,6 +64,15 @@ int main() {
 #ifdef PSX_COMBAT_WAIT
     check(slow);
     ac_vk_frame_known=1;
+#ifdef PSX_MASTER_WAIT
+    unsetenv("AC1_MOA_VK_COPY");
+    check(slow);
+    manual_turbo=true;
+    check("bce");
+    setenv("AC1_MOA_VK_COPY","0",1);
+    check(slow);
+    setenv("AC1_MOA_VK_COPY","1",1);
+#endif
     check("bce");
     assert(ac_vk_frame_deferred);
     ac_vk_frame_write(0,0,319,479);
@@ -94,6 +105,9 @@ int main() {
     }
     session=nullptr;check(slow);session=&pack;
     setenv("AC1_VK_HD_COPY","0",1);
+#ifdef PSX_MASTER_WAIT
+    manual_turbo=false;
+#endif
     ac_vk_frame_deferred=0;
 #endif
     check(slow);
@@ -125,6 +139,22 @@ def main():
             patch(ROOT, staged)
             rendered = staged.read_text()
             if name == "gpu_vk_renderer.c":
+                # Preserve set layout, fallback, and command ordering on both players.
+                for windows in (False, True):
+                    if windows:
+                        shutil.copyfile(ROOT / "psxrecomp/runtime/src" / name, staged)
+                        patch(ROOT, staged, windows=True)
+                    variant = staged.read_text()
+                    commands = [
+                        "p_vkCmdBindVertexBuffers(cb, 0, 1, &s_tbuf, &off);",
+                        "const VkDescriptorSet sets[] = {s_ds_tex, hd[hd_batch].set};",
+                        "p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pl_tex, 0, 2, sets, 0, NULL);",
+                        "TexPush tp = {0};",
+                    ]
+                    assert "VkDescriptorSetLayout textures[]={s_dsl_tex,s_dsl_blit};" in variant
+                    assert "if (!hd_descriptor(0,s_up_view))" in variant
+                    assert variant.count("\n    ".join(commands)) == 1
+                    assert "s_pl_tex, 0, 1, &s_ds_tex" not in variant
                 for coords in ("x0, y0, x1, y1", "bx0, by0, bx1, by1"):
                     expected = (f"rect_add(&s_pack_dirty, {coords});\n#ifdef AC1_VK_FRAME_GUARD\n"
                                 f"    ac_vk_frame_write({coords});\n#endif")
@@ -134,7 +164,8 @@ def main():
         src = tmp / "test.cpp"
         src.write_text("#include <initializer_list>\n" + SETUP + "".join(snippets) + CASES)
         binary = tmp / "check"
-        for flags in ([], ["-DPSX_COMBAT_WAIT=1", "-DPSX_HAVE_VULKAN=1", "-DPSX_NO_DEBUG_TOOLS=1"]):
+        flags_pp = ["-DPSX_COMBAT_WAIT=1", "-DPSX_HAVE_VULKAN=1", "-DPSX_NO_DEBUG_TOOLS=1"]
+        for flags in ([], flags_pp, flags_pp + ["-DPSX_MASTER_WAIT=1"]):
             subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra",
                             "-Werror", *flags, src, "-o", binary], check=True)
             subprocess.run([binary], check=True)

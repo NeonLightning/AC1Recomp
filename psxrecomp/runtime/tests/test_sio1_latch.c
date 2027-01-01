@@ -71,50 +71,136 @@ static void test_link(int peer) {
     check(!sio_read(status) && !sio1_link_active, "disconnected");
 }
 
-// Exercise the direct in-game client with a loopback peer. The second
-// fragment of the hello shares a TCP write with the first serial frame.
+// Use an independent loopback peer, so a protocol change on both ends
+// cannot accidentally pass a self-compatibility check. A zero selector
+// exercises the original sio1_net_start entry point after other titles.
+struct title { char selector; const char *hello; };
+static const struct title titles[] = {
+    {'1', "AC1/SIO1/1\n"}, {'P', "ACP/SIO1/1\n"}, {'M', "ACM/SIO1/1\n"},
+    {0, "AC1/SIO1/1\n"}
+};
+
+static int start_title(const struct title *title, const char *address, unsigned port) {
+    return title->selector ? sio1_net_start_game(address, port, 0, title->selector)
+                           : sio1_net_start(address, port, 0);
+}
+
+// Split immediately before the discriminator, then append the first serial
+// line frame to the final fragment. A bad peer must never attach. Clients
+// report failure, while hosts keep the same listener for a fresh peer.
+static int check_hello(int peer, const char *expected, const char *reply, int host) {
+    char hello[11];
+    int used = 0;
+    for (int i = 0; i < 250 && used < 11; ++i) {
+        if (sio1_net_step(i + 1) || sio1_link_active) return 0;
+        int got = recv(peer, hello + used, sizeof hello - used, MSG_DONTWAIT);
+        if (got > 0) used += got;
+        else if (got == 0 || (errno != EAGAIN && errno != EINTR)) return 0;
+        else usleep(1000);
+    }
+    if (used != 11 || memcmp(hello, expected, 11)) return 0;
+    if (send(peer, reply, 2, MSG_NOSIGNAL) != 2 || sio1_net_step(300) || sio1_link_active)
+        return 0;
+    char rest[11];
+    memcpy(rest, reply + 2, 9);
+    rest[9] = LINK_LINES;
+    rest[10] = 0x22;
+    if (send(peer, rest, sizeof rest, MSG_NOSIGNAL) != sizeof rest) return 0;
+    const int match = !strcmp(expected, reply);
+    for (int i = 0; i < 500; ++i) {
+        int state = sio1_net_step(i + 301);
+        if (state == 1) {
+            if (!match || !sio1_link_active) return 0;
+            // TCP can still deliver the final two bytes separately.
+            for (int j = 0; j < 100; ++j) {
+                if ((sio_read(0x1F801054) & 0x180) == 0x180) return 1;
+                usleep(1000);
+            }
+            return 0;
+        }
+        if (state < 0) return !host && !match && !sio1_link_active;
+        if (sio1_link_active) return 0;
+        if (host && !match) {
+            char byte;
+            int n = recv(peer, &byte, 1, MSG_DONTWAIT);
+            if (!n || (n < 0 && errno == ECONNRESET)) return 1;
+            if (n > 0) return 0;
+        }
+        usleep(1000);
+    }
+    return 0;
+}
+
+static void test_client(int server, unsigned port, const struct title *title, const char *reply) {
+    struct pollfd watch = {server, POLLIN, 0};
+    if (!start_title(title, "127.0.0.1", port) || poll(&watch, 1, 1000) != 1) {
+        check(0, "client connects to loopback");
+    } else {
+        int peer = accept(server, NULL, NULL);
+        check(peer >= 0 && check_hello(peer, title->hello, reply, 0),
+              !strcmp(title->hello, reply) ? "client greeting and first frame" : "client rejects peer");
+        if (peer >= 0) close(peer);
+    }
+    sio1_net_cancel();
+    check(!sio1_link_active, "client disconnects");
+}
+
+static void test_server_peer(const struct sockaddr_in *addr, const struct title *title,
+                             const char *reply) {
+    int peer = socket(AF_INET, SOCK_STREAM, 0);
+    check(peer >= 0 && !connect(peer, (const struct sockaddr *)addr, sizeof *addr)
+          && check_hello(peer, title->hello, reply, 1),
+          !strcmp(title->hello, reply) ? "server accepts retry and first frame" : "server rejects peer");
+    if (peer >= 0) close(peer);
+}
+
 static void test_direct_link(void) {
+    setenv("AC1_LINK_BIND", "127.0.0.1", 1);
     struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     int server = socket(AF_INET, SOCK_STREAM, 0);
     socklen_t len = sizeof addr;
-    if (server < 0 || bind(server, (struct sockaddr *)&addr, len) ||
+    int on = 1; // Reuse this same loopback port for the native host tests.
+    if (server < 0 || setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on) ||
+        bind(server, (struct sockaddr *)&addr, len) ||
         getsockname(server, (struct sockaddr *)&addr, &len) || listen(server, 1)) {
         check(0, "loopback test server");
+        if (server >= 0) close(server);
         return;
     }
     unsigned port = ntohs(addr.sin_port);
     check(!sio1_net_start("999.0.0.1", port, 0), "invalid IPv4 refused");
-    if (!sio1_net_start("127.0.0.1", port, 0)) {
-        check(0, "connect loopback");
-        close(server);
-        return;
+    check(!sio1_net_start_game("127.0.0.1", port, 0, 'X'), "unsupported client title refused");
+    check(!sio1_net_start_game(NULL, 0, 0, 'P') &&
+          !sio1_net_start_game(NULL, 65536, 0, 'M'), "invalid port refused");
+    char other_version[] = "AC1/SIO1/2\n";
+    const char *bad[] = {
+        "AC1/SIO1/1\n", "ACP/SIO1/1\n", "ACM/SIO1/1\n", "ACX/SIO1/1\n", other_version,
+    };
+    for (unsigned i = 0; i < sizeof titles / sizeof titles[0]; ++i) {
+        const struct title *title = &titles[i];
+        other_version[2] = title->hello[2];
+        for (unsigned j = 0; j < sizeof bad / sizeof bad[0]; ++j)
+            if (strcmp(title->hello, bad[j])) test_client(server, port, title, bad[j]);
+        test_client(server, port, title, title->hello);
     }
-    int peer = accept(server, NULL, NULL);
     close(server);
-    check(sio1_net_step(1) == 0, "waiting for hello");
-    char hello[11];
-    check(recv(peer, hello, sizeof hello, MSG_DONTWAIT) == 11 &&
-          !memcmp(hello, "AC1/SIO1/1\n", 11), "compatible greeting");
-    send(peer, "AC1/", 4, MSG_NOSIGNAL);
-    check(sio1_net_step(2) == 0 && !sio1_link_active, "incomplete greeting");
-    send(peer, "SIO1/1\n\001\042", 9, MSG_NOSIGNAL);
-    int state = 0;
-    for (int i = 0; i < 100 && !state; ++i) {
-        usleep(1000);
-        state = sio1_net_step(i+3);
-    }
-    check(state == 1 && sio1_link_active, "direct attachment");
-    check((sio_read(0x1F801054) & 0x180) == 0x180, "retain following line frame");
-    sio1_net_cancel();
-    close(peer);
-    check(!sio1_link_active, "disconnect");
-    setenv("AC1_LINK_BIND", "127.0.0.1", 1);
+    check(!sio1_net_start_game(NULL, port, 0, '\0'), "unsupported server title refused");
     check(sio1_net_start(NULL, port, 0) && !sio1_net_step(1), "listen");
     sio1_net_cancel();
     check(sio1_net_start(NULL, port, 0), "cancel releases port");
     sio1_net_cancel();
+    for (unsigned i = 0; i < sizeof titles / sizeof titles[0]; ++i) {
+        const struct title *title = &titles[i];
+        other_version[2] = title->hello[2];
+        check(start_title(title, NULL, port), "server listens");
+        for (unsigned j = 0; j < sizeof bad / sizeof bad[0]; ++j)
+            if (strcmp(title->hello, bad[j])) test_server_peer(&addr, title, bad[j]);
+        test_server_peer(&addr, title, title->hello);
+        sio1_net_cancel();
+        check(!sio1_link_active, "server disconnects");
+    }
 }
 #endif
 
@@ -127,6 +213,7 @@ int main(void) {
     setenv("PSX_SIO1_FD", fd, 1);
     sio_init();
     test_link(pair[1]);
+    unsetenv("PSX_SIO1_FD");
     test_direct_link();
     i_stat = 0;
 #endif

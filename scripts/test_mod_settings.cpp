@@ -1,5 +1,6 @@
 // Run from the repository root with a scratch directory as the only argument.
 #include "../launcher/mod_settings.hpp"
+#include "../psxrecomp/recompiler/lib/toml11/toml.hpp"
 #include <cassert>
 #include <fstream>
 #include <stdexcept>
@@ -265,6 +266,127 @@ art = "Legacy.png"
     load_local(migrated);
     assert(!get("clock").needs_reset() && get("clock").option("level")->value == "-3");
     assert(snapshot().find("keep-me") != std::string::npos);
+    // Installed packages share one position across all their switches.
+    const auto order = path.parent_path() / "order.toml";
+    assert(!fs::exists(order));
+    const auto sibling = graded + R"(
+[[feature]]
+id = "timer"
+name = "Timer"
+)";
+    std::ofstream(store / "manifest.toml") << sibling;
+    auto install = [&](const char* id, const char* label, const char* feature, const char* name) {
+        const auto folder = local / label;
+        fs::create_directory(folder);
+        auto text = replace_value(clock, "example.hud", id);
+        text = replace_value(text, "HUD", label);
+        text = replace_value(text, "clock", feature);
+        std::ofstream(folder / "manifest.toml") << replace_value(text, "Clock", name);
+    };
+    install("example.z", "Another", "extra", "Extra");
+    install("example.alpha", "Utility", "sample", "Zulu");
+    auto reopen = [&] { mods = ModSettings::load(local, order, "SCUS-94182"); };
+    auto move = [&](const char* feature, int direction) {
+        return ModSettings::move_package(mods, get(feature).package_id, direction);
+    };
+    auto document = [&] { return toml::parse(order.string()); };
+    using Order = std::vector<std::string>;
+    auto stored = [&] { return toml::find<Order>(document(), "mod_order"); };
+    reopen();
+    // Alphabetical IDs, not display names. Disabled features retain their place.
+    assert(mods.size() == 4 && mods[0].package_id == "example.alpha");
+    assert(mods[1].feature_id == "clock" && mods[2].feature_id == "timer" && mods[3].package_id == "example.z");
+    assert(get("clock").package_name == "HUD" && get("extra").package_name == "Another");
+    assert(get("timer").position == 2 && !get("timer").enabled && get("extra").position == 3);
+    assert(!move("extra", 1) && !move("sample", -1) && !move("clock", 0));
+    assert(!ModSettings::move_package(mods, "missing", -1));
+    assert(move("timer", -1) && get("clock").position == 1 && get("timer").position == 1);
+    assert(!get("timer").dirty && get("timer").order_changed() && !get("extra").order_changed());
+    reopen(); // Cancel / Escape discard the editor's draft.
+    assert(get("timer").position == 2 && !fs::exists(order));
+    assert(move("timer", 1) && move("clock", -1));
+    assert(ModSettings::save(order, mods) && !fs::exists(order));
+    assert(move("clock", 1) && ModSettings::save(order, mods));
+    assert((stored() == Order{"example.alpha", "example.z", "example.hud"}));
+    assert(!document().contains("feature") && !document().contains("package"));
+    assert(!get("clock").order_changed() && !get("timer").order_changed());
+    reopen();
+    assert(get("timer").position == 3 && get("clock").position == 3);
+
+    // Preserve dormant slots, pins, legacy settings and concurrent edits.
+    const std::string legacy = R"(format_version = 1
+mod_order = ["example.hud", "removed.mod", "another.game", "example.alpha"]
+[quick_mods]
+show = true
+[[package]]
+id = "example.hud"
+version = "1.0.0"
+enabled = true
+[package.values]
+number = 7
+[[package]]
+id = "removed.mod"
+version = "5.3.2"
+custom = ["keep", "this"]
+)";
+    std::ofstream(order) << legacy;
+    reopen();
+    assert(mods.size() == 3 && get("clock").directory == older);
+    assert(get("clock").position == 1 && get("extra").position == 3);
+    assert(move("clock", 1));
+    std::ofstream(order) << replace_value(legacy, "mod_order = [", "mod_order = [\"external.mod\", ")
+                         << "[sources]\nart = 'kept.png'\n";
+    auto expected = document();
+    expected["format_version"] = 2;
+    expected["mod_order"] = Order{"external.mod", "example.alpha", "removed.mod", "another.game",
+                                  "example.hud", "example.z"};
+    assert(ModSettings::save(order, mods) && document() == expected);
+    reopen();
+    assert(get("clock").position == 2 && get("clock").directory == older);
+
+    // A quick checkbox from an earlier snapshot is a feature-only save.
+    auto quick = std::vector<ModFeature>{get("clock")};
+    assert(move("clock", 1) && ModSettings::save(order, mods));
+    const auto moved = stored();
+    quick[0].enabled = false;
+    quick[0].dirty = true;
+    assert(ModSettings::save(order, quick) && stored() == moved);
+    reopen();
+    assert(!get("clock").enabled && get("clock").position == 3);
+    assert(document().at("package").at(1) == expected.at("package").at(1));
+
+    // Ignore bad IDs and repeats. Do not rewrite the list on a feature edit.
+    std::ofstream(order) << R"(format_version = 2
+mod_order = ["example.z", "Bad ID", "example.z", "absent.id"]
+)";
+    reopen();
+    assert(get("extra").position == 1 && get("sample").position == 2 && get("timer").position == 3);
+    const auto raw_order = stored();
+    get("extra").enabled = false;
+    get("extra").dirty = true;
+    assert(ModSettings::save(order, mods) && stored() == raw_order);
+
+    // Atomic option + order save. Movement alone cannot reset a stale choice.
+    const auto untouched = document();
+    assert(move("timer", -1));
+    set("clock", "level", "2");
+    assert(!ModSettings::save(order, mods) && document() == untouched);
+    assert(get("timer").order_changed());
+    set("clock", "level", "3");
+    assert(ModSettings::save(order, mods));
+    assert((stored() == Order{"example.z", "absent.id", "example.hud", "example.alpha"}));
+    std::ofstream(store / "manifest.toml") << replace_value(sibling, "max = 10", "max = 1");
+    reopen();
+    const auto frozen = document().at("feature");
+    assert(get("clock").needs_reset() && !get("extra").enabled);
+    assert(move("extra", 1) && ModSettings::save(order, mods));
+    assert(get("clock").needs_reset() && document().at("feature") == frozen);
+    reopen();
+    get("clock").dirty = true;
+    assert(move("timer", 1) && ModSettings::save(order, mods));
+    reopen();
+    assert(!get("clock").needs_reset() && get("clock").option("level")->value == "-3");
+
     fs::rename(local, path.parent_path() / "uninstalled");
     assert(ModSettings::load(local, path, "SCUS-94182").empty());
     mods = ModSettings::load(catalog, path);

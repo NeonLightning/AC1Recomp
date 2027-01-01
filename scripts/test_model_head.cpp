@@ -7,28 +7,47 @@
 #include "mod_runtime.h"
 #include "gte.h"
 #include "gpu_render.h"
+#include "gpu_hd_textures.h"
 #include "texture_image_decode.h"
+#include <chrono>
 #include <cstdio>
-
-// These original flat fixtures must never decode or submit an albedo.
-// The opt-in image path has its own parser and lifetime tests.
-bool texture_image_probe(const uint8_t*, size_t, size_t, TextureImageProbe&, std::string&) {
-    std::abort();
-}
-bool texture_image_decode(const uint8_t*, size_t, size_t, DecodedTextureImage&, std::string&) {
-    std::abort();
-}
-extern "C" void gr_draw_model_triangle(const GrModelTriangle*) { std::abort(); }
+#include <fstream>
 
 namespace {
 uint8_t* memory;
 uint8_t scratch[1024];
 unsigned triangles;
+uint64_t drawn_image;
+int package_priority = 1;
+bool allow_image;
 int online;
 void (*activate_parts)(), (*activate)(), (*reset_mods)(), (*restored)();
 PSXRecompV4::ModPackage installed;
 } // namespace
+// Only the priority fixture may decode an image. The ordinary sample
+// meshes must still use the flat draw path exclusively.
+bool texture_image_probe(const uint8_t* bytes, size_t n, size_t, TextureImageProbe& probe, std::string&) {
+    EXPECT_PART(allow_image && n == 1 && bytes[0] == 'P');
+    probe = {1, 1, TextureImageFormat::Png};
+    return true;
+}
+bool texture_image_decode(const uint8_t*, size_t, size_t, DecodedTextureImage& out, std::string&) {
+    EXPECT_PART(allow_image);
+    out.width = out.height = 1;
+    out.allocate();
+    std::memset(out.rgba.get(), 255, 4);
+    return true;
+}
+extern "C" void gr_draw_model_triangle(const GrModelTriangle* tri) {
+    EXPECT_PART(allow_image && tri && tri->image);
+    drawn_image = tri->image;
+    ++triangles;
+}
+
 namespace PSXRecompV4 {
+int mod_runtime_active_priority() {
+    return package_priority;
+}
 const ModPackage* mod_runtime_active_owner(std::string& feature) {
     feature = "head";
     return &installed;
@@ -357,6 +376,7 @@ bool draw(Change change, S target = S::ForearmRight) {
     scene(f);
     memory = f.bytes.data();
     triangles = 0;
+    drawn_image = 0;
     acmodel::bind(acmodel::Disc::Ac10);
     EXPECT_PART(ac_model_enabled);
     const auto i = f.index(target);
@@ -688,10 +708,106 @@ void check_tread_gap() {
     EXPECT_PART(left && right && left + right == outline.count);
     EXPECT_PART(!shadow::contact(Slot::Head) && !shadow::contact(Slot::BladeLeft));
 }
+// A mapped triangle is distinguishable from the flat Solstice forearm at
+// the actual draw hook. The production decoder has its own image tests.
+void mapped_arm(const std::filesystem::path& root) {
+    std::string json = R"({
+        "asset":{"version":"2.0"},"nodes":[{"mesh":0}],"materials":[{"doubleSided":true}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":0}]}],
+        "buffers":[{"byteLength":64}],
+        "bufferViews":[{"buffer":0,"byteLength":60,"byteStride":20},
+                       {"buffer":0,"byteOffset":60,"byteLength":3}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+                     {"bufferView":0,"byteOffset":12,"componentType":5126,"count":3,"type":"VEC2"},
+                     {"bufferView":1,"componentType":5121,"count":3,"type":"SCALAR"}]
+    })";
+    while (json.size() % 4)
+        json += ' ';
+    const uint32_t header[] = {0x46546c67, 2, uint32_t(json.size() + 92), uint32_t(json.size()), 0x4e4f534a};
+    const uint32_t bin[] = {64, 0x004e4942};
+    const float points[][5] = {{0, 0, 0, 0, 0}, {1, 0, 0, 1, 0}, {0, 1, 1, 0, 1}};
+    const uint8_t indices[] = {0, 1, 2, 0};
+    std::ofstream file(root / "forearm-right.glb", std::ios::binary);
+    auto put = [&](const auto& block) { file.write(reinterpret_cast<const char*>(&block), sizeof(block)); };
+    put(header);
+    file << json;
+    put(bin);
+    put(points);
+    put(indices);
+    EXPECT_PART(file.good());
+    std::ofstream(root / "forearm-right.albedo.png", std::ios::binary).put('P');
+}
+
+void check_priority(const std::filesystem::path& examples) {
+    namespace fs = std::filesystem;
+    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto root = fs::temp_directory_path() / ("ac1-model-priority-" + std::to_string(nonce));
+    EXPECT_PART(fs::create_directory(root));
+    mapped_arm(root);
+    EXPECT_PART(fs::create_directory(root / "bad"));
+    std::ofstream(root / "bad" / "forearm-right.glb", std::ios::binary) << "invalid";
+    const auto arms = examples / "solstice-arms";
+    unsigned serial = 0;
+    auto offer = [&](const fs::path& path, int priority) {
+        installed.id = "fixture.pack-" + std::to_string(++serial);
+        installed.root = path;
+        package_priority = priority;
+        activate_parts();
+    };
+    reset_mods();
+    allow_image = true;
+    // The runtime assigns every installed package a unique, positive rank.
+    offer(examples / "solstice-core", 1);
+    offer(root, 2);
+    EXPECT_PART(draw(Change::Control) && triangles == 1 && drawn_image);
+    const auto low = drawn_image;
+    GpuHdTextureImage lease{}, unused{};
+    EXPECT_PART(gr_acquire_model_image(low, &lease));
+    offer(arms, 100000);
+    EXPECT_PART(draw(Change::Control) && triangles > 1 && !drawn_image);
+    EXPECT_PART(!gr_acquire_model_image(low, &unused) && lease.rgba[0] == 255);
+    gr_release_model_image(&lease);
+    activate_parts(); // Duplicate registration by the same owner.
+    offer(root, 3);
+    EXPECT_PART(!draw(Change::Control) && draw(Change::Control, S::Torso));
+    offer(root, 100001);
+    EXPECT_PART(draw(Change::Control) && triangles == 1 && drawn_image && drawn_image != low);
+    const auto high = drawn_image;
+    offer(arms, 1024);
+    offer(root / "bad", 2000000000);
+    restored();
+    EXPECT_PART(draw(Change::Control) && drawn_image == high);
+    offer(root, 100002);
+    EXPECT_PART(draw(Change::Control) && drawn_image && drawn_image != high);
+    EXPECT_PART(!gr_acquire_model_image(high, &unused));
+    const auto duplicate = drawn_image;
+    activate_parts();
+    EXPECT_PART(!draw(Change::Control) && !gr_acquire_model_image(duplicate, &unused));
+    offer(arms, 2000000001);
+    EXPECT_PART(draw(Change::Control) && triangles > 1 && !drawn_image);
+    EXPECT_PART(draw(Change::Control, S::Torso));
+    reset_mods();
+    offer(root, 1);
+    EXPECT_PART(draw(Change::Control) && drawn_image);
+    const auto last = drawn_image;
+    reset_mods();
+    EXPECT_PART(!gr_acquire_model_image(last, &unused));
+    allow_image = false;
+    fs::remove_all(root);
+}
+
 void check_shadows(const std::filesystem::path& examples) {
     reset_mods();
-    installed.id = "fixture.legs";
     installed.root = examples / "solstice-legs";
+    installed.id = "fixture.duplicate-legs";
+    package_priority = 1;
+    activate_parts();
+    activate_parts();
+    acmodel::bind(Disc::Ac10);
+    EXPECT_PART(!ac_model_enabled);
+    // A later owner can replace the rejected duplicate, including floor contacts.
+    installed.id = "fixture.legs";
+    package_priority = 2;
     activate_parts();
     for (unsigned k = 0; k <= unsigned(ShadowFault::WrongController); ++k) {
         const auto fault = ShadowFault(k);
@@ -730,9 +846,11 @@ void check_shadows(const std::filesystem::path& examples) {
 bool check_ownership(const std::filesystem::path& examples) {
     reset_mods();
     installed.id = "fixture.arms";
+    package_priority = 2;
     installed.root = examples / "solstice-arms";
     activate_parts();
     installed.id = "fixture.core";
+    package_priority = 1;
     installed.root = examples / "solstice-core";
     activate_parts();
     EXPECT_PART(draw(Change::Control, S::Torso));
@@ -750,10 +868,13 @@ bool check_ownership(const std::filesystem::path& examples) {
     reject("same-field corrupt stride", draw(Change::SameFieldStride));
     reject("compact mode with quad stride", mode_pair(25, 1));
     reject("quad mode with compact stride", mode_pair(17, 2));
-    // Overlapping packs fall back per slot and leave other packs enabled.
+    // An overlapping package wins its own slots without affecting the torso.
     installed.id = "fixture.second-arms";
     installed.root = examples / "solstice-arms";
+    package_priority = 3;
     activate_parts();
+    EXPECT_PART(draw(Change::Control));
+    activate_parts(); // A malformed duplicate affects only the repeated slots.
     EXPECT_PART(!draw(Change::Control));
     EXPECT_PART(draw(Change::Control, S::Torso));
     reset_mods();
@@ -767,10 +888,16 @@ int main(int argc, char** argv) {
     if (!check_ownership(std::filesystem::path(argv[1]).parent_path()))
         return 6;
     check_tread_gap();
+    check_priority(std::filesystem::path(argv[1]).parent_path());
     check_shadows(std::filesystem::path(argv[1]).parent_path());
     installed.id = "fixture.head";
     installed.root = argv[1];
     reset_mods();
+    package_priority = 0; // No active installed rank.
+    activate();
+    acmodel::bind(Disc::Ac10);
+    EXPECT_PART(!ac_model_enabled);
+    package_priority = 1;
     activate();
     acmodel::bind(Disc::Unknown);
     if (ac_model_enabled)

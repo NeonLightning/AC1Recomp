@@ -3,6 +3,13 @@
 static int make_image(VkFormat,int,int,VkImageUsageFlags,VkImageAspectFlags,
                       VkImage*,VkDeviceMemory*,VkImageView*);
 static AC1Frames *unity;
+static AC1WindowChannel *ac_vk_window;
+static unsigned ac_window_bytes, ac_last_request;
+static unsigned ac_import_capacity;
+static Uint64 ac_retry_window_at;
+static VkBuffer ac_bank_buffer(int bank) {
+    return ac_window_bytes ? ac_window_range[bank].buf : ac_host_buffer;
+}
 static VkDeviceMemory unity_mem[VK_FRAMES], read_mem;
 static VkBuffer read_buf;
 static void *read_map;
@@ -34,6 +41,9 @@ static void unity_release(void) {
     shmdt(unity);
 #endif
     unity = NULL;
+    ac_vk_window=NULL;
+    ac_window_bytes=ac_last_request=ac_import_capacity=0;
+    ac_retry_window_at=0;
     for (int i=0; i<VK_FRAMES; i++) {
         if (s_sc_images[i]) p_vkDestroyImage(s_dev,s_sc_images[i],NULL);
         if (unity_mem[i]) p_vkFreeMemory(s_dev,unity_mem[i],NULL);
@@ -51,6 +61,7 @@ static int unity_create(void) {
     void *address=ac_map_channel(id);
     if (!address) return 0;
     unity=address;
+    ac_vk_window=ac_window_enabled() ? address : NULL;
     memset(s_sc_images,0,sizeof s_sc_images);
     mesh_enabled=getenv("AC1_MESH") && !strcmp(getenv("AC1_MESH"),"1");
     const int imported=!mesh_enabled && ac_host_import(unity);
@@ -76,6 +87,89 @@ static int unity_create(void) {
     fprintf(stdout,"AC1Unity: offscreen Vulkan %ux%u, bypassing window presentation\n",
             s_sc_extent.width,s_sc_extent.height);
     return 1;
+}
+
+// Called by acquire_present before taking a fence or binding any old view.
+// Keep the active target alive until a complete replacement can be used.
+// Never unmap the channel or reset a pending Unity input/frame request here.
+static void destroy_swapchain(void);
+static void unity_window_size(void) {
+    const unsigned request=ac_window_request(ac_vk_window);
+    if (!request || (request==ac_last_request &&
+                     (!ac_retry_window_at || SDL_GetTicks()<ac_retry_window_at))) return;
+    ac_last_request=request;
+    ac_retry_window_at=0;
+    const unsigned w=request>>16,h=request&65535;
+    if (!ac_window_valid(w,h) || (s_sc_extent.width==w && s_sc_extent.height==h)) return;
+    VkPhysicalDeviceProperties props;
+    p_vkGetPhysicalDeviceProperties(s_phys,&props);
+    const VkPhysicalDeviceLimits *l=&props.limits;
+    if (w>l->maxImageDimension2D || h>l->maxImageDimension2D ||
+        w>l->maxFramebufferWidth || h>l->maxFramebufferHeight ||
+        w>l->maxViewportDimensions[0] || h>l->maxViewportDimensions[1]) {
+        fprintf(stderr,"AC1Unity: unsupported Vulkan output %ux%u\n",w,h);
+        return;
+    }
+    VkImage images[VK_FRAMES]={0};
+    VkDeviceMemory memory[VK_FRAMES]={0};
+    AcHostRange ranges[2]={0};
+    VkBuffer buffer=VK_NULL_HANDLE;
+    VkDeviceMemory staging=VK_NULL_HANDLE;
+    void *mapped=NULL;
+    const VkDeviceSize bytes=(VkDeviceSize)w*h*4;
+    const int reuse=ac_import_capacity>=bytes && ac_window_range[0].buf && ac_window_range[1].buf;
+    if (!reuse && !ac_window_commit(ac_vk_window,w,h)) goto fail;
+    for (int i=0;i<VK_FRAMES;i++) {
+        if (!make_image(s_sc_format,w,h,
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,VK_IMAGE_ASPECT_COLOR_BIT,
+                &images[i],&memory[i],NULL)) goto fail;
+    }
+    const int slot=__atomic_load_n(&transfer_slot,__ATOMIC_ACQUIRE);
+    if (slot) transfer_drain(slot-1);
+    if (p_vkDeviceWaitIdle(s_dev)!=VK_SUCCESS) goto fail;
+    if (!mesh_enabled && !reuse) {
+        for (int i=0;i<2;i++) {
+            if (!ac_host_range(ac_vk_window->pixels[i],bytes,ac_window_capacity((unsigned)bytes),
+                               &ranges[i].buf,&ranges[i].mem)) {
+                ac_free_ranges(ranges);
+                break;
+            }
+        }
+    }
+    // The optional geometry path reads a full VRAM sheet even in a tiny window.
+    VkDeviceSize needed=mesh_enabled && bytes<AC1_VRAM_BYTES ? AC1_VRAM_BYTES : bytes;
+    if (!reuse && !ranges[0].buf && !make_staging(needed,&buffer,&staging,&mapped)) goto fail;
+    destroy_swapchain();
+    if (!reuse) {
+        ac_host_release();
+        if (read_map) staging_destroy(read_buf,read_mem);
+        read_buf=buffer; read_mem=staging; read_map=mapped;
+        memcpy(ac_window_range,ranges,sizeof ranges);
+        ac_import_capacity=mapped ? 0 : (unsigned)bytes;
+    }
+    for (int i=0;i<VK_FRAMES;i++) {
+        p_vkDestroyImage(s_dev,s_sc_images[i],NULL);
+        p_vkFreeMemory(s_dev,unity_mem[i],NULL);
+        s_sc_images[i]=images[i];
+        unity_mem[i]=memory[i];
+    }
+    s_sc_extent=(VkExtent2D){w,h};
+    ac_window_bytes=(unsigned)bytes;
+    ac_history.valid=ac_copy_ok=0;
+    fprintf(stdout,"AC1Unity: window Vulkan %ux%u, transfer %s\n",
+            w,h,mapped ? "staging" : "shared");
+    return;
+fail:
+    // Keep the current frame and rate-limit retries under memory pressure.
+    ac_retry_window_at=SDL_GetTicks()+2000;
+    ac_free_ranges(ranges);
+    for (int i=0;i<VK_FRAMES;i++) {
+        if (images[i]) p_vkDestroyImage(s_dev,images[i],NULL);
+        if (memory[i]) p_vkFreeMemory(s_dev,memory[i],NULL);
+    }
+    fprintf(stderr,"AC1Unity: cannot allocate %ux%u, keeping %ux%u\n",
+            w,h,s_sc_extent.width,s_sc_extent.height);
 }
 
 // Only populated for the duration of a 24-bit original movie present.
@@ -114,7 +208,7 @@ static int unity_direct_movie(void) {
     unity_publish_movie(state-(mesh ? AC1_MESH0 : AC1_WRITE0));
     ac_wake_channel(unity);
     unity_transfer_count();
-    psx_video_telemetry_compose(PSX_VIDEO_VULKAN,s_scale,0,0,AC1_WIDTH,AC1_HEIGHT,0,0);
+    psx_video_telemetry_compose(PSX_VIDEO_VULKAN,s_scale,0,0,s_sc_extent.width,s_sc_extent.height,0,0);
     psx_video_telemetry_present(1);
     host_osd_present_done();
     static unsigned direct_count;
@@ -153,12 +247,13 @@ static void unity_submit(VkCommandBuffer cb,VkImage sc,uint32_t fr,AcSkipView vi
             img_barrier(cb,sc,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                         VK_ACCESS_MEMORY_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT,
                         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT);
-            copy.imageExtent=(VkExtent3D){AC1_WIDTH,AC1_HEIGHT,1};
+            copy.imageExtent=(VkExtent3D){s_sc_extent.width,s_sc_extent.height,1};
             // One outstanding fence protects the requested bank. The other
             // bank stays available for Unity to upload without a new lock.
             if (ac_host_buffer) copy.bufferOffset=(VkDeviceSize)bank*AC1_BYTES;
+            const VkBuffer target=ac_bank_buffer(bank);
             p_vkCmdCopyImageToBuffer(cb,sc,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                     ac_host_buffer ? ac_host_buffer : read_buf,1,&copy);
+                                     target ? target : read_buf,1,&copy);
         }
         VkMemoryBarrier b={VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -181,6 +276,7 @@ static void unity_submit(VkCommandBuffer cb,VkImage sc,uint32_t fr,AcSkipView vi
         } else {
             AC1Scene *dst=&unity->scene[bank];
             dst->count=0;
+            if (!scene && ac_window_bytes) ac_window_format(dst,s_sc_extent.width,s_sc_extent.height);
             if (scene) {
                 // Copy batch data while the GPU is finishing the texture read.
                 memcpy(dst,&mesh_last,6*sizeof(int));
@@ -203,7 +299,7 @@ static void unity_submit(VkCommandBuffer cb,VkImage sc,uint32_t fr,AcSkipView vi
         if (movie || repeat || !transfer_async) ac_wake_channel(unity);
         unity_transfer_count();
     }
-    psx_video_telemetry_compose(PSX_VIDEO_VULKAN,s_scale,0,0,AC1_WIDTH,AC1_HEIGHT,0,0);
+    psx_video_telemetry_compose(PSX_VIDEO_VULKAN,s_scale,0,0,s_sc_extent.width,s_sc_extent.height,0,0);
     psx_video_telemetry_present(result==VK_SUCCESS);
     mesh_visible=0;
     s_frame_idx++;

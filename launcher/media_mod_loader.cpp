@@ -7,6 +7,7 @@
 #include "psx_path_utf8.h"
 #include "../psxrecomp/runtime/third_party/json11/json11.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,13 +21,14 @@
 
 namespace {
 namespace fs = std::filesystem;
-struct Movie { std::string path; int format; };
+struct Movie { std::string path; int format; int priority; };
+struct TextureRoot { std::string path; int priority; };
 using Movies = std::map<int, Movie>;
 struct Plan {
     std::string disc, capture;
     bool dump = false;
     Movies movies;
-    std::vector<std::string> textures;
+    std::vector<TextureRoot> textures;
 };
 Plan pending;
 Movies playing;
@@ -65,7 +67,7 @@ int sector(const std::string& key) {
     return value;
 }
 
-bool read_movies(const fs::path& root) {
+bool read_movies(const fs::path& root, int priority) {
     const auto index = root / "fmv.json";
     const auto dir = root / "fmv";
     if (!regular(index) || !directory(dir)) return false;
@@ -95,14 +97,18 @@ bool read_movies(const fs::path& root) {
         if (ext != ".mp4" && ext != ".webm") return false;
         const auto path = dir / name;
         if (!regular(path)) return false;
-        selected.emplace(lba, Movie{psx_path::utf8(path), ext == ".mp4" ? 1 : 2});
+        selected.emplace(lba, Movie{psx_path::utf8(path), ext == ".mp4" ? 1 : 2, priority});
     }
     for (const auto& item : selected) {
         auto added = pending.movies.insert(item);
-        if (!added.second) {
-            // Never depend on discovery order for two enabled conflicting mods.
-            added.first->second = {};
-            std::fprintf(stderr, "AC1 movies: conflicting mods for sector %d, using original\n", item.first);
+        if (added.second) continue;
+        auto& current = added.first->second;
+        if (priority > current.priority) current = item.second;
+        else if (priority == current.priority) {
+            // Unique package ranks. Repeated claims inside one package
+            // remain invalid even when it outranks a different supplier.
+            current = {"", 0, priority};
+            std::fprintf(stderr, "AC1 movies: duplicate sector %d in one package, using original\n", item.first);
         }
     }
     return true;
@@ -110,7 +116,7 @@ bool read_movies(const fs::path& root) {
 void movies() {
     const auto* mod = owner();
     if (!mod || disabled("AC1_RL_MOVIES")) return;
-    if (!read_movies(mod->root))
+    if (!read_movies(mod->root, PSXRecompV4::mod_runtime_active_priority()))
         std::fprintf(stderr, "AC1 movies: invalid fmv.json or missing video in %s\n", mod->id.c_str());
 }
 void textures() {
@@ -119,11 +125,16 @@ void textures() {
     const auto base = mod->root / "textures";
     const auto folder = base / pending.disc;
     if (!directory(base) || !directory(folder)) return;
-    if (pending.textures.size() >= 64) {
-        std::fprintf(stderr, "AC1 textures: too many active packs, skipping %s\n", mod->id.c_str());
-        return;
+    // Limit by user order even if dependency activation arrived earlier.
+    auto& roots = pending.textures;
+    const int rank = PSXRecompV4::mod_runtime_active_priority();
+    const auto at = std::upper_bound(roots.begin(), roots.end(), rank,
+        [](int a, const TextureRoot& b) { return a > b.priority; });
+    roots.insert(at, TextureRoot{psx_path::utf8(folder), rank});
+    if (roots.size() > 64) {
+        std::fprintf(stderr, "AC1 textures: limit is 64, skipping %s\n", roots.back().path.c_str());
+        roots.pop_back();
     }
-    pending.textures.push_back(psx_path::utf8(folder));
 }
 } // namespace
 
@@ -141,10 +152,14 @@ extern "C" void ac_media_finish() {
     }
     if (!pending.textures.empty() || pending.dump) {
         std::vector<const char*> paths;
-        for (const auto& root : pending.textures) paths.push_back(root.c_str());
+        std::vector<int> ranks;
+        for (const auto& root : pending.textures) {
+            paths.push_back(root.path.c_str());
+            ranks.push_back(root.priority);
+        }
         char error[512]{};
-        if (!gpu_hd_textures_configure_mods(paths.data(), paths.size(), pending.capture.c_str(),
-                                            pending.dump, error, sizeof(error)))
+        if (!gpu_hd_textures_configure_ranked_mods(paths.data(), ranks.data(), paths.size(),
+                pending.capture.c_str(), pending.dump, error, sizeof(error)))
             std::fprintf(stderr, "AC1 textures: %s. Using original artwork.\n", error);
     }
     pending = {};

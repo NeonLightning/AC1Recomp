@@ -1,5 +1,6 @@
 #pragma once
 #include <climits>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -32,6 +33,10 @@ struct ModFeature {
     bool dirty = false;
     std::vector<ModOption> options;
     std::vector<ModResource> resources;
+    std::string package_name;
+    // One-based, top-first positions for installed packages. Built-ins stay at zero.
+    std::size_t position = 0, saved_position = 0;
+    bool order_changed() const { return position != saved_position; }
     bool needs_reset() const {
         if (enabled) for (const auto& opt : options) if (opt.stale) return true;
         return false;
@@ -43,6 +48,8 @@ struct ModFeature {
 };
 
 namespace ModSettings {
+// Move all the package's visible features together, without changing enablement.
+bool move_package(std::vector<ModFeature>& features, const std::string& package_id, int direction);
 // A title ID selects installed packages for the RecompLauncher editor.
 // The default loads the built-in feature catalog for the standalone UI.
 std::vector<ModFeature> load(const std::filesystem::path& catalog, const std::filesystem::path& path,

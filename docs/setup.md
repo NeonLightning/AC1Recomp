@@ -19,7 +19,7 @@ Under **Assets**, choose a package by its filename ending. The AppImage’s `.zs
 
 Keep `runtime/` beside the launcher and allow room for disc tracks, generated files and cache. For updates, [back up your saves](saves.md) and extract to a fresh folder. If your AppImage came from the Unity test repository, download the [main AC1Recomp AppImage](https://github.com/NeonLightning/AC1Recomp/releases) once to switch update feeds.
 
-To verify the 0.4.5 AppImage, put its matching checksum beside the file and run `sha256sum -c AC1Recomp-0.4.5-x86_64.AppImage.sha256`. For a tarball, substitute its checksum filename. In PowerShell, run `Get-FileHash .\armored-core-recomp-0.4.5-windows-x64.zip -Algorithm SHA256` and compare the result with the supplied checksum. Adjust the version to match your download.
+To verify the 0.4.6 AppImage, put its matching checksum beside the file and run `sha256sum -c AC1Recomp-0.4.6-x86_64.AppImage.sha256`. For a tarball, substitute its checksum filename. In PowerShell, run `Get-FileHash .\armored-core-recomp-0.4.6-windows-x64.zip -Algorithm SHA256` and compare the result with the supplied checksum. Adjust the version to match your download.
 
 ## Set up a game
 
@@ -53,16 +53,18 @@ Select **Settings → Mods → Local Mods menu → Show before Play** to configu
 
 Select the game in the main launcher or open its individual launcher, then open **Mods**. Press **F1** or **LB** from **Game** to go straight there. The installed list shows only mods for the selected game. Switches save immediately. Choose **Local Mods** for detailed settings and **Refresh** after adding files by hand. **Game → Local Mods** and the shortcuts under **Video** still open the same editor.
 
+**Load order** is set in **Local Mods**. Select an installed package and choose **Move Up** or **Move Down**, then save and restart the game. At the top of the list, an enabled pack takes precedence for the assets it replaces. Each package has one position. No two packages can tie.
+
 Standalone launchers offer two installation methods.
 
 - **GameBanana → Files → Install** downloads the ZIP you pick from the Armored Core hub. Public listings with content ratings carry a warning. Choose **Files** to see the ratings and **View mod page** to check compatibility. Only files with a clean scan are available. A slow download shows progress and can be canceled. If the connection drops, the installer tries once to resume the same ZIP. Opening the launcher or Local Mods does not contact the store.
-- **Install ZIP** works offline. Select a single mod such as `Solstice-1.0.0.zip`. If you downloaded the [example collection](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.5/AC1Recomp-0.4.5-mod-source.zip), unpack it first and pick a ZIP from `packages/`.
+- **Install ZIP** works offline. Select a single mod such as `Solstice-1.0.0.zip`. If you downloaded the [example collection](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/AC1Recomp-0.4.6-mod-source.zip), unpack it first and pick a ZIP from `packages/`.
 
 For [movie and texture packs](replacements.md), run setup once for games built with an older version. Keep original disc conversions local.
 
 Installing adds files immediately. Review the mod's settings and choose **Save & Close**. **Cancel** or **Esc** discards unsaved edits and keeps installed files. To remove or replace a mod, move its folder out of `mods/installed/` before installing another copy. Save any edits before installing or refreshing.
 
-For a manual install choose **Open Mods Folder**, extract one mod per folder and choose **Refresh**. The stable AppImage uses `~/.config/ACRecomp/project-0.4.5-<build>/source/mods/installed/`. If you used the preview or an older version, use the original ZIPs or copy your mod folders from `~/.config/ACRecomp/preview-data/mods/installed/`. If you set `XDG_CONFIG_HOME`, use that folder in place of `~/.config`.
+For a manual install choose **Open Mods Folder**, extract one mod per folder and choose **Refresh**. The stable AppImage uses `~/.config/ACRecomp/project-0.4.6-<build>/source/mods/installed/`. If you used the preview or an older version, use the original ZIPs or copy your mod folders from `~/.config/ACRecomp/preview-data/mods/installed/`. If you set `XDG_CONFIG_HOME`, use that folder in place of `~/.config`.
 
 You can also open the same editor directly from a terminal in the launcher's folder.
 
@@ -70,7 +72,7 @@ You can also open the same editor directly from a terminal in the launcher's fol
 | --- | --- |
 | Linux tarball | `./ArmoredCoreLauncher --edit-local-mods armored-core` |
 | Windows ZIP (PowerShell) | `.\ArmoredCoreLauncher.exe --edit-local-mods armored-core` |
-| Linux AppImage | `./AC1Recomp-0.4.5-x86_64.AppImage --edit-local-mods armored-core` |
+| Linux AppImage | `./AC1Recomp-0.4.6-x86_64.AppImage --edit-local-mods armored-core` |
 
 For the other games, replace `armored-core` with `project-phantasma` or `master-of-arena`. The examples archive contains **Hangar Clock**, the **Solstice** helmet and nine body and weapon packs. Extract only the ZIPs you want. A new sample is enabled by default. Your choices apply to all supported titles in that installation. To inspect the models offline, open `Solstice.html` in a browser. See [making HUD and model mods](modding.md).
 

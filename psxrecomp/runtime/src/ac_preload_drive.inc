@@ -160,6 +160,10 @@ void stop() {
 uint64_t loadingStatus() {
     return engine ? engine->loadingStatus() : 0;
 }
+uint32_t arenaWarmup(unsigned revision,const uint8_t* ram,uint64_t now) {
+    return engine && mountedCombat && revision==mountedCombat->revision &&
+        engine->discRevision()==revision ? engine->arenaWarmup(ram,now) : 0;
+}
 void finishLoading() {
     if (engine) engine->finishLoading();
 }

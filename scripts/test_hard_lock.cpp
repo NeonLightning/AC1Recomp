@@ -409,9 +409,49 @@ void test_target_switch_and_break_and_death() {
     assert(!s.is_locked());
 }
 
-void test_arena_p2_isolation_and_guards(const Profile& prof, const Layout& l, uint32_t p2_offset) {
+void set_moa_alternate(std::vector<uint8_t>& m, uint8_t movement) {
+    const Layout& l = moa_arena;
+    put32(m, l.actor_base, 0x801d8bb0u);
+    put32(m, l.actor_base + l.off.actor_ctrl, 0x800889f8u);
+    m[l.state + 0x278] = movement;
+}
+
+void test_moa_controller_guard() {
+    std::vector<uint8_t> m(2 * 1024 * 1024);
+    const Layout& l = moa_arena;
+    setup_layout(m, l);
+    // A tracked rival cannot grant an unknown P1 routine access to the controls.
+    put32(m, l.actor_base + l.actor_stride + l.off.actor_ctrl, 0x800889f8u);
+    assert(Session::overlay_valid(l, m.data()) && Session::control_overlay_valid(l, m.data()));
+    put32(m, l.actor_base + l.off.actor_ctrl, 0x800889f8u);
+    assert(!Session::control_overlay_valid(l, m.data()));
+    set_moa_alternate(m, 2);
+    const auto valid = [&] { return Session::control_overlay_valid(l, m.data()); };
+    assert(valid() && !Session::overlay_valid(l, m.data()));
+    const auto reject = [&](uint32_t field, uint8_t delta) {
+        m[field] ^= delta;
+        assert(!valid());
+        m[field] ^= delta;
+    };
+    reject(l.state + 0x278, 2);
+    reject(l.state + 0x278, 1);
+    reject(l.actor_base, 4);
+    reject(0x1d8bba, 1);
+    reject(l.actor_base + 0x36, 1);
+    reject(l.actor_base + l.off.actor_ctrl + 3, 0x80);
+    reject(l.cam3p_pc, 1);
+    reject(l.tick_pc, 1);
+    assert(valid());
+    setup_layout(m, moa_mission);
+    put32(m, moa_mission.actor_base + moa_mission.off.actor_ctrl, 0x800889f8u);
+    assert(!Session::control_overlay_valid(moa_mission, m.data()));
+}
+
+void test_arena_p2_isolation_and_guards(const Profile& prof, const Layout& l, uint32_t p2_offset,
+                                        uint8_t movement = 0) {
     std::vector<uint8_t> m(2 * 1024 * 1024);
     setup_layout(m, l);
+    if (movement) set_moa_alternate(m, movement);
     set_actor(m, l, 1, 500, -300, 1000, 0);
 
     Session s;
@@ -590,9 +630,10 @@ void test_ac6_range_fov_and_los_rules() {
     assert(!s.is_locked());
 }
 
-void test_arena_replay_sync(const Profile& prof, const Layout& l) {
+void test_arena_replay_sync(const Profile& prof, const Layout& l, uint8_t movement = 0) {
     std::vector<uint8_t> m(2 * 1024 * 1024);
     setup_layout(m, l);
+    if (movement) set_moa_alternate(m, movement);
     const uint16_t* b = binds_for(l);
 
     put16(m, l.actor_base + 18, 0);
@@ -720,6 +761,11 @@ int main() {
     test_ac6_range_fov_and_los_rules();
     test_arena_replay_sync(pp_profile, pp_arena);
     test_arena_replay_sync(moa_profile, moa_arena);
+    test_moa_controller_guard();
+    for (uint8_t movement : {1, 2}) {
+        test_arena_p2_isolation_and_guards(moa_profile, moa_arena, 0x3a0, movement);
+        test_arena_replay_sync(moa_profile, moa_arena, movement);
+    }
     std::puts("test_hard_lock: ALL PASSED");
     return 0;
 }

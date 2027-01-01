@@ -45,6 +45,18 @@ HUD_EXECUTION = "f5bee3df6cc970e447c112e56d6520fd1b41e9377d0d667a803a8e944fd21e1
 HUD_MANIFEST = "42528a17ff1a578acbfbe0c5d64b3cf5a73306e70284464a940c9a533c5681cb"
 WINDOWS_HUD_EXECUTION = "0a2a1c64bb7f6a209eb6e9ed72246091b96ad492e2a3dc4482cc7cc38d93dc66"
 WINDOWS_HUD_MANIFEST = "1576abf85848240e59e2ffbc696f7a820189786619ff1cbcdbf7051362cda286"
+# Moving the translucent energy gauge changes only GPU submission.
+# The same combat/CD plan applies to these exact player manifests.
+ENERGY_EXECUTION = "f832164a0392598d3343ef9f1568edd7d230714c6284d9015276bc49a8b21123"
+ENERGY_MANIFEST = "60ed652bfb874fc06f89e046fdeb41f9bc9865a462d2c28cb767dd8dac9ef7bb"
+WINDOWS_ENERGY_EXECUTION = "c2f8033c2ea3e953c07952747d194fedaca21b4a35c2ca47bec038e82fab581b"
+WINDOWS_ENERGY_MANIFEST = "af75fbb93905af473b33737721c6634363374124afd0d0a8769663c556133b29"
+# Stock GPU submission now batches descriptor binds and projection resets.
+# Only the reviewed renderer changed. Retain both compiler and full manifest checks.
+BATCH_EXECUTION = "c11df0da0c5e84317159b2342d1caf1eec1e2d62df41f8fa2b64815ec669bf8d"
+BATCH_MANIFEST = "396ecb8f737829cf6c42fc328f736b3ca2128541470c272fb2289184aeac7ae2"
+WINDOWS_BATCH_EXECUTION = "dd0c27f49dcf322b0a5fececacdbfe2ee3150762089f0694ee52d567f9b7616f"
+WINDOWS_BATCH_MANIFEST = "91385ce11dc1e9f8a46adb865bd0025b77caaa3f6ec2e083d23b2013c28085b3"
 CACHE_TAG = "cg18_b6d419d7_gcc15c8ed0_f2"
 MAPS = (10, 12, 14, 15, 17, 18, 19, 21, 23, 26, 27, 29)
 REQUESTS = frozenset(range(33))
@@ -65,10 +77,14 @@ def verify_player(manifest, folder, flavor, cps):
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")
     if sys.platform == "win32":
         reviewed = ((WINDOWS_EXECUTION, WINDOWS_MANIFEST),
-                    (WINDOWS_HUD_EXECUTION, WINDOWS_HUD_MANIFEST))
+                    (WINDOWS_HUD_EXECUTION, WINDOWS_HUD_MANIFEST),
+                    (WINDOWS_ENERGY_EXECUTION, WINDOWS_ENERGY_MANIFEST),
+                    (WINDOWS_BATCH_EXECUTION, WINDOWS_BATCH_MANIFEST))
     else:
         reviewed = ((EXECUTION, MANIFEST), (MODEL_EXECUTION, MODEL_MANIFEST),
-                    (HUD_EXECUTION, HUD_MANIFEST))
+                    (HUD_EXECUTION, HUD_MANIFEST),
+                    (ENERGY_EXECUTION, ENERGY_MANIFEST),
+                    (BATCH_EXECUTION, BATCH_MANIFEST))
     require(isinstance(data, dict) and data.get("schema") == 1 and data.get("profile") == "ENHANCED"
             and (data.get("identity"), hashlib.sha256(canonical).hexdigest()) in reviewed
             and flavor == 2 and cps and folder.parts[-4:] == (SERIAL, "gcc", arch, CACHE_TAG),

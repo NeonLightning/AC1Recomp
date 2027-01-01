@@ -1264,7 +1264,7 @@ static void ac_preload_step(const CPUState* cpu, uint32_t pc) {
         const auto* live=pos==layouts[0]->tick_pc ? layouts[0] :
                          layouts[1] && pos==layouts[1]->tick_pc ? layouts[1] : nullptr;
         if (!live || !AcPreload::loadingStatus() ||
-            !AcHardLock::Session::overlay_valid(*live,g_psx_ram)) return;
+            !AcHardLock::Session::control_overlay_valid(*live,g_psx_ram)) return;
         AcPreload::dispatch(AcPreload::Event::Control,0);
         return;
     }
@@ -19358,15 +19358,7 @@ static void host_pause_service(void) {
     bool link_panel = false;
 #if defined(PSX_MENU_HAS_DEFAULT_PROVIDER) && defined(RECOMP_LAUNCHER)
     if (AcVs::offered && g_ovl == recomp_ui_psx_menu_provider()) {
-        // Both US revisions populate the same VS menu widget. Match the
-        // active row, its label pointer and the resident string together.
-        static constexpr uint8_t vs_row[] = { 1,0,1,1, 0,0,0,0, 4,0,7,0, 0x3c,0xd2,4,0x80 };
-        const bool in_vs = g_psx_ram &&
-            !std::memcmp(g_psx_ram + 0x1a4e88, vs_row, sizeof vs_row) &&
-            !std::memcmp(g_psx_ram + 0x4d23c, "VS START", 9);
-        // The highlighted item changes independently of the row widget.
-        // Never send Cross to Assemble, System or another VS option.
-        const bool at_start = in_vs && g_psx_ram[0x1a2812] == 0;
+        const bool at_start = AcVs::offered->at_start(g_psx_ram);
         const int vs = ac_vs_tick(ac_vs_gate.take(), at_start, SDL_GetTicks());
         ac_vs_gate.active = at_start && !sio1_link_active && !psx_selfcheck_input_locked();
         link_panel = vs == 1;
@@ -23352,12 +23344,13 @@ session_reboot:
             has_crc, /*compute_crc*/false);
         note_mounted_disc_warning(disc_path_str, ident.detected_serial);
         ac_native_analog = nullptr;
-        AcVs::offered = false;
+        AcVs::offered = nullptr;
+#if (defined(__linux__) || defined(_WIN32)) && defined(PSX_SDL3)
+        if (!net_cfg.enabled && !sio1_link_active)
+            AcVs::offered = AcVs::layout(game_id, ident.detected_serial);
+#endif
         if (game_id == "SCUS-94182" && !net_cfg.enabled && !sio1_link_active &&
             (ident.detected_serial == game_id || AcDisc::is_ac1_rerelease(game_id, ident.detected_serial))) {
-#if (defined(__linux__) || defined(_WIN32)) && defined(PSX_SDL3)
-            AcVs::offered = true;
-#endif
             const char* value = std::getenv("AC1_CAMERA_STEP");
             ac_camera_step = value && value[0] >= '0' && value[0] <= '4' && !value[1]
                 ? value[0] - '0' : 0;
@@ -23573,6 +23566,9 @@ session_reboot:
      * window is resized; nearest preserves crisp pixels otherwise. */
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, g_video_aa ? "1" : "0");
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+#if (defined(__linux__) || defined(_WIN32)) && defined(PSX_SDL3)
+    link_pad_drivers();
+#else
     /* Prefer SDL's own HIDAPI driver over platform-native so Steam's virtual
      * Xbox controller (injected by Steam Input / Remote Play) is enumerated
      * as a game controller rather than a raw HID device. */
@@ -23590,6 +23586,7 @@ session_reboot:
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_XBOX, "1");
     /* Direct launches also need SDL's opt-in Steam Controller driver. */
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "1");
+#endif
     if (!SDL_WasInit(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER)) {
     /* Per-monitor DPI awareness, BEFORE any SDL_Init.
      *

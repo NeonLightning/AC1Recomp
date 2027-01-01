@@ -188,6 +188,16 @@ int main(void) {
     gpu_render_projective_end();
     assert(!fixture_pgxp_enabled && !fixture_pgxp_cpu_mode);
     psx_mod_set_render_projective(0);
+    // A stale perspective setting must be cleared exactly once, even
+    // when correction is disabled or a packet has no DMA source.
+    gp0_cmd_source_addr = 0xffffffffu;
+    for (int correction = 0; correction <= 1; ++correction) {
+        s_texture_correction_enabled = correction;
+        fixture_perspective_enabled = 1;
+        fixture_perspective_resets = 0;
+        prepare_texture_triangle(1,4,7,ax,ay);
+        assert(!fixture_perspective_enabled && fixture_perspective_resets == 1);
+    }
     puts("native_wide_projection_test: PASS");
     return 0;
 }

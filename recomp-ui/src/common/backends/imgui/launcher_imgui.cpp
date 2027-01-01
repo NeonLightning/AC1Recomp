@@ -1988,7 +1988,7 @@ static const SettingsChoice kRunAheadChoices[RECOMP_LAUNCHER_RUN_AHEAD_MAX + 1] 
  * cannot drift apart in what they offer. */
 void row_window_scale(LauncherModel* m, const LauncherTheme& th) {
     launcher_model_set_scale(
-        m, settings_combo_row("Window scale", th, "##window_scale",
+        m, settings_combo_row("Window/Output", th, "##window_scale",
                               kScaleChoices, LNG_WINDOW_SCALE_MAX,
                               m->s.window_scale < 1 ? 1 : m->s.window_scale));
 }
@@ -4175,7 +4175,7 @@ void draw_display_controls(LauncherModel* m, const LauncherTheme& th) {
     // Labels left, controls right (row_label_right), same as the legacy card.
     const float cb = ImGui::GetFrameHeight();   // a checkbox is square
     if (m->has_window_size) {
-        row_label_right("Window size", th, px(SETTINGS_CTRL_W));
+        row_label_right("Window/Output", th, px(SETTINGS_CTRL_W));
         if (ImGui::Button(ui_text(launcher_model_window_size_label(m)), ImVec2(px(SETTINGS_CTRL_W), px(30))))
             launcher_model_cycle_window_size(m);
     } else {

@@ -201,10 +201,11 @@ static void resource_control(std::vector<ModFeature>& catalog, ModFeature& featu
     ImGui::PopID();
 }
 
-static void feature_controls(ModFeature& f, std::vector<ModFeature>& catalog = g_mod_features) {
+static void feature_controls(ModFeature& f, std::vector<ModFeature>& catalog = g_mod_features,
+                             const char* caption = nullptr) {
     ImGui::PushID(f.package_id.c_str());
     ImGui::PushID(f.feature_id.c_str());
-    row_label(f.name.c_str(), ImGui::GetFrameHeight());
+    row_label(caption ? caption : f.name.c_str(), ImGui::GetFrameHeight());
     if (ImGui::Checkbox("##enabled", &f.enabled)) f.dirty = true;
     row_tip(f.description.c_str());
     if (f.enabled) {
@@ -502,12 +503,46 @@ struct LocalModMenu {
     fs::path runtime;
     GameBanana store;
     bool managed = false, can_play = false;
+    std::string focus_package;
+    int focus_direction = 0;
     fs::path folder() const { return AcPacks::user_dir(runtime) / "mods/installed"; }
     fs::path state() const { return runtime / "features/state.toml"; }
 
     void load(int game) {
         items = ModSettings::load(folder(), state(), AcCheats::profiles[game].serial);
+        focus_package.clear();
         failed = false;
+    }
+
+    // Positions count packages, including disabled ones, never individual switches.
+    int package_controls(const ModFeature& item) {
+        ImGui::PushID(item.package_id.c_str());
+        ImGui::PushID("mod_order");
+        const bool top = item.position == 1;
+        const bool bottom = item.position == items.back().position;
+        const auto label = std::to_string(item.position) + ". " + item.package_name;
+        const auto& style = ImGui::GetStyle();
+        const float width = ImGui::CalcTextSize("Move Up").x + ImGui::CalcTextSize("Move Down").x
+                          + style.FramePadding.x * 4 + style.ItemSpacing.x;
+        row_label(label.c_str(), width);
+        int direction = 0;
+        auto move_button = [&](const char* text, int step, bool disabled) {
+            ImGui::BeginDisabled(disabled);
+            if (ImGui::Button(text)) direction = step;
+            ImGui::EndDisabled();
+            if (focus_package == item.package_id && !disabled && (focus_direction == step || top || bottom)) {
+                // The earlier position may now be outside the scrolling child.
+                focus_menu_item();
+                if (!ImGui::IsItemVisible()) ImGui::SetScrollHereY(.5f);
+                focus_package.clear();
+            }
+        };
+        move_button("Move Up", -1, top);
+        ImGui::SameLine();
+        move_button("Move Down", 1, bottom);
+        ImGui::PopID();
+        ImGui::PopID();
+        return direction;
     }
 
     // Only change the selected feature. Saving the whole list could reset
@@ -522,10 +557,17 @@ struct LocalModMenu {
         const auto enabled = std::count_if(items.begin(), items.end(),
             [](const auto& item) { return item.enabled; });
         ImGui::Text("%d of %d enabled", int(enabled), int(items.size()));
-        note("Switches save immediately. Use Local Mods to edit options.");
+        note("Switches save immediately. Change the load order in Local Mods. The top package wins.");
         if (failed) ImGui::TextColored(kBad, "Could not save. Check the runtime folder.");
         ImGui::Separator();
-        for (auto& item : items) {
+        for (size_t i = 0; i < items.size(); ++i) {
+            auto& item = items[i];
+            if (!i || item.position != items[i - 1].position) {
+                const auto label = std::to_string(item.position) + ". " + item.package_name;
+                ImGui::PushStyleColor(ImGuiCol_Text, kCyan);
+                ImGui::TextWrapped("%s", label.c_str());
+                ImGui::PopStyleColor();
+            }
             ImGui::PushID(item.package_id.c_str());
             ImGui::PushID(item.feature_id.c_str());
             const bool stale = std::any_of(item.options.begin(), item.options.end(),
@@ -541,7 +583,7 @@ struct LocalModMenu {
             }
             ImGui::EndDisabled();
             ImGui::SameLine();
-            ImGui::TextWrapped("%s", item.name.c_str());
+            ImGui::TextWrapped("%s", item.name == item.package_name ? "Enabled" : item.name.c_str());
             if (!item.description.empty()) row_tip(item.description.c_str());
             if (stale) note("Review updated options in Local Mods before enabling.");
             ImGui::PopID();
@@ -566,7 +608,10 @@ struct LocalModMenu {
         ImGui::BeginDisabled(busy);
         folder_button("Open Mods Folder", folder());
         ImGui::SameLine();
-        const bool dirty = std::any_of(items.begin(), items.end(), [](const auto& f) { return f.dirty; });
+        const bool reordering = std::any_of(items.begin(), items.end(),
+            [](const auto& f) { return f.order_changed(); });
+        const bool dirty = reordering || std::any_of(items.begin(), items.end(),
+            [](const auto& f) { return f.dirty; });
         ImGui::BeginDisabled(dirty);
         if (ImGui::Button("Refresh")) {
             store.message.clear();
@@ -586,12 +631,31 @@ struct LocalModMenu {
         const float footer = ImGui::GetFrameHeightWithSpacing() * 2;
         ImGui::BeginChild("local_packages", ImVec2(0, -footer), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
         if (items.empty()) note("No local mods found for this game. Add a package and choose Refresh.");
-        for (auto& item : items) {
-            feature_controls(item, items);
-            if (item.needs_reset())
-                note("This mod changed. Saving replaces unsupported choices with the values shown.");
-            if (!item.description.empty()) note(item.description.c_str());
+        else {
+            note("Load order runs from top to bottom. The top package wins when two replace the same asset.");
             ImGui::Separator();
+        }
+        int move = 0;
+        std::string moving;
+        for (size_t i = 0; i < items.size(); ++i) {
+            auto& item = items[i];
+            if (!i || item.position != items[i - 1].position) {
+                if (i) ImGui::Separator();
+                if (int step = package_controls(item)) {
+                    moving = item.package_id;
+                    move = step;
+                }
+            }
+            feature_controls(item, items, item.name == item.package_name ? "Enabled" : nullptr);
+            if (item.needs_reset())
+                note(reordering && !item.dirty ? "A saved option is out of date. Edit this feature to reset it."
+                                               : "This mod changed. Saving replaces unsupported choices with the values shown.");
+            if (!item.description.empty()) note(item.description.c_str());
+        }
+        // Rotate after rendering so a single press cannot edit a second package.
+        if (move && ModSettings::move_package(items, moving, move)) {
+            focus_package = std::move(moving);
+            focus_direction = move;
         }
         ImGui::EndChild();
         if (failed) ImGui::TextColored(kBad, "Could not save local mods. Check the runtime folder.");

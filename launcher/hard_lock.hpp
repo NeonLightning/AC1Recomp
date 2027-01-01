@@ -170,6 +170,8 @@ constexpr Layout moa_mission = {
 
 // Armored Core: Master of Arena (SLUS-01030 Disc 1 Arena & SLUS-01081 Disc 2 EX Arena).
 // Both discs ship the byte-identical Arena overlay.
+constexpr uint32_t moa_arena_alt_controller = 0x889f8;
+constexpr uint32_t moa_arena_movement = 0x278;
 constexpr Layout moa_arena = {
     moa_offsets,
     0x45198, 0x3eaa0, 0x9efd4, 0x3ea92, 0x1e2728,
@@ -418,6 +420,26 @@ struct Session {
         if (u32(m, l.actor_base) == 0) return false;
         if (u32(m, l.actor_base + l.off.actor_ctrl) != (0x80000000u | l.controller_pc)) return false;
         return true;
+    }
+
+    // Four-leg and tank players share an alternate Arena routine. Check
+    // slot zero's owner and movement type before accepting it for input.
+    // Keep overlay_valid strict for model ownership and unrelated features.
+    static bool control_overlay_valid(const Layout& l, const uint8_t* m) {
+        if (overlay_valid(l, m)) return true;
+        if (l.controller_pc != moa_arena.controller_pc ||
+            l.actor_base != moa_arena.actor_base || l.tick_pc != moa_arena.tick_pc ||
+            l.state != moa_arena.state)
+            return false;
+        const auto movement = m[l.state + moa_arena_movement];
+        if (movement != 1 && movement != 2) return false;
+        constexpr uint32_t owner = 0x1d8bb0;
+        if (u32(m, l.actor_base) != (0x80000000u | owner) || u16(m, owner + 10) != 0 ||
+            (m[l.actor_base + 0x36] & 7) != 1)
+            return false;
+        auto alternate = l;
+        alternate.controller_pc = moa_arena_alt_controller;
+        return overlay_valid(alternate, m);
     }
 
     static bool is_p1_active(const Layout& l, const uint8_t* m) {
@@ -1237,7 +1259,7 @@ struct Session {
                 return;
             }
             if (l.replay_record_pc && pc == l.replay_record_pc) {
-                if (u32(m, l.replay_record_pc) == l.replay_record_insn && overlay_valid(l, m)) {
+                if (u32(m, l.replay_record_pc) == l.replay_record_insn && control_overlay_valid(l, m)) {
                     active_replay_frame = {};
                     if (live_enabled) {
                         on_tick(l, m, hc);
@@ -1261,7 +1283,7 @@ struct Session {
                 return;
             }
             if (l.replay_play_pc && pc == l.replay_play_pc) {
-                if (u32(m, l.replay_play_pc) == l.replay_play_insn && overlay_valid(l, m)) {
+                if (u32(m, l.replay_play_pc) == l.replay_play_insn && control_overlay_valid(l, m)) {
                     reset_live(m);
                     active_layout = &l;
                     if (replay_log_has_locked && replay_cursor < replay_log.size()) {
@@ -1279,7 +1301,7 @@ struct Session {
                     live_tick_consumed = false;
                     return;
                 }
-                if (overlay_valid(l, m)) {
+                if (control_overlay_valid(l, m)) {
                     if (l.replay_flag && m[l.replay_flag] != 0) {
                         restore_reticle_color(m);
                         armed = false;

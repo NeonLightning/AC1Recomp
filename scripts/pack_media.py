@@ -68,7 +68,7 @@ netplay = "host_only"
             "Requires the media mod hooks. Choose Game > Local Mods > Install ZIP, then enable this mod.\n"
             "To remove it, close the game and move the package out of mods/installed.\n"
             "Keep any files derived from game discs private.\n")
-    if not movies and any(path.name.startswith("detail-") for path in files.values()):
+    if not movies and any(path.name.startswith(("detail-", "detaila-")) for path in files.values()):
         note += "Detail patches require a compatible player and the matching local texture on your disc.\n"
     with output.open("xb") as dest:
         try:
@@ -95,7 +95,7 @@ netplay = "host_only"
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog="For a detail patch, prepend detail- to the complete texpage- or texupload- PNG dump name. "
+        epilog="For a detail patch, prepend detail- (RGB) or detaila- (RGBA, 0.4.6+) to the complete texpage- or texupload- PNG dump name. "
                "For P4/P8, calculate the CLUT hash from P0 through the highest used color. "
                "Keep originals outside the input folder. Use one image or patch per key and disc.")
     parser.add_argument("kind", choices=("fmv", "textures"))

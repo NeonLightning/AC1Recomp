@@ -16,6 +16,9 @@ namespace PSXRecompV4 {
 
 // Borrowed only for the duration of a trusted activation callback.
 const ModPackage* mod_runtime_active_owner(std::string& feature);
+// Unique package rank for installed presentation hooks. Higher wins.
+// Zero outside an activation callback and for bundled features.
+int mod_runtime_active_priority();
 bool mod_runtime_initialize(const std::filesystem::path& root,
                             const std::string& game_id,
                             uint32_t game_entry_pc,

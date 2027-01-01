@@ -34,7 +34,7 @@ extern "C" {
 #define PSX_MENU_HOST_HAS_SESSION 1
 /* session_* settings. */
 enum {
-    PSX_MENU_SESSION_WINDOW_SCALE = 1,    /* 1..4, x 320 pixels wide; windowed only */
+    PSX_MENU_SESSION_WINDOW_SCALE = 1,    /* 1..8 in steps of 320 pixels, subject to session_enabled */
     PSX_MENU_SESSION_VOLUME = 2,          /* 0..100 */
     PSX_MENU_SESSION_CONTROLLER_PORT = 3, /* 0: controller 1 in port 1; 1: in port 2 */
     PSX_MENU_SESSION_REINSERT_DISC = 4    /* set to 1: lid cycle with the same disc */
@@ -47,7 +47,7 @@ enum {
  * effect with the quick restart when the menu closes. */
 #define PSX_MENU_HOST_HAS_LOOK_ROWS 1
 enum { PSX_MENU_SESSION_RESTART_GAME = 5,
-       PSX_MENU_SESSION_INTERNAL_RESOLUTION = 6,  /* 0..6: 1x 2x 3x 4x 5x 6x 8x */
+       PSX_MENU_SESSION_INTERNAL_RESOLUTION = 6,  /* zero-based index into the 1x through 12x choices */
        PSX_MENU_SESSION_PGXP = 7,                 /* 0/1, restart */
        PSX_MENU_SESSION_CRT_FILTER = 8,           /* 0/1, restart */
        PSX_MENU_SESSION_ANTIALIASING = 9,         /* 0 off, 1 FXAA, 2 FXAA HQ */

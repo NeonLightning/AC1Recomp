@@ -51,7 +51,7 @@ def accept_game(listener, game, env):
     listener.settimeout(.25)
     while time.monotonic() < deadline:
         if game.poll() is not None:
-            raise RuntimeError('AC1.exe exited before attaching the cable. Check game.log.')
+            raise RuntimeError('The game exited before attaching the cable. Check game.log.')
         try:
             conn, _ = listener.accept()
         except TimeoutError:
@@ -70,4 +70,4 @@ def accept_game(listener, game, env):
         except OSError:
             pass
         conn.close()
-    raise RuntimeError('AC1.exe did not attach the cable. Check game.log.')
+    raise RuntimeError('The game did not attach the cable. Check game.log.')

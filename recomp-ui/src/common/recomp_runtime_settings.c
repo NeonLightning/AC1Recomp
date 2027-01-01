@@ -106,7 +106,7 @@ RecompRuntimeUi *recomp_runtime_ui_create_standard(
         int max_scale = standard->window_scale_max > 0 ? standard->window_scale_max : 8;
         if (max_scale > 8) max_scale = 8;
         add_item(items, &count, RECOMP_RUNTIME_UI_KEY_WINDOW_SCALE, "Display",
-                 "Window scale", "Resize the window in native-size steps.",
+                 "Window/Output", "Choose the output width. Fullscreen and borderless scale the picture to fit.",
                  RECOMP_RUNTIME_UI_CHOICE, 1, max_scale,
                  1, kWindowScaleChoices, (size_t)max_scale, kWindowScaleValues);
     }

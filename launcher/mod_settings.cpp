@@ -238,7 +238,8 @@ static ModOption read_option(const toml::value& row, int format) {
 static std::vector<ModFeature> read_manifest(const fs::path& file, const toml::value& doc,
                                             bool installed) {
     const auto format = toml::find<int>(doc, "format_version");
-    if (toml::find<std::string>(doc, "name").empty()) throw std::runtime_error("empty package name");
+    const auto package_name = toml::find<std::string>(doc, "name");
+    if (package_name.empty()) throw std::runtime_error("empty package name");
     const auto channel_name = channel(doc, "stable");
     std::vector<ModFeature> result;
     std::set<std::string> ids;
@@ -246,6 +247,7 @@ static std::vector<ModFeature> read_manifest(const fs::path& file, const toml::v
     for (const auto& entry : doc.at("feature").as_array()) {
         ModFeature f;
         f.directory = file.parent_path();
+        f.package_name = package_name;
         f.package_id = toml::find<std::string>(doc, "id");
         f.feature_id = toml::find<std::string>(entry, "id");
         f.name = toml::find<std::string>(entry, "name");
@@ -362,6 +364,27 @@ static std::map<std::string, Manifest> manifests(const fs::path& catalog, const 
     return chosen;
 }
 
+// Match the runtime's first valid occurrence, including dormant IDs.
+static std::vector<std::string> saved_order(const toml::value& doc) {
+    std::vector<std::string> order;
+    if (!doc.contains("mod_order") || !doc.at("mod_order").is_array()) return order;
+    std::set<std::string> seen;
+    for (const auto& entry : doc.at("mod_order").as_array()) {
+        if (!entry.is_string()) continue;
+        const auto id = toml::get<std::string>(entry);
+        if (Versions::valid_id(id) && seen.insert(id).second) order.push_back(id);
+    }
+    return order;
+}
+
+static void number_packages(std::vector<ModFeature>& features) {
+    size_t position = 0;
+    for (size_t i = 0; i < features.size(); ++i) {
+        if (!i || features[i].package_id != features[i - 1].package_id) ++position;
+        features[i].position = position;
+    }
+}
+
 std::vector<ModFeature> load(const fs::path& catalog, const fs::path& path, const char* game_id) {
     std::vector<ModFeature> features;
     toml::value doc = toml::table{};
@@ -422,8 +445,24 @@ std::vector<ModFeature> load(const fs::path& catalog, const fs::path& path, cons
             if (!res.shared_source.empty()) res.path = shared[res.shared_source];
     }
 
-    std::sort(features.begin(), features.end(),
-              [](const ModFeature& a, const ModFeature& b) { return a.name < b.name; });
+    if (game_id) {
+        std::map<std::string, size_t> positions;
+        const auto order = saved_order(doc);
+        for (size_t i = 0; i < order.size(); ++i) positions.emplace(order[i], i);
+        for (auto& f : features) {
+            const auto it = positions.find(f.package_id);
+            f.position = it != positions.end() ? it->second : order.size();
+        }
+    }
+    std::sort(features.begin(), features.end(), [game_id](const ModFeature& a, const ModFeature& b) {
+        if (a.position != b.position) return a.position < b.position;
+        if (game_id && a.package_id != b.package_id) return a.package_id < b.package_id;
+        return a.name < b.name;
+    });
+    if (game_id) {
+        number_packages(features);
+        for (auto& f : features) f.saved_position = f.position;
+    }
     // Preserve old IDs in the catalog for compatibility, but never offer a
     // scale beyond the renderer limit. Do not mark older profiles dirty.
     for (auto& f : features) {
@@ -454,6 +493,48 @@ std::vector<ModFeature> load(const fs::path& catalog, const fs::path& path, cons
     return features;
 }
 
+bool move_package(std::vector<ModFeature>& features, const std::string& package_id, int direction) {
+    if (direction != -1 && direction != 1) return false;
+    auto same = [&](const auto& f) { return f.package_id == package_id; };
+    auto first = std::find_if(features.begin(), features.end(), same);
+    if (first == features.end() || !first->position) return false;
+    auto last = std::find_if_not(first, features.end(), same);
+    if (direction < 0) {
+        if (first == features.begin()) return false;
+        auto before = first - 1;
+        while (before != features.begin() && (before - 1)->package_id == before->package_id) --before;
+        std::rotate(before, first, last);
+    } else {
+        if (last == features.end()) return false;
+        auto after = last + 1;
+        while (after != features.end() && after->package_id == last->package_id) ++after;
+        std::rotate(first, last, after);
+    }
+    number_packages(features);
+    return true;
+}
+
+// Refill only the slots visible to this title. Keep uninstalled packages and
+// other titles' preferences exactly where they were in the latest state file.
+static void merge_order(toml::value& doc, const std::vector<ModFeature>& features) {
+    std::vector<std::string> ids;
+    std::set<std::string> visible;
+    for (const auto& f : features) {
+        if (ids.empty() || ids.back() != f.package_id) {
+            if (!Versions::valid_id(f.package_id) || !visible.insert(f.package_id).second)
+                throw std::runtime_error("invalid local mod order");
+            ids.push_back(f.package_id);
+        }
+        if (f.position != ids.size()) throw std::runtime_error("invalid local mod position");
+    }
+    auto order = saved_order(doc);
+    auto next = ids.begin();
+    for (auto& id : order)
+        if (visible.count(id)) id = *next++;
+    order.insert(order.end(), next, ids.end());
+    doc["mod_order"] = order;
+}
+
 void set_resource(std::vector<ModFeature>& features, ModFeature& owner, ModResource& resource,
                   const std::string& path) {
     resource.path = path;
@@ -470,11 +551,16 @@ static toml::array& rows(toml::value& doc, const char* key) {
 }
 
 bool save(const fs::path& path, std::vector<ModFeature>& features) {
-    if (std::none_of(features.begin(), features.end(), [](const auto& f){ return f.dirty || f.needs_reset(); }))
-        return true;
+    const bool reordering = std::any_of(features.begin(), features.end(),
+        [](const auto& f) { return f.order_changed(); });
+    auto write_feature = [reordering](const ModFeature& f) {
+        // Moving a package is not consent to reset unrelated obsolete options.
+        return f.dirty || (!reordering && f.needs_reset());
+    };
+    if (!reordering && std::none_of(features.begin(), features.end(), write_feature)) return true;
     try {
         for (const auto& f : features) {
-            if (!f.dirty && !f.needs_reset()) continue;
+            if (!write_feature(f)) continue;
             if (!Versions::valid_id(f.package_id) || !Versions::valid_id(f.feature_id)) return false;
             for (const auto& opt : f.options)
                 if ((opt.dirty || (f.enabled && opt.stale)) &&
@@ -486,13 +572,14 @@ bool save(const fs::path& path, std::vector<ModFeature>& features) {
         // Re-read on save so settings, resources and packages edited elsewhere survive.
         auto doc = state(path);
         doc["format_version"] = 2;
-        auto& packages = rows(doc, "package");
-        auto& entries = rows(doc, "feature");
+        if (reordering) merge_order(doc, features);
         for (const auto& f : features) {
-            if (!f.dirty && !f.needs_reset()) continue;
+            if (!write_feature(f)) continue;
+            auto& packages = rows(doc, "package");
             if (std::none_of(packages.begin(), packages.end(), [&](const auto& row) {
                     return scalar(row.at("id")) == f.package_id;
                 })) packages.emplace_back(toml::table{{"id", f.package_id}});
+            auto& entries = rows(doc, "feature");
             auto it = std::find_if(entries.begin(), entries.end(), [&](const auto& row) {
                 return matches(row, f);
             });
@@ -514,6 +601,8 @@ bool save(const fs::path& path, std::vector<ModFeature>& features) {
         fs::create_directories(path.parent_path());
         if (!psx::atomic_write_file(path, toml::format(doc, 0))) return false;
         for (auto& f : features) {
+            f.saved_position = f.position;
+            if (!write_feature(f)) continue;
             f.dirty = false;
             for (auto& res : f.resources) res.dirty = false;
             for (auto& opt : f.options) {

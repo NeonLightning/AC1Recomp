@@ -1,4 +1,6 @@
 #include <sys/shm.h>
+#include <sys/socket.h>
+#include <climits>
 #include <sys/stat.h>
 #include <system_error>
 #include <atomic>
@@ -81,10 +83,25 @@ static int close_renderer(pid_t game,AC1Channel *io) {
     return 3;
 }
 
+// Only the simulation owns the local cable. A second copy left open in
+// either supervisor would hide a lost peer until the entire player exits.
+static void drop_parent_cable() {
+    const char* value=getenv("PSX_SIO1_FD");
+    if (!value) return;
+    char* end=nullptr;
+    long fd=strtol(value,&end,10);
+    int type=0;
+    socklen_t n=sizeof(type);
+    if (fd>2 && fd<=INT_MAX && !*end &&
+        !getsockopt(int(fd),SOL_SOCKET,SO_TYPE,&type,&n) && type==SOCK_SEQPACKET)
+        close(int(fd));
+    unsetenv("PSX_SIO1_FD");
+}
+
 static int transport(char **args){
     unsigned char packet[14];
     if (fread(packet,sizeof(packet),1,stdin)!=1) return 1;
-    int shmid=shmget(IPC_PRIVATE,sizeof(AC1Channel),IPC_CREAT|0600);
+    int shmid=shmget(IPC_PRIVATE,ac_channel_size(),IPC_CREAT|0600);
     if(shmid<0) return 2;
     void* ptr=shmat(shmid,nullptr,0);
     shmctl(shmid,IPC_RMID,nullptr);
@@ -118,6 +135,7 @@ static int transport(char **args){
         execv("/proc/self/exe",args);
         _exit(127);
     }
+    drop_parent_cable();
     LogDrain drain;
     if (queued) {
         close(channel[1]);
@@ -126,9 +144,13 @@ static int transport(char **args){
     signal(SIGPIPE,SIG_IGN);
     const char *core=getenv("AC1_SIM_CORE");
     int status=0;
+    const bool window=ac_window_enabled();
     unsigned char previous[14]={};
     do {
         if(waitpid(game,&status,WNOHANG)==game) return renderer_result(status);
+        // Old offscreen clients always set both 0x80 and 0x08. Only
+        // acknowledge the extension to clients that ask for it explicitly.
+        bool negotiate=window && (packet[12]&0x88)==8;
         int bank=(packet[12]>>2)&1;
         bool wantsMesh=packet[12]&16;
         packet[12]&=0x63;
@@ -160,7 +182,7 @@ static int transport(char **args){
             ac_wait_frame(io);
             int reply=__atomic_load_n(&direct->state,__ATOMIC_ACQUIRE);
             bool fresh=reply==AC1_READY;
-            int tag=fresh ? -3 : -2;
+            int tag=fresh ? (negotiate ? -4 : -3) : -2;
             if (fresh || reply==AC1_REPEAT) __atomic_store_n(&direct->state,AC1_IDLE,__ATOMIC_RELEASE);
             if (fwrite(&tag,4,1,stdout)!=1 ||
                 (fresh && fwrite(&shmid,4,1,stdout)!=1) || fflush(stdout)) break;
@@ -240,12 +262,14 @@ static void prepare_gpu_cache_home() {
 
 // Run the existing transport and the native renderer as modes of the
 // selected game. Only Unity presents a visible window.
-extern "C" int ac_start(int argc,char **argv) {
+static int ac_run(int argc,char **argv,bool window) {
+    if (window ? setenv("AC1_WINDOW_CHANNEL","2",1) : unsetenv("AC1_WINDOW_CHANNEL")) return 2;
     if (getenv("AC1_UNITY_TRANSPORT")) return transport(argv);
     const auto exe=fs::read_symlink("/proc/self/exe");
     const auto bin=exe.parent_path();
     const auto root=bin.filename()=="build-release" ? bin.parent_path() : bin;
-    const auto player=root/"unity-player";
+    const char* shared=getenv("PSX_SIO1_FD") ? getenv("AC1_LINK_PLAYER") : nullptr;
+    const auto player=shared ? fs::path(shared) : root/"unity-player";
     const auto data=bin/(exe.filename().string()+"_Data");
     std::error_code ec;
     fs::create_directory_symlink((player/"AC1Unity_Data").lexically_relative(bin),data,ec);
@@ -293,6 +317,7 @@ extern "C" int ac_start(int argc,char **argv) {
         execv(cmd[0],const_cast<char**>(cmd.data()));
         _exit(127);
     }
+    drop_parent_cable();
     close(fd[1]);
     unsigned char packet[14]={};
     packet[12]=0x88;
@@ -311,6 +336,7 @@ extern "C" int ac_start(int argc,char **argv) {
         char *args[]={path.data(),vulkan,logFlag,log.data(),mode,windowed,width,w,height,h,nullptr};
         status=play(10,args);
     }
+    unsetenv("AC1_WINDOW_CHANNEL");
     bool back=fs::exists(fs::path(ui)/"return");
     fs::remove_all(ui,ec);
     if (back && !getenv("RECOMPLAUNCHER_DATA")) {
@@ -320,3 +346,6 @@ extern "C" int ac_start(int argc,char **argv) {
     }
     return status;
 }
+// An older generated game still transfers the original 960x540 banks.
+extern "C" int ac_start(int argc,char **argv) { return ac_run(argc,argv,false); }
+extern "C" int ac_start_window(int argc,char **argv) { return ac_run(argc,argv,true); }

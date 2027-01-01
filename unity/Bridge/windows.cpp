@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <filesystem>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -9,6 +10,11 @@
 
 namespace fs=std::filesystem;
 static AC1Channel *channel;
+static DWORD channelBytes;
+extern "C" __declspec(dllexport) int ac_window_channel(const AC1Channel *view,int start,int stride) {
+    return channel && view==channel && channelBytes==sizeof(AC1WindowChannel) &&
+           start==AC1_WINDOW_OFFSET && stride==AC1_WINDOW_BYTES;
+}
 static HANDLE game;
 
 extern "C" __declspec(dllexport) AC1Channel *ac_channel() { return channel; }
@@ -72,12 +78,13 @@ static void mirror(const fs::path &src,const fs::path &dst) {
     }
 }
 
-static int run() {
+static int run(bool window) {
     wchar_t path[32768];
     if (!GetModuleFileNameW(nullptr,path,32768)) return 2;
     fs::path exe(path), bin=exe.parent_path();
     auto root=bin.filename()=="build-release" ? bin.parent_path() : bin;
-    auto player=root/L"unity-player";
+    const auto* shared=GetEnvironmentVariableW(L"PSX_SIO1_PORT",nullptr,0) ? _wgetenv(L"AC1_LINK_PLAYER") : nullptr;
+    auto player=shared ? fs::path(shared) : root/L"unity-player";
     mirror(player/L"AC1Unity_Data",bin/(exe.stem().wstring()+L"_Data"));
     mirror(player/L"MonoBleedingEdge",bin/L"MonoBleedingEdge");
     fs::create_directories(root/L"logs");
@@ -89,9 +96,13 @@ static int run() {
     SetEnvironmentVariableW(L"AC1_TITLE",exe.stem()=="AC1" ? L"armored-core" :
         exe.stem()=="ArmoredCoreProjectPhantasma" ? L"project-phantasma" : L"master-of-arena");
     SECURITY_ATTRIBUTES sa={sizeof(sa),nullptr,TRUE};
-    auto mapping=CreateFileMappingW(INVALID_HANDLE_VALUE,&sa,PAGE_READWRITE,0,sizeof(AC1Channel),nullptr);
-    channel=(AC1Channel*)MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(AC1Channel));
+    if (!SetEnvironmentVariableW(L"AC1_WINDOW_CHANNEL",window ? L"2" : L"0")) return 2;
+    const DWORD size=window ? sizeof(AC1WindowChannel) : sizeof(AC1Channel);
+    auto mapping=CreateFileMappingW(INVALID_HANDLE_VALUE,&sa,PAGE_READWRITE|(window ? SEC_RESERVE : 0),0,size,nullptr);
+    channel=(AC1Channel*)MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,size);
+    if (window && (!channel || !VirtualAlloc(channel,AC1_WINDOW_OFFSET,MEM_COMMIT,PAGE_READWRITE))) return 2;
     if (!channel) return 2;
+    channelBytes=size;
     if (!SetEnvironmentVariableW(L"AC1_LOADING_CHANNEL",L"1") ||
         !SetEnvironmentVariableW(L"AC1_LOADING_MODULES",L"1") ||
         !SetEnvironmentVariableW(L"AC1_LOADING_RETURN",L"1")) return 2;
@@ -134,6 +145,8 @@ static int run() {
     CloseHandle(game);
     UnmapViewOfFile(channel);
     channel=nullptr;
+    channelBytes=0;
+    SetEnvironmentVariableW(L"AC1_WINDOW_CHANNEL",nullptr);
     SetEnvironmentVariableW(L"AC1_LOADING_CHANNEL",nullptr);
     SetEnvironmentVariableW(L"AC1_LOADING_MODULES",nullptr);
     SetEnvironmentVariableW(L"AC1_LOADING_RETURN",nullptr);
@@ -151,7 +164,9 @@ static int run() {
     }
     return status;
 }
-extern "C" __declspec(dllexport) int ac_start(int,char**) {
-    try { return run(); }
+static int ac_run(bool window) {
+    try { return run(window); }
     catch (const std::exception &error) { fprintf(stderr,"Unity: %s\n",error.what()); return 2; }
 }
+extern "C" __declspec(dllexport) int ac_start(int,char**) { return ac_run(false); }
+extern "C" __declspec(dllexport) int ac_start_window(int,char**) { return ac_run(true); }

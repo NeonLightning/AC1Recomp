@@ -146,10 +146,14 @@ uint64_t palette_hash(const HdTextureDrawQuery& q, unsigned first, unsigned last
     return duck_texture_hash_words_le(q.vram + q.clut_y * 1024 + q.clut_x, count);
 }
 
+enum DetailMode : uint8_t { kFullImage, kRgbDelta, kRgbaDelta };
+
 struct Entry {
     DuckTextureKey key{};
     std::string path;
-    bool ambiguous = false, traced = false, detail = false;
+    bool ambiguous = false, traced = false;
+    DetailMode detail = kFullImage;
+    int rank = 0;
     uint64_t preload_owner = 0; // Verified alias, guarded by the worker mutex.
 };
 struct Observation {
@@ -308,12 +312,15 @@ using Image = DecodedTextureImage;
 // still be a valid ordinary image or match a different native footprint.
 struct DetailSize {
     unsigned w = 0, h = 0;
+    DetailMode mode = kFullImage;
     bool accepts(const Image& image) const {
         if (!w) return true;
         const unsigned scale = image.width / w;
         if (image.format != TextureImageFormat::Png || scale < 2 || scale > 4 ||
-            image.width != w * scale || image.height != h * scale ||
-            image.width > 1024 || image.height > 1024) return false;
+            image.width != w * scale || image.height != h * scale) return false;
+        if (mode == kRgbaDelta)
+            return image.png_rgba8 && image.width <= 2048 && image.height <= 2048;
+        if (image.width > 1024 || image.height > 1024) return false;
         for (size_t i = 3; i < image.byte_size(); i += 4)
             if (image.rgba[i] != 255) return false;
         return true;
@@ -536,11 +543,14 @@ static uint64_t page_name(const fs::path& path,const fs::path& root) {
     for (unsigned char c:name) h=(h^c)*1099511628211ull;
     return h;
 }
-void add_entry(DuckTexturePack& p, const DuckTextureKey& key, const fs::path& path, bool detail = false) {
+void add_entry(DuckTexturePack& p, const DuckTextureKey& key, const fs::path& path, DetailMode detail = kFullImage, int rank = 0) {
     const std::string name = stem(key);
     auto previous = p.by_name.find(name);
     if (previous != p.by_name.end()) {
         auto& entry = p.entries[previous->second];
+        // Ranked folders arrive highest first. Lower suppliers cannot
+        // poison the winning selector or claim its preload index.
+        if (rank < entry.rank) return;
         if (!entry.ambiguous) { entry.ambiguous = true; ++p.ambiguous; }
         return;
     }
@@ -554,7 +564,7 @@ void add_entry(DuckTexturePack& p, const DuckTextureKey& key, const fs::path& pa
         group.texels = {key.offset_x, key.offset_y, key.width, key.height};
         group.hashes[key.source_hash].push_back(p.entries.size());
     }
-    p.entries.push_back({key, psx_path::utf8(path), false, false, detail});
+    p.entries.push_back({key, psx_path::utf8(path), false, false, detail, rank});
     if (detail) return; // Warm pages have no native query for reconstruction.
     if (const auto tag=page_name(path,p.replacements)) {
         const auto added=p.warm_pages.emplace(tag,p.entries.size());
@@ -931,6 +941,12 @@ uint64_t duck_texture_hash_rect(const uint16_t* vram, size_t count, uint16_t x, 
 int duck_texture_pack_create_mods(const char* const* roots, size_t count,
                                   const char* captures, DuckTexturePack** out,
                                   char* error, size_t capacity) {
+    return duck_texture_pack_create_ranked_mods(roots, nullptr, count, captures, out, error, capacity);
+}
+
+int duck_texture_pack_create_ranked_mods(const char* const* roots, const int* ranks, size_t count,
+                                         const char* captures, DuckTexturePack** out,
+                                         char* error, size_t capacity) {
     if (out) *out = nullptr;
     if (!out || count > 64 || (count && !roots) || !captures || !*captures) {
         error_text(error, capacity, "invalid texture mod roots"); return 0;
@@ -943,12 +959,16 @@ int duck_texture_pack_create_mods(const char* const* roots, size_t count,
         p->dumps = fs::u8path(captures);
         p->root = captures;
         size_t scanned = 0;
-        for (size_t i = 0; i < count; ++i) {
+        std::vector<size_t> order(count);
+        for (size_t i = 0; i < count; ++i) order[i] = i;
+        if (ranks) std::stable_sort(order.begin(), order.end(),
+            [ranks](size_t a, size_t b) { return ranks[a] > ranks[b]; });
+        for (const auto i : order) {
             if (!roots[i] || !*roots[i]) throw std::runtime_error("missing texture mod root");
             p->replacements = fs::u8path(roots[i]);
             if (!fs::is_directory(fs::symlink_status(p->replacements)))
                 throw std::runtime_error("invalid texture mod directory");
-            if (!i) p->root = roots[i];
+            if (i == order.front()) p->root = roots[i];
             std::vector<fs::path> images;
             for (const auto& file : fs::directory_iterator(p->replacements)) {
                 if (++scanned > kMaxEntries) throw std::runtime_error("texture mod scan limit exceeded");
@@ -959,17 +979,22 @@ int duck_texture_pack_create_mods(const char* const* roots, size_t count,
             for (const auto& path : images) {
                 DuckTextureKey key{};
                 std::string name = psx_path::utf8(path.filename());
-                const bool detail = name.compare(0, 7, "detail-") == 0;
-                if (detail) name.erase(0, 7);
-                // A detail and a full image for the same selector conflict,
-                // even when installed in different mods.
+                DetailMode detail = kFullImage;
+                if (name.compare(0, 8, "detaila-") == 0) {
+                    detail = kRgbaDelta;
+                    name.erase(0, 8);
+                } else if (name.compare(0, 7, "detail-") == 0) {
+                    detail = kRgbDelta;
+                    name.erase(0, 7);
+                }
+                // All formats share the same selector and mod priority.
                 if ((!detail || (name.size() > 4 && name.find('.') == name.size() - 4 &&
                                  lower(name.substr(name.size() - 4)) == ".png")) &&
                     duck_texture_parse_name(name.c_str(), &key) &&
                     // Legacy palette hashes start at zero. A detail patch
                     // consumes colors, so every index used must be guarded.
                     (!detail || key.palette_min == 0))
-                    add_entry(*p, key, path, detail);
+                    add_entry(*p, key, path, detail, ranks ? ranks[i] : 0);
                 else note(*p, "invalid texture mod filename");
             }
         }
@@ -1371,15 +1396,42 @@ int duck_texture_pack_match_parts(DuckTexturePack* p, const HdTextureDrawQuery* 
         std::vector<DuckTextureMatch> parts;
         for (const auto& candidate : candidates) {
             auto previous = std::find_if(parts.begin(),parts.end(),[&](const DuckTextureMatch& a) { return same_coverage(a,candidate); });
-            if (previous == parts.end()) parts.push_back(candidate);
-            else if (candidate.key.semitransparent == (st != 0) && previous->key.semitransparent != (st != 0)) *previous = candidate;
+            if (previous == parts.end()) {
+                parts.push_back(candidate);
+                continue;
+            }
+            // Prefer the draw's blend variant within the winning package.
+            // A lower package cannot take the same tile by spelling it STP.
+            const int rank = p->entries[candidate.entry_id-1].rank;
+            const int prior = p->entries[previous->entry_id-1].rank;
+            if (rank > prior || (rank == prior && candidate.key.semitransparent == (st != 0) &&
+                                 previous->key.semitransparent != (st != 0)))
+                *previous = candidate;
+        }
+        // A complete replacement owns every pixel, including transparent
+        // ones. Ignore obscured aliases before checking ambiguity or scale.
+        if (parts.size() > 1) {
+            int cover = 0;
+            for (const auto& part : parts) {
+                if (part.clip_u == q->u_first && part.clip_v == q->v_first &&
+                    part.clip_u + part.clip_width > q->u_last &&
+                    part.clip_v + part.clip_height > q->v_last)
+                    cover = std::max(cover, p->entries[part.entry_id-1].rank);
+            }
+            if (cover) parts.erase(std::remove_if(parts.begin(), parts.end(), [&](const auto& part) {
+                return p->entries[part.entry_id-1].rank < cover;
+            }), parts.end());
         }
         bool ambiguous = false;
         for (const auto& part : parts) ambiguous |= p->entries[part.entry_id-1].ambiguous;
         int status = over_budget || parts.size() > kMaxParts ? HD_TEXTURE_LOOKUP_ERROR : ambiguous ? HD_TEXTURE_LOOKUP_AMBIGUOUS :
             parts.empty() ? HD_TEXTURE_LOOKUP_NONE : HD_TEXTURE_LOOKUP_FOUND;
         if (status != HD_TEXTURE_LOOKUP_FOUND) parts.clear();
-        std::sort(parts.begin(),parts.end(),[](const DuckTextureMatch& a,const DuckTextureMatch& b) {
+        // The compositor paints in this order. An upload alias or a smaller
+        // overlapping crop in a lower pack must not obscure the higher pack.
+        std::sort(parts.begin(),parts.end(),[p](const DuckTextureMatch& a,const DuckTextureMatch& b) {
+            const int left = p->entries[a.entry_id-1].rank, right = p->entries[b.entry_id-1].rank;
+            if (left != right) return left < right;
             if (a.key.kind != b.key.kind) return a.key.kind == DUCK_TEXTURE_PAGE;
             const unsigned area_a = unsigned(a.source_width)*a.source_height, area_b = unsigned(b.source_width)*b.source_height;
             if (area_a != area_b) return area_a > area_b;
@@ -1434,7 +1486,7 @@ int duck_texture_pack_request_decode(DuckTexturePack* p, uint64_t id) {
         const auto& entry = p->entries[id-1];
         auto& pending = w.decoded[id];
         pending.path = entry.path;
-        if (entry.detail) pending.detail = {entry.key.width, entry.key.height};
+        if (entry.detail) pending.detail = {entry.key.width, entry.key.height, entry.detail};
         w.decode_queue.push_back(id);
         w.wake.notify_one(); return HD_TEXTURE_LOOKUP_NONE;
     } catch (...) { return HD_TEXTURE_LOOKUP_ERROR; }
@@ -1501,7 +1553,8 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
             if (priority) std::fprintf(stdout, "psxrecomp: precache priority: %zu matched images\n", priority);
         }
         // The first occurrence in preload order owns the reservation.
-        // A single candidate per length bounds comparisons on large packs.
+        // Bound comparisons per file even for large sets of equal-length images.
+        // A second distinct owner lets interleaved aliases share both decodes.
         std::vector<size_t> owner(ids.size());
         // Publication can stop after a pinned prefix. A retry can still
         // attach the verified aliases without a second reservation.
@@ -1517,7 +1570,7 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
                 }
             }
         }
-        std::unordered_map<uintmax_t,size_t> first;
+        std::unordered_map<uintmax_t,std::array<size_t,2>> candidates;
         for (size_t k = 0; k < ids.size(); ++k) {
             owner[k] = k;
             if (images[k]) continue;
@@ -1525,10 +1578,16 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
             std::error_code ec;
             const auto bytes = fs::file_size(fs::u8path(path),ec);
             if (ec || !bytes || bytes > kMaxEncoded) continue;
-            const auto where = first.emplace(bytes,k);
+            const auto where = candidates.emplace(bytes,std::array<size_t,2>{k,ids.size()});
             if (where.second) continue;
-            const size_t other = where.first->second;
-            if (same_texture_file(path,p->entries[ids[other]-1].path,bytes)) owner[k] = other;
+            for (auto& other : where.first->second) {
+                if (other == ids.size()) { other = k; break; }
+                const auto& candidate = p->entries[ids[other]-1];
+                if (candidate.detail == p->entries[ids[k]-1].detail && same_texture_file(path,candidate.path,bytes)) {
+                    owner[k] = other;
+                    break;
+                }
+            }
         }
         auto decode = [&](size_t k) {
             if (owner[k] != k || images[k]) return;
@@ -1570,7 +1629,7 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
         for (size_t k = 0; k < ids.size(); ++k) {
             const auto& e = p->entries[ids[k]-1];
             if (e.detail && status[owner[k]] == tp::kLoaded) {
-                const DetailSize size{e.key.width, e.key.height};
+                const DetailSize size{e.key.width, e.key.height, e.detail};
                 rejected[k] = !size.accepts(*images[owner[k]]);
             }
         }
@@ -1619,11 +1678,13 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
         return -1;
     }
 }
-// A detail PNG contains only RGB differences at the target scale. A patch
+// A detail PNG contains RGB or RGBA differences at the target scale. A patch
 // never becomes a standalone image, even in the preloader. Read pristine
 // upload snapshots for split textures, and the matched live crop for pages.
-static std::shared_ptr<Image> resolve_detail(const DuckTexturePack& p, const DuckTextureKey& key,
+static std::shared_ptr<Image> resolve_detail(const DuckTexturePack& p, const Entry& entry,
         const HdTextureDrawQuery& q, const DuckTextureMatch& m, const Image& patch) {
+    const DuckTextureKey& key = entry.key;
+    const bool alpha_delta = entry.detail == kRgbaDelta;
     const unsigned scale = patch.width / key.width;
     Rect wanted{};
     if (q.depth != key.depth || !query_rect(&q, wanted) ||
@@ -1680,7 +1741,7 @@ static std::shared_ptr<Image> resolve_detail(const DuckTexturePack& p, const Duc
                     const auto offset = first + 4u * u;
                     for (unsigned c = 0; c < 3; ++c)
                         result->rgba[offset+c] = uint8_t(native[c] + patch.rgba[offset+c] - 128);
-                    result->rgba[offset+3] = alpha;
+                    result->rgba[offset+3] = alpha_delta ? uint8_t(alpha + patch.rgba[offset+3] - 128) : alpha;
                 }
             }
         }
@@ -1709,7 +1770,7 @@ static int acquire_pixels(DuckTexturePack* p, uint64_t id, const HdTextureDrawQu
         // Run outside the worker lock. GPU and composition caches retain the
         // result. Keep the input immutable for aliases and future VRAM loads.
         if (entry.detail) {
-            image = resolve_detail(*p, entry.key, *q, *m, *image);
+            image = resolve_detail(*p, entry, *q, *m, *image);
             if (!image) return HD_TEXTURE_LOOKUP_NONE;
         }
         auto* lease = new Lease{std::move(image)};

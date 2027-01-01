@@ -62,7 +62,20 @@ def run(driver, tmp):
     assert query(driver, second, mods[::-1], sectors) == (b, [])
     assert query(driver, second, [("M", base)], sectors) == (a, [])
     assert query(driver, first, mods + [("M", exact)], sectors)[0][158787] == (1, shifted)
-    assert query(driver, first, mods + [("M", base)], sectors) == ({}, images)
+    # The higher-ranked supplier owns each sector independently, including
+    # shifted US 1.1 Undub lookups. The exact shifted sector still wins.
+    (addon / "fmv/321.webm").touch()
+    table(addon, {second: {"192620": credits.name, "157932": "321.webm"}})
+    preferred = addon / "fmv/321.webm"
+    for pair in ([("M@3@", addon), ("M@1@", base)], [("M@1@", base), ("M@3@", addon)]):
+        result, _ = query(driver, second, pair, sectors)
+        assert result == {**b, 157932: (2, preferred), 158787: (2, preferred)}
+    assert query(driver, second, [("M", base), ("M", addon)], sectors) == (b, [])
+    assert query(driver, first, [("T@2@", base), ("T@3@", addon)], sectors) == ({}, images[::-1])
+    assert query(driver, first, [("M@1@", base), ("M@1@", base)], sectors) == ({}, [])
+    assert query(driver, first, [("T@1@", base)] + [("T@" + str(i) + "@", addon)
+                 for i in range(2, 66)], sectors) == ({}, [images[1]] * 64)
+    table(addon, {second: {"192620": credits.name}})
     assert query(driver, first, mods, sectors, AC1_RL_MOVIES="off") == ({}, images)
     assert query(driver, first, mods, sectors, AC1_RL_TEXTURES="off") == (a, [])
     assert query(driver, first, [("B", base)], sectors) == ({}, [])
@@ -79,7 +92,7 @@ def run(driver, tmp):
         assert query(driver, first, mods, sectors) == ({}, images)
         table(base, {first: {"157932": "999.mp4"}})
         assert query(driver, first, mods, sectors) == ({}, images)
-    print("Passed disc selection, add-ons, overrides, conflicts, managed switches, fallback and session reset.")
+    print("Passed disc selection, add-ons, global order, duplicates, managed switches, fallback and session reset.")
 
 
 if __name__ == "__main__":

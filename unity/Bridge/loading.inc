@@ -284,6 +284,12 @@ static uint64_t unity_loading_sample(uint32_t returnHint=0) {
     if (word && !garage && (unity_missions.outstanding() ||
         (unity_missions.allowLiveCompile() && autocompile_work_running()))) word |= 1ull<<31;
     // Hint-only frames keep loading, showing and presented at zero.
+    if (!word && !returnHint && AcPreload::Combat::master(ac_preload_revision) &&
+        !sio1_link_active && !psx_netplay_active())
+        returnHint=AcPreload::arenaWarmup(ac_preload_revision,g_psx_ram,SDL_GetTicks());
+    // An attached cable has no preload visit. Pass only the LV channel
+    // identity so the presenter can recognise the stock match caption.
+    if (!word && sio1_link_active) returnHint=0x4c560001u;
     const uint64_t modules=word ? unity_missions.progress(word) : returnHint;
     __atomic_store_n(&ac_io->modules,modules,__ATOMIC_RELEASE);
     __atomic_store_n(&ac_io->loading,word,__ATOMIC_RELEASE);

@@ -25,7 +25,7 @@ void psx_runtime_menu_set_fallback_enabled(int enabled);
  * the menu only reads and writes them through these hooks. */
 enum PsxRuntimeMenuSetting {
     PSX_MENU_SETTING_FULLSCREEN,   /* 0 windowed, 1 borderless, 2 exclusive */
-    PSX_MENU_SETTING_WINDOW_SCALE, /* 1..4, window width = scale * 320 */
+    PSX_MENU_SETTING_WINDOW_SCALE, /* 1..8, window width = scale * 320 */
     PSX_MENU_SETTING_VOLUME,       /* 0..100 */
     PSX_MENU_SETTING_COUNT
 };
@@ -39,6 +39,8 @@ typedef struct PsxRuntimeMenuHost {
 /* Call before psx_runtime_menu_init(); NULL removes the settings. With host
  * settings the menu exists for every game, not only multi-disc ones. */
 void psx_runtime_menu_set_host(const PsxRuntimeMenuHost *host);
+/* Returns the closest window step, or 0 when following the configured width. */
+int psx_runtime_menu_output_choices(int num, int den, int width, int height);
 #ifdef __cplusplus
 }
 #endif

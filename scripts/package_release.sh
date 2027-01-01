@@ -103,8 +103,9 @@ an older runtime. Movies need FFmpeg. Music stays in Audio. Video keeps
 the dump controls. See runtime/docs/replacements.md for folder names.
 See runtime/README.md for more details.
 
-Link VS (experimental) supports Armored Core US 1.0 and 1.1. On both PCs,
-start the game with OpenGL or Vulkan. Choose VS Mode (Link), then VS Start.
+For Link VS, set up the same US game and disc on both PCs. Choose Armored
+Core 1.0 or 1.1, Project Phantasma, or Master of Arena Disc 1 or 2.
+Choose VS Mode (Link), then VS Start. OpenGL and Vulkan both work.
 On a trusted network, choose Host > Serve on one PC. On the other, choose
 Client, enter the host's IPv4 address on the keypad and select Connect.
 Use the same TCP port (default 9418). The match starts when connected.
@@ -123,7 +124,7 @@ if [[ -n "$EXT" ]]; then
 Windows Unity player
 Use a writable folder. Unity presents the local game through UnityPlayer.dll.
 Vulkan is preferred. Direct3D 11 is available for presentation as a fallback.
-Set AC1_NATIVE=1 for the native window. Link VS uses the native window.
+Unity also presents Link VS. Set AC1_NATIVE=1 for the native window.
 Keep runtime/toolchain/ and runtime/unity-player/ with this installation.
 UNITY
   printf '\nOptional Wine setup on Linux: run bash runtime/Launcher-Wine.sh.\n' >> "$STAGE/README.txt"
@@ -134,7 +135,7 @@ if [[ "$TAG" == linux-x64 ]]; then
 Linux Unity player
 Play uses the locally built game with UnityPlayer.so. Use a Vulkan-capable GPU
 and a working graphics driver. Unity owns the visible window.
-Use AC1_NATIVE=1 to use the original native window. Link VS stays native.
+Link VS uses Unity too. Set AC1_NATIVE=1 to use the native window.
 Keep runtime/toolchain/ in place. The compiler, Python, CMake, Ninja and
 headers are included. No Unity Editor or system build tools are required.
 UNITY

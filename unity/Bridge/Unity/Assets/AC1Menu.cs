@@ -13,7 +13,8 @@ sealed class AC1Menu : IDisposable
     float nextRead, nextCacheRead, cacheUntil;
     string cacheState;
     long lastStamp;
-    int windowW, windowH;
+    int windowW, windowH, pictureW, pictureH;
+    bool moviePicture;
     GUIStyle counterStyle, cacheWarning;
     Rect counterBox;
     // Read-only geometry for presentation hooks. Mods never reposition these.
@@ -28,6 +29,7 @@ sealed class AC1Menu : IDisposable
     readonly Mesh mesh=new Mesh { name="Pause menu" };
     readonly Material material=new Material(Resources.Load<Shader>("AC1Menu"));
     Texture2D atlas, cacheIcon;
+    bool smallAtlas;
     byte[] bytes;
     int serial;
     const int Limit=120000, Stride=36;
@@ -54,9 +56,11 @@ sealed class AC1Menu : IDisposable
             int w=reader.ReadInt32(), h=reader.ReadInt32();
             if(w<1 || h<1 || w>8192 || h>8192 || reader.BaseStream.Length!=8+w*h)
                 throw new InvalidDataException();
-            atlas=new Texture2D(w,h,TextureFormat.Alpha8,false);
-            atlas.LoadRawTextureData(reader.ReadBytes(w*h));
-            atlas.Apply(false,true);
+            atlas=new Texture2D(w,h,TextureFormat.Alpha8,true);
+            atlas.SetPixelData(reader.ReadBytes(w*h),0);
+            atlas.Apply(true,true);
+            atlas.filterMode=FilterMode.Trilinear;
+            atlas.mipMapBias=-8f;
             material.SetTexture("_Atlas",atlas);
         }
     }
@@ -73,7 +77,7 @@ sealed class AC1Menu : IDisposable
     }
     // The native FPS overlay requires a full frame readback. Keep geometry
     // streaming while the counter is visible, including during scale changes.
-    public void DrawCounter() {
+    public void DrawCounter(int widthPx,int heightPx,bool movie) {
         if (Event.current.type!=EventType.Repaint) return;
         CounterBounds=default;
         if (fps==null) return;
@@ -88,11 +92,13 @@ sealed class AC1Menu : IDisposable
                 }
                 if (Performance == null) Performance=new AC1Performance();
                 long stamp=File.GetLastWriteTimeUtc(fps).Ticks;
-                if (stamp!=lastStamp || windowW!=Screen.width || windowH!=Screen.height) {
+                if (stamp!=lastStamp || windowW!=Screen.width || windowH!=Screen.height ||
+                    pictureW!=widthPx || pictureH!=heightPx || moviePicture!=movie) {
+                    pictureW=widthPx; pictureH=heightPx; moviePicture=movie;
                     windowW=Screen.width; windowH=Screen.height;
                     // Keep the output resolution before the entire Windows line break.
                     string status=File.ReadAllText(fps).Replace("\r\n","\n");
-                    string output="  |  Output "+windowW+"x"+windowH;
+                    string output=(movie ? "  |  Movie " : "  |  Output ")+pictureW+"x"+pictureH;
                     int line=status.IndexOf('\n');
                     counter.text=status.Insert(line<0?status.Length:line,output)+Performance?.Summary;
                     lastStamp=stamp;
@@ -215,12 +221,15 @@ sealed class AC1Menu : IDisposable
     public void Draw() {
         if (draw==null || Event.current.type!=EventType.Repaint || !Visible) return;
         try {
-            using(var reader=new BinaryReader(File.OpenRead(draw))) {
+            float w,h;
+            using(var reader=new BinaryReader(new FileStream(draw,FileMode.Open,FileAccess.Read,
+                                                             FileShare.Read|FileShare.Delete))) {
                 var src=reader.BaseStream;
                 long length=src.Length-12;
                 if(length<=0 || length%108!=0 || length>Limit*Stride) return;
                 int next=reader.ReadInt32();
-                float w=reader.ReadSingle(),h=reader.ReadSingle();
+                w=reader.ReadSingle();
+                h=reader.ReadSingle();
                 if(atlas==null) LoadAtlas();
                 if(serial!=next) {
                     int size=(int)length;
@@ -235,13 +244,20 @@ sealed class AC1Menu : IDisposable
                         MeshUpdateFlags.DontRecalculateBounds|MeshUpdateFlags.DontValidateIndices);
                     serial=next;
                 }
-                GL.PushMatrix();
-                try {
-                    GL.LoadPixelMatrix(0,w,h,0);
-                    material.SetPass(0);
-                    Graphics.DrawMeshNow(mesh,Matrix4x4.identity);
-                } finally { GL.PopMatrix(); }
             }
+            // The 48-pixel atlas loses strokes in very small desktop windows.
+            // Filter only at that scale. Preserve the normal display sample.
+            bool small=w>0 && h>0 && Mathf.Min(Screen.width/w,Screen.height/h)<.89f;
+            if (small!=smallAtlas) {
+                atlas.mipMapBias=small ? -.45f : -8f;
+                smallAtlas=small;
+            }
+            GL.PushMatrix();
+            try {
+                GL.LoadPixelMatrix(0,w,h,0);
+                material.SetPass(0);
+                Graphics.DrawMeshNow(mesh,Matrix4x4.identity);
+            } finally { GL.PopMatrix(); }
         } catch(IOException) { } // Closed during this frame.
     }
     public void Dispose() {

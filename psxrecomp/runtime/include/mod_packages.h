@@ -431,6 +431,8 @@ struct ModResolution {
         bool netplay_input = false;
         bool netplay_host_output = false;
         bool netplay_host_only = false;
+        // Internal total order for local presentation. Higher is preferred.
+        int priority = 0;
     };
     std::vector<Plugin> plugins;
     struct Resource {
@@ -653,6 +655,8 @@ private:
     std::map<std::string, std::map<std::string, ModPackage>> packages_;
     std::vector<std::string> disabled_packages_;
     std::map<std::string, ModSelection> selections_;
+    // Top first, including disabled or currently missing packages.
+    std::vector<std::string> mod_order_;
     struct SessionOverride {
         std::string package, feature, option, resource;
         bool had_package = false, had_feature = false;

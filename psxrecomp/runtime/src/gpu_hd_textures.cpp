@@ -1,3 +1,12 @@
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 #include "ac_pack_paths.hpp"
 #include "psx_path_utf8.h"
 #include "gpu_hd_textures.h"
@@ -27,11 +36,48 @@ constexpr size_t kCompositionBudget = 64u * 1024u * 1024u;
 constexpr size_t kCompositionCount = 256;
 constexpr uint32_t kCompositionDimension = 8192;
 constexpr size_t kMaxParts = 64;
-/* Elective full preload of an installed pack: at most this much decoded RGBA
- * pinned across both formats, decoded by at most this many threads. Anything
- * beyond decodes on demand under the normal budget. */
-constexpr size_t kPreloadMaxBytes = size_t{512} * 1024u * 1024u;
+/* Both texture formats draw from one allowance for decoded, pinned pixels.
+ * The remainder can still decode on demand. Never reserve the allowance up
+ * front. Probe once per pack load, never on the draw path. */
+constexpr size_t kMiB = 1024u * 1024u;
 constexpr unsigned kPreloadThreads = 4;
+static uint64_t available_texture_memory_mib() {
+#ifdef _WIN32
+    MEMORYSTATUSEX status{};
+    status.dwLength=sizeof(status);
+    if (GlobalMemoryStatusEx(&status))
+        return (std::min)(status.ullAvailPhys,status.ullAvailPageFile) / kMiB;
+#elif defined(__linux__)
+    if (auto* f=std::fopen("/proc/meminfo","r")) {
+        char line[128];
+        unsigned long long kb=0;
+        while (std::fgets(line,sizeof(line),f)) {
+            if (std::sscanf(line,"MemAvailable: %llu kB",&kb)==1) {
+                std::fclose(f);
+                return kb/1024;
+            }
+        }
+        std::fclose(f);
+    }
+#endif
+    return UINT64_MAX; // No estimate on this platform.
+}
+
+static size_t texture_preload_bytes(uint64_t available_mib,const char *limit) {
+    // Keep at least three quarters of available memory for the two players,
+    // the OS and temporary decode buffers. Unknown memory keeps the old cap.
+    uint64_t cap=available_mib==UINT64_MAX ? 512 : (std::min)(uint64_t{1024},available_mib/4);
+    if (limit && *limit) {
+        unsigned value=0;
+        for (const char *s=limit;*s;++s) {
+            if (*s<'0' || *s>'9') { value=0; break; }
+            value=value*10+unsigned(*s-'0');
+            if (value>1024) { value=0; break; }
+        }
+        if (value>=64 && value<cap) cap=value;
+    }
+    return size_t(cap)*kMiB;
+}
 struct Composition {
     std::vector<uint64_t> signature;
     std::vector<uint8_t> rgba;
@@ -42,6 +88,7 @@ struct Composition {
 struct Session {
     std::string root, captures;
     std::vector<std::string> mod_roots;
+    std::vector<int> mod_ranks;
     HdTexturePack* beetle = nullptr;
     DuckTexturePack* duck = nullptr;
     bool replacements = false;
@@ -288,7 +335,7 @@ void dump_query(const HdTextureDrawQuery& query, int semi) {
 }
 
 static int configure(const char* root, int replacements, int dump,
-                     const char* const* roots, size_t count, const char* captures,
+                     const char* const* roots, const int* ranks, size_t count, const char* captures,
                      char* error, size_t capacity) {
     if (error && capacity) error[0] = 0;
     if ((!root || !root[0]) && !replacements && !dump) {
@@ -299,9 +346,10 @@ static int configure(const char* root, int replacements, int dump,
         auto next = std::make_unique<Session>();
         next->root = root; next->replacements = replacements != 0; next->dump = dump != 0;
         if (captures) {
-            if (!duck_texture_pack_create_mods(roots, count, captures, &next->duck, error, capacity))
+            if (!duck_texture_pack_create_ranked_mods(roots, ranks, count, captures, &next->duck, error, capacity))
                 return 0;
             next->captures = captures;
+            if (ranks && count) next->mod_ranks.assign(ranks, ranks + count);
             for (size_t i = 0; i < count; ++i) next->mod_roots.emplace_back(roots[i]);
             if (dump) std::filesystem::create_directories(std::filesystem::u8path(captures));
             DuckTexturePackInfo info{};
@@ -327,15 +375,15 @@ static int configure(const char* root, int replacements, int dump,
             if (!duck_texture_pack_create(root, &next->duck, error, capacity)) return 0;
         }
         if (next->replacements) {
-            /* Replacements decoded and resident before the game draws, within
-             * kPreloadMaxBytes; the rest stays on the budgeted async path. */
+            const size_t preload_cap=texture_preload_bytes(available_texture_memory_mib(),
+                                                         std::getenv("AC1_TEXTURE_PRELOAD_MIB"));
             const auto t0 = std::chrono::steady_clock::now();
             HdTexturePreloadResult dr{}, br{};
-            const int dstatus = duck_texture_pack_preload(next->duck, kPreloadMaxBytes,
+            const int dstatus = duck_texture_pack_preload(next->duck, preload_cap,
                                                           kPreloadThreads, &dr);
             int bstatus = 1;
             if (next->beetle) {
-                const size_t left = dr.bytes < kPreloadMaxBytes ? kPreloadMaxBytes - dr.bytes : 0;
+                const size_t left = dr.bytes < preload_cap ? preload_cap - dr.bytes : 0;
                 bstatus = hd_texture_pack_preload(next->beetle, left, kPreloadThreads, &br);
             }
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -349,7 +397,7 @@ static int configure(const char* root, int replacements, int dump,
                              static_cast<long long>(ms),
                              (dstatus < 0 || bstatus < 0) ? " (preload error)" :
                              (dstatus == 1 && bstatus == 1) ? " (complete)" : " (partial)",
-                             dr.over_budget + br.over_budget, static_cast<unsigned>(kPreloadMaxBytes / (1024u * 1024u)),
+                             dr.over_budget + br.over_budget, static_cast<unsigned>(preload_cap / kMiB),
                              dr.failed + br.failed, dr.worker_errors + br.worker_errors);
         }
         /* Quiesce renderer users (GL render thread: dump_draw appends to the
@@ -407,15 +455,19 @@ static int configure(const char* root, int replacements, int dump,
 }
 extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
                                           int dump, char* error, size_t capacity) {
-    return configure(root, replacements, dump, nullptr, 0, nullptr, error, capacity);
+    return configure(root, replacements, dump, nullptr, nullptr, 0, nullptr, error, capacity);
 }
 extern "C" int gpu_hd_textures_configure_mods(const char* const* roots, size_t count,
                                                const char* captures, int dump,
                                                char* error, size_t capacity) {
+    return gpu_hd_textures_configure_ranked_mods(roots, nullptr, count, captures, dump, error, capacity);
+}
+extern "C" int gpu_hd_textures_configure_ranked_mods(const char* const* roots, const int* ranks, size_t count,
+                                                       const char* captures, int dump, char* error, size_t capacity) {
     if (!captures || !*captures || count > 64 || (count && !roots)) {
         fail(error, capacity, "Invalid texture mod roots."); return 0;
     }
-    return configure(count ? roots[0] : captures, count != 0, dump, roots, count, captures, error, capacity);
+    return configure(count ? roots[0] : captures, count != 0, dump, roots, ranks, count, captures, error, capacity);
 }
 extern "C" void gpu_hd_textures_shutdown(void) {
     gl_renderer_set_hd_texture_mode(0);
@@ -428,8 +480,9 @@ extern "C" int gpu_hd_textures_reload(char* error, size_t capacity) {
         const auto captures = session->captures;
         std::vector<const char*> roots;
         for (const auto& folder : session->mod_roots) roots.push_back(folder.c_str());
-        return gpu_hd_textures_configure_mods(roots.data(), roots.size(), captures.c_str(),
-                                              session->dump, error, capacity);
+        const auto* ranks = session->mod_ranks.empty() ? nullptr : session->mod_ranks.data();
+        return gpu_hd_textures_configure_ranked_mods(roots.data(), ranks, roots.size(),
+                                                     captures.c_str(), session->dump, error, capacity);
     }
     const std::string root = session->root;
     return gpu_hd_textures_configure(root.c_str(), session->replacements, session->dump, error, capacity);

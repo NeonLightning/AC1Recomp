@@ -5299,8 +5299,11 @@ void gpu_texture_correction_stats(uint64_t *attempts, uint64_t *armed,
 /* Enable perspective UVs only when every position word came from an exact
  * SWC2 projection store at that same DMA packet address. This preserves the
  * association through ordering-table reordering and rejects CPU-built UI. */
-static void prepare_texture_triangle(int i0, int i1, int i2) {
-    gr_set_perspective_triangle(0, 0.0f, 0.0f, 0.0f);
+static void prepare_texture_triangle(int i0, int i1, int i2,
+                                     const int32_t vx[3], const int32_t vy[3]) {
+    // This resets perspective even on its early exits. A second reset
+    // would enqueue another render command for every textured triangle.
+    prepare_precise_triangle(i0, i1, i2, vx, vy);
     s_texcorr.attempts++;
     if (!s_texture_correction_enabled) { s_texcorr.no_correction++; return; }
     if (gp0_cmd_source_addr == 0xFFFFFFFFu) { s_texcorr.no_source++; return; }
@@ -5569,12 +5572,16 @@ static void ws_ac_hud_quad(int32_t vx[4], const int32_t vy[4]) {
     int y = vy[0];
     // Match complete instrument rows. Moving LOCK glyphs also use this
     // page and can travel through the outer thirds of the display.
-    // Phantasma puts ENERGY and its meter ten rows above AC1's. Both
-    // flat fills, including a variable charge height, belong to the frame.
+    // Phantasma and MoA Arena put ENERGY ten rows above AC1's meter.
+    // The depleted section is a translucent quad sharing the compass color.
+    // Its lower edge follows the charge level, its top stays at row 37.
     unsigned uv = gp0_cmd_buf[2] & 0xffffu;
     int w = vx[3] - vx[0], h = vy[3] - y;
     int small = w == 3 && h == 5 && (uv >> 8) == 0x1e;
-    int energy = (vx[0] == 8 && vx[3] <= 28 && y >= 46 && y <= 204) ||
+    int depleted = gp0_cmd_buf[0] == 0x2a101010u && y == 37 && vy[1] == y &&
+                   vx[0] == 8 && vx[1] == 15 && vx[2] == 8 && vx[3] == 15 &&
+                   vy[2] == vy[3] && vy[3] > y && vy[3] <= 194;
+    int energy = depleted || (vx[0] == 8 && vx[3] <= 28 && y >= 46 && y <= 204) ||
                  (vx[0] == 8 && y == 36 && w == 20 && vy[3] == 204 && uv == 0x4800) ||
                  (vx[0] == 8 && w == 7 && y >= 37 && y < 46 && vy[3] <= 194 &&
                   (gp0_cmd_buf[0] == 0x283c9646u || gp0_cmd_buf[0] == 0x283250a0u)) ||
@@ -5927,9 +5934,7 @@ static void gp0_exec_textured_tri(void) {
     if (draw_area_out_bbox(vx, vy, 3)) return;
 
     setup_textured_draw(color24, semi_trans, raw_texture);
-    prepare_precise_triangle(1, 3, 5,
-                             vx, vy);
-    prepare_texture_triangle(1, 3, 5);
+    prepare_texture_triangle(1, 3, 5, vx, vy);
     gr_draw_textured_triangle(vx[0], vy[0], u[0], v[0],
                               vx[1], vy[1], u[1], v[1],
                               vx[2], vy[2], u[2], v[2],
@@ -6045,8 +6050,7 @@ static void gp0_exec_textured_quad(void) {
     if (!rej_a) {
         int32_t tx[3] = { vx[0], vx[1], vx[2] };
         int32_t ty[3] = { vy[0], vy[1], vy[2] };
-        prepare_precise_triangle(1, 3, 5, tx, ty);
-        prepare_texture_triangle(1, 3, 5);
+        prepare_texture_triangle(1, 3, 5, tx, ty);
         gr_draw_textured_triangle(vx[0], vy[0], u[0], v[0],
                                   vx[1], vy[1], u[1], v[1],
                                   vx[2], vy[2], u[2], v[2],
@@ -6055,8 +6059,7 @@ static void gp0_exec_textured_quad(void) {
     if (!rej_b) {
         int32_t tx[3] = { vx[2], vx[1], vx[3] };
         int32_t ty[3] = { vy[2], vy[1], vy[3] };
-        prepare_precise_triangle(5, 3, 7, tx, ty);
-        prepare_texture_triangle(5, 3, 7);
+        prepare_texture_triangle(5, 3, 7, tx, ty);
         gr_draw_textured_triangle(vx[2], vy[2], u[2], v[2],
                                   vx[1], vy[1], u[1], v[1],
                                   vx[3], vy[3], u[3], v[3],
@@ -6103,9 +6106,7 @@ static void gp0_exec_shaded_textured_tri(void) {
                       !gl_renderer_select_texture_bank(host_bank))) return;
 
     gr_set_semi_transparency(semi_trans, (int)semi_transparency);
-    prepare_precise_triangle(1, 4, 7,
-                             vx, vy);
-    prepare_texture_triangle(1, 4, 7);
+    prepare_texture_triangle(1, 4, 7, vx, vy);
     if (host_bank) {
         float q[3], xy[6];
         if (mod_texture_packet_precision(gp0_cmd_source_addr, q, xy)) {
@@ -6174,8 +6175,7 @@ static void gp0_exec_shaded_textured_quad(void) {
     if (!rej_a) {
         int32_t tx[3] = { vx[0], vx[1], vx[2] };
         int32_t ty[3] = { vy[0], vy[1], vy[2] };
-        prepare_precise_triangle(1, 4, 7, tx, ty);
-        prepare_texture_triangle(1, 4, 7);
+        prepare_texture_triangle(1, 4, 7, tx, ty);
         gr_draw_shaded_textured_triangle(vx[0], vy[0], u[0], v[0], c[0],
                                          vx[1], vy[1], u[1], v[1], c[1],
                                          vx[2], vy[2], u[2], v[2], c[2],
@@ -6184,8 +6184,7 @@ static void gp0_exec_shaded_textured_quad(void) {
     if (!rej_b) {
         int32_t tx[3] = { vx[2], vx[1], vx[3] };
         int32_t ty[3] = { vy[2], vy[1], vy[3] };
-        prepare_precise_triangle(7, 4, 10, tx, ty);
-        prepare_texture_triangle(7, 4, 10);
+        prepare_texture_triangle(7, 4, 10, tx, ty);
         gr_draw_shaded_textured_triangle(vx[2], vy[2], u[2], v[2], c[2],
                                          vx[1], vy[1], u[1], v[1], c[1],
                                          vx[3], vy[3], u[3], v[3], c[3],

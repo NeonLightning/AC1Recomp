@@ -314,8 +314,11 @@ void gr_set_precise_triangle(int enabled, int32_t x0, int32_t y0,
     memcpy(fixture_precise_triangle.xy, xy, sizeof xy);
     if (enabled) g_test_precise_triangles++;
 }
+static int fixture_perspective_enabled, fixture_perspective_resets;
 void gr_set_perspective_triangle(int enabled, float q0, float q1, float q2) {
-    (void)enabled; (void)q0; (void)q1; (void)q2;
+    fixture_perspective_enabled = enabled;
+    if (!enabled) ++fixture_perspective_resets;
+    (void)q0; (void)q1; (void)q2;
 }
 void gr_set_depth_triangle(int enabled, float z0, float z1, float z2) {
     (void)enabled; (void)z0; (void)z1; (void)z2;

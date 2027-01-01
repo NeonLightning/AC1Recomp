@@ -4,15 +4,16 @@ Play **Armored Core**, **Project Phantasma** and **Master of Arena** on Windows 
 
 AC1Recomp recompiles each game on your computer from your own US PlayStation disc image. The download includes the launcher, Unity player, OpenBIOS and offline compiler. You can set up and play without installing the Unity Editor or a separate compiler. Disc images and generated game code stay on your machine.
 
-[Download 0.4.5](https://github.com/NeonLightning/AC1Recomp/releases/tag/0.4.5) · [Installation](docs/setup.md) · [Import saves](docs/saves.md) · [Troubleshooting](docs/troubleshooting.md)
+[Download 0.4.6](https://github.com/NeonLightning/AC1Recomp/releases/tag/0.4.6) · [Installation](docs/setup.md) · [Import saves](docs/saves.md) · [Troubleshooting](docs/troubleshooting.md)
 
 <a href="https://recomplauncher.com/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-## What’s new in 0.4.5
+## What’s new in 0.4.6
 
-- [Night Shift for Project Phantasma](docs/replacements.md#night-shift-for-project-phantasma) comes in three optional packs. Pick sharper text and scenery, military-blue AC parts, Arena rivals or any combination.
-- Project Phantasma keeps its energy meter, Arena readouts and radar boundaries aligned in widescreen. Both releases of Armored Core support the wide combat view with tank and quad legs.
-- [Model mods](docs/modding.md#optional-artwork-and-fit) can use painted parts, adjust their fit and cast a floor shadow in Armored Core. Existing mods keep their settings.
+- **Window/Output** controls how sharp the menus and HUD look. Set it to your display size and tune the 3D resolution separately. [Video settings](docs/video.md)
+- **Local Mods** lets you move a pack up or down. The highest enabled pack wins each shared item. You can layer a small override over a larger pack.
+- **Link VS** now supports Project Phantasma and both Master of Arena discs, alongside both revisions of Armored Core.
+- Try [Night Shift for Master of Arena](docs/replacements.md#night-shift-for-master-of-arena), [Enhanced UI for each game](docs/replacements.md#enhanced-ui) or [Johnny 5](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/JohnnyFive-1.0.1.zip) in single-player combat.
 
 [Back up your saves](docs/saves.md) before upgrading. Run **Set Up** once per game to refresh its runtime. Existing Hangar Clock and Solstice mods still work.
 
@@ -99,9 +100,9 @@ Project Phantasma has its own patch. Master of Arena uses one patch per disc. [U
 
 Open **Video** for resolution, PGXP, filters, CRT effects, bezels and the movie and texture dump tools. Choose **Audio** for music replacements. **System** includes 8 MB RAM, CD speed and rewind. **Cheats** lists the effects for the selected game. Target Assist lives under **Controls → Scheme**.
 
-Open **Mods** in the main or individual launcher to switch installed add-ons on or off. Choose **Local Mods** for options. Try **Hangar Clock** for a HUD timer or mix the ten **Solstice** packs to change the head, core, ordinary or weapon arms, legs, boosters and weapons on your AC. Each pack works on its own in single-player combat. Your equipment, stats and saves stay the same.
+Open **Mods** in the main or individual launcher to switch installed add-ons on or off. Choose **Local Mods** for options. [Move a pack up](docs/setup.md#standalone-launcher) to give it priority over another pack. Try **Hangar Clock** for a HUD timer or mix the ten **Solstice** packs to change the head, core, ordinary or weapon arms, legs, boosters and weapons on your AC. Each pack works on its own in single-player combat. Your equipment, stats and saves stay the same.
 
-The [optional example collection](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.5/AC1Recomp-0.4.5-mod-source.zip) includes eleven packs and an offline model viewer. Unpack the collection first, then choose individual ZIPs from `packages/`.
+The [optional example collection](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/AC1Recomp-0.4.6-mod-source.zip) includes eleven packs and an offline model viewer. Unpack the collection first, then choose individual ZIPs from `packages/`.
 
 In the standalone launcher, choose **GameBanana → Files → Install** or **Install ZIP** for an offline copy. In RecompLauncher, use its [GameBanana](https://gamebanana.com/games/26866) plugin. Keep user files in `saves/`, `replacements/` and `mods/`. The launcher stores built-in features and settings under `runtime/`. See [installing local mods](docs/setup.md#recomplauncher), [making mods](docs/modding.md), [replacement folders](docs/replacements.md) and [movie scaling](docs/video.md#original-movie-scaling).
 
@@ -109,7 +110,7 @@ In the standalone launcher, choose **GameBanana → Files → Install** or **Ins
 
 Sign in under **Achievements** for casual RetroAchievements support. **Cheats and Target Assist disable unlocks for the rest of that session.** Turn both off and restart before earning achievements again. [Cheats and achievement rules](docs/cheats.md)
 
-Both AC1 revisions support **Link VS**. On each computer choose **VS Mode (Link) → VS Start**. One player hosts and the other connects. [Two-player setup](LINK-VS.md)
+**Link VS** pairs two copies of the same game. This build covers both AC1 revisions, Project Phantasma and both Master of Arena discs. Choose **VS Mode (Link) → VS Start** in the game or **Link VS** in the launcher. [Two-player setup](LINK-VS.md)
 
 ## Help and development
 

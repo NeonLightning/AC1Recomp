@@ -17,7 +17,6 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <limits>
 
 extern "C" {
 extern uint64_t s_frame_count;
@@ -109,8 +108,10 @@ struct Replacement {
     U shadows{};
     uint64_t albedo = 0;
     U shown = 0, skipped = 0;
-    bool conflict = false;
-    bool active() const { return !conflict && !mesh.triangles.empty(); }
+    // Active installed packages have unique positive ranks. A claimed rank
+    // with an empty mesh blocks lower ranks after a duplicate slot declaration.
+    int priority = 0;
+    bool active() const { return !mesh.triangles.empty(); }
 };
 struct Cache {
     Disc disc = Disc::Unknown;
@@ -180,8 +181,14 @@ void enable(bool head) {
     const auto* pkg = mod_runtime_active_owner(feature);
     if (!pkg || pkg->origin != ModPackageOrigin::Installed)
         return;
+    const int priority = mod_runtime_active_priority();
+    if (priority <= 0)
+        return;
     auto& c = cache();
     for (size_t j = head ? 0 : 1; j < (head ? 1 : pieces); ++j) {
+        auto& part = c.parts[j];
+        if (priority < part.priority)
+            continue;
         const Slot slot = Slot(j);
         const auto path = pkg->root / filenames[j];
         std::error_code ec;
@@ -193,14 +200,19 @@ void enable(bool head) {
                          pkg->id.c_str());
             continue;
         }
-        auto& part = c.parts[j];
-        if (part.active() || part.conflict) {
-            part.conflict = true;
+        // A rejected mesh never displaces a valid supplier. Retire the entire
+        // previous slot, including contacts and any references into its mesh.
+        const bool duplicate = priority == part.priority;
+        if (part.active()) {
+            c.forget_draws();
+            c.scratch.visible.clear();
             albedos.clear(j, j + 1);
-            part.albedo = 0;
-            part.mesh = {};
-            std::fprintf(stderr, "Player model conflict: enable only one %s replacement. Keeping stock.\n",
-                         filenames[j]);
+            part = Replacement{};
+        }
+        part.priority = priority;
+        if (duplicate) {
+            std::fprintf(stderr, "Player model conflict: package %s claims %s more than once. Keeping stock.\n",
+                         pkg->id.c_str(), filenames[j]);
             continue;
         }
         c.scratch.reserve(mesh);

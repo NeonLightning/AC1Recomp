@@ -697,6 +697,7 @@ static int test_native_loading() {
     const auto image = base / "synthetic.bin";
     write_bytes(image, std::vector<uint8_t>(8 * 2352, 0));
     static std::string requested;
+    static std::vector<int> ranks;
     check(PSXRecompV4::mod_register_activation_plugin("example.labels", +[]() {
         char mode[32]{};
         check(psx_mod_current_option_value("mode", mode, sizeof mode),
@@ -704,7 +705,10 @@ static int test_native_loading() {
         std::string feature;
         const auto* owner = PSXRecompV4::mod_runtime_active_owner(feature);
         check(owner && feature == "label", "active hook receives its own package and feature");
-        if (owner) requested += owner->id + ":" + mode + ";";
+        if (owner) {
+            requested += owner->id + ":" + mode + ";";
+            ranks.push_back(PSXRecompV4::mod_runtime_active_priority());
+        }
     }, true), "register the test widget");
     const std::string manifest = R"(format_version = 11
 id = "example.label"
@@ -736,6 +740,7 @@ netplay = "host_only"
     write_text(local, manifest);
     const auto launch = [&](const char* game, const char* expected) {
         requested.clear();
+        ranks.clear();
         std::string error;
         bool ok = PSXRecompV4::mod_runtime_initialize(runtime / "mods", game, 0x80002000, {}, &error);
         check(ok, error.c_str());
@@ -746,6 +751,7 @@ netplay = "host_only"
         mod_runtime_activate_plugins();
         std::string feature;
         check(!PSXRecompV4::mod_runtime_active_owner(feature), "no package callback context leaks after activation");
+        check(!PSXRecompV4::mod_runtime_active_priority(), "no priority outside activation");
         check(requested == expected, "activation agrees with the local package and feature settings");
     };
     launch("SCUS-94182", "example.label:elapsed;");
@@ -764,6 +770,38 @@ netplay = "host_only"
     const auto add_on = installed / "A second mod/manifest.toml";
     write_text(add_on, other);
     launch("SLUS-01081", "example.label:local;example.other:elapsed;");
+    check(ranks == std::vector<int>({2, 1}), "default ranks follow IDs rather than folder order");
+    const auto order = [&](const std::string& value) {
+        write_text(state, "format_version = 2\nmod_order = " + value +
+            "\n[[feature]]\npackage_id = \"example.label\"\nid = \"label\"\n"
+            "enabled = true\n[feature.values]\nmode = \"local\"\n");
+    };
+    order(R"(["example.other", "missing", "example.label"])");
+    launch("SCUS-94182", "example.other:elapsed;example.label:local;");
+    check(ranks == std::vector<int>({2, 1}), "highest installed mod first, absent package no claim");
+    launch("SLUS-01081", "example.other:elapsed;example.label:local;");
+    fs::remove(add_on);
+    launch("SLUS-00670", "example.label:local;");
+    write_text(add_on, other);
+    launch("SLUS-01323", "example.other:elapsed;example.label:local;");
+    order(R"(["example.other", "example.label", "example.other", "bad id"])");
+    launch("SLUS-00670", "example.other:elapsed;example.label:local;");
+    // An unrelated switch in the higher package cannot change the
+    // shared presentation hook's order or the lower package's values.
+    write_text(add_on, other + R"(
+[[feature]]
+id = "spare"
+name = "Spare"
+default_enabled = false
+)");
+    order(R"(["example.other"])");
+    launch("SLUS-01323", "example.other:elapsed;example.label:local;");
+    check(ranks == std::vector<int>({2, 1}), "mixed package uses the same unique presentation order");
+    write_text(add_on, other);
+    order(R"("malformed")");
+    launch("SLUS-01030", "example.label:local;example.other:elapsed;");
+    order("[]");
+    launch("SCUS-94182", "example.label:local;example.other:elapsed;");
     write_text(state, feature + "enabled = false\n");
     launch("SLUS-01030", "example.other:elapsed;");
     fs::remove(add_on);

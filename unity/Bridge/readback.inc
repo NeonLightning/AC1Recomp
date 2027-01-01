@@ -10,7 +10,10 @@ static VkResult transfer_copy(int frame,int bank,int scene) {
     VkResult result=p_vkWaitForFences(s_dev,1,&s_fence[frame],VK_TRUE,UINT64_MAX);
     if (result==VK_SUCCESS) {
         if (scene) memcpy(unity->scene[bank].vram,read_map,AC1_VRAM_BYTES);
-        else if (!ac_host_buffer) memcpy(unity->pixels[bank],read_map,AC1_BYTES);
+        else if (!ac_bank_buffer(bank)) {
+            if (ac_window_bytes) memcpy(ac_vk_window->pixels[bank],read_map,ac_window_bytes);
+            else memcpy(unity->pixels[bank],read_map,AC1_BYTES);
+        }
     }
     ac_copy_ok=result==VK_SUCCESS && !scene;
     if (ac_copy_ok) ac_note_picture();

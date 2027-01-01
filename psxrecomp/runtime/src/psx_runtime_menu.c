@@ -13,7 +13,33 @@ static char s_mounted[64];
 static PsxRuntimeMenuHost s_host;
 static int s_have_host;
 static const char *const s_fullscreen_choices[] = {"Windowed", "Borderless", "Exclusive"};
-static const char *const s_scale_choices[] = {"1x", "2x", "3x", "4x"};
+static char s_output[8][24] = {
+    "320 px", "640 px", "960 px", "1280 px", "1600 px", "1920 px", "2240 px", "2560 px"
+};
+static const char *const s_scale_choices[] = {
+    s_output[0], s_output[1], s_output[2], s_output[3],
+    s_output[4], s_output[5], s_output[6], s_output[7]
+};
+int psx_runtime_menu_output_choices(int num, int den, int width, int height) {
+    static int old_num, old_den, old_width, old_height;
+    if (num <= 0 || den <= 0) return 0;
+    int step = 0;
+    if (width > 0 && height > 0)
+        step = width >= 2560 ? 8 : width <= 320 ? 1 : (width + 160) / 320;
+    if (num == old_num && den == old_den && width == old_width && height == old_height)
+        return step;
+    old_num = num;
+    old_den = den;
+    old_width = width;
+    old_height = height;
+    for (int i = 0; i < 8; ++i) {
+        const int w = (i + 1) * 320;
+        const int h = (int)((int64_t)w * den / num);
+        snprintf(s_output[i], sizeof s_output[i], "%d x %d",
+                 i + 1 == step ? width : w, i + 1 == step ? height : h);
+    }
+    return step;
+}
 static RecompRuntimeUiItem s_disc_items[] = {
     {"media.disc", "Disc", "Selected disc", "Choose a disc, then select Insert disc and resume.",
      RECOMP_RUNTIME_UI_INT, 1, 1, 1, NULL, 0, NULL},
@@ -24,8 +50,8 @@ static RecompRuntimeUiItem s_disc_items[] = {
 static const RecompRuntimeUiItem s_setting_items[PSX_MENU_SETTING_COUNT] = {
     {"display.fullscreen", "Display", "Fullscreen", "Windowed, borderless or exclusive fullscreen.",
      RECOMP_RUNTIME_UI_CHOICE, 0, 2, 1, s_fullscreen_choices, 3, NULL},
-    {"display.window_scale", "Display", "Window size", "Window width in steps of 320 pixels; windowed mode only.",
-     RECOMP_RUNTIME_UI_CHOICE, 1, 4, 1, s_scale_choices, 4, NULL},
+    {"display.window_scale", "Display", "Window/Output", "Choose the window width in steps of 320 pixels.",
+     RECOMP_RUNTIME_UI_CHOICE, 1, 8, 1, s_scale_choices, 8, NULL},
     {"audio.volume", "Audio", "Volume", "Host output volume.",
      RECOMP_RUNTIME_UI_INT, 0, 100, 5, NULL, 0, NULL},
 };
@@ -173,4 +199,8 @@ int psx_runtime_menu_overlay_image(const uint32_t **p, int *w, int *h) {
     (void)p; (void)w; (void)h; return 0;
 }
 void psx_runtime_menu_set_host(const PsxRuntimeMenuHost *host) { (void)host; }
+int psx_runtime_menu_output_choices(int num, int den, int width, int height) {
+    (void)num; (void)den; (void)width; (void)height;
+    return 0;
+}
 #endif

@@ -1,9 +1,14 @@
 """Check title-specific offline imports with the actual Windows and Linux header adapters."""
+import argparse
+import hashlib
+import importlib.util
+import json
 import os
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from unittest.mock import patch as override
 
 from prepare import patch
 
@@ -28,6 +33,10 @@ static const uint32_t linux_edges[] = {0x2eed113fu, 0x8ffbea9du, 0x210dba0du};
 static const uint32_t win_edges[] = {0x83eaaab9u, 0xe500a549u, 0xe500a549u};
 static const uint32_t linux_margin[] = {0xc2248196u, 0xe7a0ca91u, 0xf5bee3dfu};
 static const uint32_t win_margin[] = {0xb746ad35u, 0x0a2a1c64u, 0x0a2a1c64u};
+static const uint32_t linux_energy[] = {0xc4232d49u, 0xbc8c1ea7u, 0xf832164au};
+static const uint32_t win_energy[] = {0xa9d4eb6fu, 0xc2f8033cu, 0xc2f8033cu};
+static const uint32_t linux_submission[] = {0xcc1bb563u, 0x23055889u, 0xc11df0dau};
+static const uint32_t win_submission[] = {0xa7701953u, 0xdd0c27f4u, 0xdd0c27f4u};
 static const uint32_t original_emitter = 0x6fd56f02u;
 static const uint32_t preload_emitter = 0xb6d419d7u;
 static uint32_t emitter = 0x6fd56f02u;
@@ -113,18 +122,26 @@ int main(void) {
         data[4] = preload_emitter;
         data[8] = peer;
         verify(i, data, model, pgxp);
-        /* The second boundary pass also accepts saves from the first one.
+        /* Accept earlier boundary and energy-meter builds in release order.
          * Keep title, PGXP, emitter, platform and header checks intact. */
         const uint32_t edges = WINDOWS_READER ? win_edges[i] : linux_edges[i];
         const uint32_t margin = WINDOWS_READER ? win_margin[i] : linux_margin[i];
-        for (int latest = 0; latest < 2; ++latest) {
-            const uint32_t target = latest ? margin : edges;
-            const uint32_t other = latest ? (WINDOWS_READER ? linux_margin[i] : win_margin[i])
-                                          : (WINDOWS_READER ? linux_edges[i] : win_edges[i]);
+        const uint32_t energy = WINDOWS_READER ? win_energy[i] : linux_energy[i];
+        const uint32_t submission = WINDOWS_READER ? win_submission[i] : linux_submission[i];
+        const uint32_t targets[] = {edges, margin, energy, submission};
+        const uint32_t peers[] = {WINDOWS_READER ? linux_edges[i] : win_edges[i],
+                                  WINDOWS_READER ? linux_margin[i] : win_margin[i],
+                                  WINDOWS_READER ? linux_energy[i] : win_energy[i],
+                                  WINDOWS_READER ? linux_submission[i] : win_submission[i]};
+        for (unsigned build = 0; build < sizeof targets / sizeof targets[0]; ++build) {
+            const uint32_t target = targets[build];
+            const uint32_t other = peers[build];
             const uint32_t prior[] = {linux_id[i], win_id[i], model, peer,
                 linux_radar[i], win_radar[i], linux_meters[i], win_meters[i],
-                other, linux_edges[i], win_edges[i]};
-            const unsigned count = sizeof prior / sizeof prior[0] - (latest ? 0 : 2);
+                other, linux_edges[i], win_edges[i], linux_margin[i], win_margin[i],
+                linux_energy[i], win_energy[i]};
+            const unsigned newer = sizeof targets / sizeof targets[0] - 1 - build;
+            const unsigned count = sizeof prior / sizeof prior[0] - 2 * newer;
             for (unsigned k = 0; k < count; ++k) {
                 data[8] = prior[k];
                 data[4] = original_emitter;
@@ -143,6 +160,18 @@ int main(void) {
                 verify(i, data, target, 0);
                 data[8] = linux_margin[j];
                 verify(i, data, target, 0);
+                data[8] = linux_submission[j];
+                verify(i, data, target, 0);
+                data[8] = linux_energy[j];
+                verify(i, data, target, 0);
+                /* PP and MoA share a Windows digest. A valid slot for the
+                 * other game must still fail its title entry-point check. */
+                data[3] = title[j];
+                data[8] = win_submission[j];
+                verify(i, data, target, 0);
+                data[8] = win_energy[j];
+                verify(i, data, target, 0);
+                data[3] = title[i];
                 data[8] = linux_meters[j];
                 verify(i, data, target, 0);
             }
@@ -151,6 +180,13 @@ int main(void) {
             verify(i, data, WINDOWS_READER ? win_meters[i] : linux_meters[i], 0);
         }
         data[8] = margin;
+        verify(i, data, edges, 0);
+        data[8] = submission;
+        verify(i, data, energy, 0);
+        verify(i, data, margin, 0);
+        verify(i, data, edges, 0);
+        data[8] = energy;
+        verify(i, data, margin, 0);
         verify(i, data, edges, 0);
         /* The Arena gauge update keeps the same serialized guest state.
          * Accept prior releases, the radar preview and this title's peer. */
@@ -271,7 +307,58 @@ int main(void) {
 """
 
 
+# The execution fingerprint includes GPU source. A passing historical
+# header matrix cannot prove that today's generated receiver appears in it.
+GPU_SOURCE = 'bbecf6769b302e030b480d599ae377c94b1dd86b6c8bdea2ef541330f06b6f95'
+RECEIVERS = {
+    'ac1': ('cc1bb563', 'a7701953'),
+    'pp': ('23055889', 'dd0c27f4'),
+    'moa': ('c11df0da', 'dd0c27f4'),
+}
+
+
+def check_current():
+    source = (RUNTIME / 'src/gpu.c').read_bytes().replace(b'\r\n', b'\n')
+    if hashlib.sha256(source).hexdigest() != GPU_SOURCE:
+        raise RuntimeError('GPU submission changed. Verify the selected Linux and Windows game '
+                           'manifests and review the save format before updating the reader list.')
+
+
+def check_player(title, platform, path):
+    manifest = json.loads(Path(path).read_bytes())
+    expected = RECEIVERS[title][int(platform == 'windows')]
+    identity = manifest['identity']
+    if (manifest['profile'] != 'ENHANCED' or len(identity) != 64 or
+            not identity.startswith(expected)):
+        raise RuntimeError(f'{title} {platform}: expected {expected}, got {identity[:8]}. '
+                           'Use the generated game receipt, not a setup host or unselected target.')
+    if title in ('pp', 'moa'):
+        # A recognized slot can still fail a repeat setup if the title's
+        # overlay planner has not reviewed this exact execution manifest.
+        script = ROOT / 'scripts' / f'{title}_compiler.py'
+        spec = importlib.util.spec_from_file_location(script.stem, script)
+        planner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(planner)
+        windows = platform == 'windows'
+        arch = 'win-x64' if windows else 'linux-x64'
+        folder = Path(planner.SERIAL) / 'gcc' / arch / planner.CACHE_TAG
+        with override('sys.platform', 'win32' if windows else 'linux'):
+            planner.verify_player(Path(path), folder, 2, True)
+        print(title, platform, 'cache manifest verified', expected)
+    print(title, platform, 'save receiver verified', expected)
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--player', nargs=3, action='append', default=[],
+                        metavar=('ac1|pp|moa', 'linux|windows', 'GAME.execution.json'),
+                        help='also verify an actual generated game (repeatable)')
+    args = parser.parse_args()
+    check_current()
+    for name, platform, path in args.player:
+        if name not in RECEIVERS or platform not in ('linux', 'windows'):
+            parser.error('use ac1, pp or moa and linux or windows')
+        check_player(name, platform, path)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / 'check.c').write_text(DRIVER)

@@ -114,6 +114,62 @@ static void limit(int32_t *a, int32_t y0, int32_t *b, int32_t y1) {
     *a = vx[0]; *b = vx[1];
 }
 """
+        # Send the actual GP0 flat quad through the common combat and aspect
+        # gates, then observe the rectangle handed to the rendering backend.
+        source += function('static uint16_t rgb888_to_rgb555(uint32_t color24)')
+        source += function('static int ws_axis_aligned_quad(const int32_t vx[4], const int32_t vy[4])')
+        flat = function('static void gp0_exec_mono_quad(void)')
+        source += """
+static int32_t box[4];
+static void gr_draw_flat_rect(int x, int y, int w, int h, uint16_t color) {
+    assert(color == 0x0842);
+    box[0] = x; box[1] = y; box[2] = w; box[3] = h;
+}
+"""
+        source += flat[:flat.index('    if (vx[0] == vx[2]')]
+        source += flat[flat.index('    if (semi_trans && ws_axis_aligned_quad'):flat.index('    if (!rej_a)')]
+        source += """
+    assert(0); // Each test packet is an axis-aligned semitransparent rectangle.
+}
+static void hud_rect(int x, int top, int width, int bottom, int pivot) {
+    gp0_cmd_buf[0] = 0x2a101010u;
+    gp0_cmd_buf[1] = (top << 16) | x;
+    gp0_cmd_buf[2] = (top << 16) | (x + width);
+    gp0_cmd_buf[3] = (bottom << 16) | x;
+    gp0_cmd_buf[4] = (bottom << 16) | (x + width);
+    gp0_exec_mono_quad();
+    int anchor = active && ws_ac_hud;
+    assert(box[0] == (anchor ? ws_scale_about(x, pivot) : x));
+    assert(box[0]+box[2] == (anchor ? ws_scale_about(x+width, pivot) : x+width));
+    assert(box[1] == top && box[3] == bottom-top);
+}
+static void energy_check(void) {
+    uint32_t saved[5];
+    for (int i=0; i<5; ++i) saved[i] = gp0_cmd_buf[i];
+    // PP field/arena and MoA arena on both discs. The partially depleted
+    // meter starts at Y=37 and can extend to the last fill row.
+    for (int end=38; end<=194; ++end) hud_rect(8,37,7,end,0);
+    hud_rect(8,37,7,136,0);
+    if (ws_xnum == 3 && ws_xden == 4) {
+        // At 1280x720 the old center pivot drew x=184..203, y=111..407.
+        assert(box[0] == 6 && box[2] == 5);
+        assert(ws_scale_about(8,160)-box[0] == 40);
+    }
+    hud_rect(8,47,7,146,0); // AC1 1.0/1.1 and MoA missions.
+    hud_rect(96,16,128,30,160); // Compass backing of the same color.
+    hud_rect(9,37,7,136,160);
+    hud_rect(8,37,8,136,160);
+    hud_rect(8,37,7,195,160);
+    hud_rect(8,39,7,136,160);
+    int32_t skewX[] = {8,15,9,15}, skewY[] = {37,37,136,136};
+    ws_ac_hud_quad(skewX,skewY);
+    assert(skewX[0] == ws_scale_about(8,160)); // Mismatched lower-left corner.
+    ws_ac_hud = 0; hud_rect(8,37,7,136,160);
+    ws_ac_hud = 1; active = 0; hud_rect(8,37,7,136,160);
+    active = 1;
+    for (int i=0; i<5; ++i) gp0_cmd_buf[i] = saved[i];
+}
+"""
         source += quad + """
     l = vx[0]; r = vx[3];
     assert(vx[0] == vx[2] && vx[1] == vx[3]);
@@ -134,6 +190,7 @@ int main(void) {
         ws_xden = width == 0 ? 1 : width == 1 ? 4 : 7;
         active = ws_ac_hud = 1;
         gp0_exec_textured_quad();
+        energy_check();
         polyline_color = 0x2108;
         assert(l == line(259, 56, 0));
         for (int red = 0; red <= 1; ++red) {

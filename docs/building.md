@@ -49,3 +49,9 @@ bash scripts/test_cleanroom_build.sh dist/candidate/*.tar.gz "$disc" "$HOME/ac1-
 ~~~
 
 These checks run game setup with networking disabled and verify the generated executable and its dependencies. Keep the test outputs private.
+
+## Stock renderer checks
+
+Run `bash scripts/test_stock_renderer.sh` on Linux with a C/C++ compiler and Python 3. It checks projection fallback, texture command order, Vulkan copy guards and PGXP with synthetic data. It does not measure gameplay FPS. Use the same save, camera, speed and graphics settings when timing a change in the player.
+
+Thanks to [Aftonstjarna](https://github.com/Aftonstjarna/Armored-Core-PC/blob/624293d95a2a43fa8ca735d8268baaf64e384dfb/backend/psxgpu_hw.c#L1328-L1364), [Wyrelade](https://github.com/Rivarux/dw2_pc_port/blob/572ba29c7d7bcec527bd21ed1c63c3b0ac7ba8f3/backend/psxgpu_hw.c) and [nin9ball](https://github.com/nin9ball/Armored-Core-PC) for the renderer and replay references. Reviewing their projects led us to check redundant work in our own renderer. AC1Recomp now resets perspective once per textured triangle and binds both Vulkan texture sets together in the Unity player. These are local changes to PSXRecomp and the Unity integration.

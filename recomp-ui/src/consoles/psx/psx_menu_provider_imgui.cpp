@@ -167,7 +167,8 @@ static bool vs_event(const SDL_Event& e) {
     }
     if (e.type == SDL_EVENT_KEY_DOWN) {
         SDL_Keycode k = e.key.key;
-        if (k == SDLK_ESCAPE) { if (!e.key.repeat) back(); }
+        // Unity sends the shared Escape / F10 menu bit as F10.
+        if (k == SDLK_ESCAPE || k == SDLK_F10) { if (!e.key.repeat) back(); }
         else if (k == SDLK_UP) move(0,-1);
         else if (k == SDLK_DOWN) move(0,1);
         else if (k == SDLK_LEFT) move(-1,0);

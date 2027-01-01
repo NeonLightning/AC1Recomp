@@ -70,6 +70,19 @@ int main(int argc,char** argv) {
     vram[400*1024+2]=992;
     vram[400*1024+3]=31744;
     gpu_hd_textures_bind_vram(vram.data());
+    // Pinned bytes are shared by both texture formats. Limits can only
+    // reduce the budget and malformed overrides retain automatic selection.
+    assert(texture_preload_bytes(4096,nullptr)==1024*kMiB);
+    assert(texture_preload_bytes(8192,"1024")==1024*kMiB);
+    assert(texture_preload_bytes(8192,"512")==512*kMiB);
+    assert(texture_preload_bytes(8192,"64")==64*kMiB);
+    assert(texture_preload_bytes(UINT64_MAX,nullptr)==512*kMiB);
+    assert(texture_preload_bytes(1024,"1024")==256*kMiB);
+    assert(texture_preload_bytes(512,nullptr)==128*kMiB);
+    assert(texture_preload_bytes(0,"512")==0);
+    for (const char* bad: {"", "0", "-1", "+512", "63", "512.5", "128 MiB", "1025",
+                           "9999999999999999999999999999999999999999"})
+        assert(texture_preload_bytes(16384,bad)==1024*kMiB);
     coordinates();
     DuckTextureKey key{};
     key.source_width_words=4;
@@ -190,6 +203,77 @@ int main(int argc,char** argv) {
     gpu_hd_textures_release_image(&drawn);
     assert(gpu_hd_textures_configure_mods(mods,3,captures.c_str(),0,error,sizeof error));
     counts(2,1);
+    // User order wins regardless of directory order. Both match aliases of
+    // one sheet are tested, along with a smaller crop from another folder.
+    key.semitransparent = 0;
+    auto write_art = [&](const fs::path& file_name, unsigned width, uint8_t red) {
+        std::vector<uint8_t> rgba(width * 16 * 4, 255);
+        for (size_t j=0; j<rgba.size(); j+=4) rgba[j] = red;
+        auto* stream = open_texture(file_name);
+        assert(stream && png_write_rgba(stream,rgba.data(),width,16));
+        assert(!std::fclose(stream));
+    };
+    write_art(c / path.filename(), 16, 73);
+    auto ranked = [&](int rankA, int rankB, int rankC) {
+        const int ranks[]{rankA, rankB, rankC};
+        assert(gpu_hd_textures_configure_ranked_mods(mods,ranks,3,captures.c_str(),0,error,sizeof error));
+    };
+    auto sample = [&](int left, int right, int semi=0) {
+        vram[1024]=0x3210;
+        duck_texture_pack_track_upload(session->duck,0,0,4,16,vram.data(),vram.size());
+        assert(gpu_hd_textures_acquire_draw(0,0,400,box,0,semi,&drawn));
+        assert(drawn.width==16 && drawn.height==16);
+        assert(drawn.rgba[drawn.stride+4]==left && drawn.rgba[drawn.stride+14*4]==right);
+        gpu_hd_textures_release_image(&drawn);
+    };
+    ranked(1,2,3);
+    counts(2,0);
+    sample(73,73);
+    assert(gpu_hd_textures_reload(error,sizeof error));
+    sample(73,73);
+    ranked(3,2,1);
+    sample(255,255);
+    sample(255,255,1);
+    ranked(1,3,2);
+    sample(0,0);
+    sample(0,0,1);
+    // When the winner has both variants its own blend selection still works.
+    fs::copy_file(other, a / other.filename());
+    ranked(3,1,2);
+    sample(255,255);
+    sample(0,0,1);
+    fs::remove(b / other.filename());
+    auto crop = key;
+    crop.kind = DUCK_TEXTURE_PAGE;
+    crop.width=8;
+    crop.source_height=256;
+    crop.source_width_words=64;
+    crop.source_hash=duck_texture_hash_rect(vram.data(),vram.size(),0,0,2,16);
+    assert(duck_texture_format_name(&crop,name,sizeof name));
+    write_art(b/(std::string(name)+".png"),8,41);
+    ranked(1,3,2);
+    counts(3,0);
+    sample(41,73);
+    ranked(3,1,2);
+    sample(255,255);
+    // A malformed second spelling of the same selector within one folder
+    // must not disqualify a different, higher-priority package.
+    fs::copy_file(c/path.filename(),c/("detail-"+path.filename().string()));
+    ranked(3,2,1);
+    counts(3,0);
+    sample(255,255);
+    ranked(1,2,3);
+    counts(3,1);
+    // A hidden duplicate upload cannot invalidate a complete page above.
+    auto page = crop;
+    page.width = 16;
+    page.source_hash = key.source_hash;
+    assert(duck_texture_format_name(&page,name,sizeof name));
+    write_art(b/(std::string(name)+".png"),16,117);
+    ranked(1,3,2);
+    counts(4,1);
+    sample(41,117);
+    sample(41,117,1);
     assert(gpu_hd_textures_configure_mods(nullptr,0,captures.c_str(),1,error,sizeof error));
     assert(session->dump && !session->replacements);
     counts(0,0);

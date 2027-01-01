@@ -1,11 +1,10 @@
-"""One local AC1 instance and a TCP bridge for its SIO1 socket."""
+"""One local Armored Core game and a TCP bridge for its SIO1 socket."""
 import argparse
 import ipaddress
 import json
 import os
 from pathlib import Path
 import select
-import shutil
 import signal
 import socket
 import subprocess
@@ -13,7 +12,6 @@ import sys
 import time
 
 WINDOWS = os.name == 'nt'
-EXE = 'AC1.exe' if WINDOWS else 'AC1'
 # Packaged interpreters run in isolated mode. Only use our sibling helpers.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 if WINDOWS:
@@ -22,9 +20,10 @@ if WINDOWS:
 else:
     import fcntl
 
-from link_local import bind_cards, card_session, stage
+from link_local import (AC1, TITLES, bind_cards, card_session, game_command, game_environment,
+                        link_dir, parse_title, runtime_root, stage)
 
-HELLO = b'AC1/SIO1/1\n'
+HELLO = TITLES[AC1].hello
 
 
 def report(kind, value):
@@ -69,25 +68,26 @@ def public_address():
         report('WAN', 'Unavailable')
 
 
-def handshake(peer):
+def handshake(peer, game=AC1):
+    hello = TITLES[game].hello
     peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     peer.settimeout(5)
-    peer.sendall(HELLO)
+    peer.sendall(hello)
     data = bytearray()
-    while len(data) < len(HELLO):
-        chunk = peer.recv(len(HELLO) - len(data))
+    while len(data) < len(hello):
+        chunk = peer.recv(len(hello) - len(data))
         if not chunk:
             raise ConnectionError('Peer closed during handshake')
         data.extend(chunk)
-        if not HELLO.startswith(data):
+        if not hello.startswith(data):
             raise ConnectionError('Incompatible Link VS peer')
 
 
-def connect(role, address, port):
+def connect(role, address, port, game=AC1):
     if role == 'client':
         peer = socket.create_connection((address, port), timeout=8)
         try:
-            handshake(peer)
+            handshake(peer, game)
             return peer
         except BaseException:
             peer.close()
@@ -100,7 +100,7 @@ def connect(role, address, port):
         while True:
             peer, _ = server.accept()
             try:
-                handshake(peer)
+                handshake(peer, game)
                 return peer
             except OSError:
                 peer.close()
@@ -154,17 +154,16 @@ def bridge(peer, local, game):
             used += 2
         del incoming[:used]
     if game.returncode:
-        raise RuntimeError('Game exited. Check the Link VS game.log.')
+        raise RuntimeError('Game exited. Check logs/unity-game.log or game.log.')
     return 'Game closed.'
 
 
-def play(peer, folder, disc, controller, cards):
-    saves = bind_cards(folder, cards)
+def play(peer, folder, disc, controller, cards, title=AC1, build=None):
+    saves = bind_cards(folder, cards, game=title)
     host = peer.getpeername()[0]
-    env = dict(os.environ, PSX_OVERLAY_AUTOCOMPILE_OFF='1')
-    env.pop('PSX_SIO1_PAD', None)
+    env = game_environment(build)
     if controller:
-        env.update(PSX_SIO1_DEVICE=controller, PSX_DEV_INPUT='0')
+        env['PSX_SIO1_DEVICE'] = controller
     options = {}
     if WINDOWS:
         link_windows.game_job()
@@ -174,8 +173,7 @@ def play(peer, folder, disc, controller, cards):
         options['pass_fds'] = (endpoint.fileno(),)
         env['PSX_SIO1_FD'] = str(endpoint.fileno())
     with endpoint, (folder/'game.log').open('w') as log:
-        cmd = [folder/EXE, '--no-launcher', '--game', folder/'games/armored-core/game.toml',
-               '--disc', disc, '--memcard-dir', saves]
+        cmd = game_command(folder, title, disc, saves)
         game = subprocess.Popen(cmd, cwd=folder, env=env, stdin=subprocess.DEVNULL,
                                 stdout=log, stderr=log, **options)
         try:
@@ -184,8 +182,19 @@ def play(peer, folder, disc, controller, cards):
             endpoint.close()
             with local:
                 source = 'Main saves' if cards[3] else 'Local copy of main saves'
-                report('CONNECTED', f'Connected to {host}. {source}. Select VS Mode (Link), then VS Start.')
-                return bridge(peer, local, game)
+                hint = 'Select VS Mode (Link), then VS Start.'
+                report('CONNECTED', f'Connected to {host}. {source}. {hint}')
+                result = bridge(peer, local, game)
+                if result == 'Game closed.' and 'AC1_LINK_PLAYER' in env:
+                    # The simulation can close its cable just before Unity
+                    # reports a failed start. Keep a normal disconnect bounded.
+                    try:
+                        code = game.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        code = None
+                    if code:
+                        raise RuntimeError('Link player failed. Check logs/unity-game.log.')
+                return result
         finally:
             if game.poll() is None:
                 game.terminate()
@@ -208,17 +217,17 @@ def main():
     parser.add_argument('build', type=Path)
     parser.add_argument('disc', type=Path)
     parser.add_argument('--controller')
-    args = parser.parse_args()
+    args = parse_title(parser)
     if not 1 <= args.port <= 65535:
         raise ValueError('Enter a port from 1 to 65535.')
     if args.role == 'client':
         args.address = str(ipaddress.IPv4Address(args.address.strip()))
-    build, disc = args.build.resolve(), args.disc.resolve()
+    build, disc = runtime_root(args.build.resolve()), args.disc.resolve()
     if not disc.is_file():
-        raise ValueError('Select your Armored Core disc in the Game tab.')
-    if not (build/'AC1.execution.json').is_file() or not (build/EXE).is_file():
-        raise ValueError('Build the private AC1 target first.')
-    folder = build/'link'/args.role
+        raise ValueError(f'Select your {TITLES[args.game].name} disc in the Game tab.')
+    if not build.is_dir():
+        raise ValueError('The selected game folder does not exist.')
+    folder = link_dir(build / 'link', args.game) / args.role
     folder.mkdir(parents=True, exist_ok=True)
     with (folder/'.lock').open('a+b') as lock:
         try:
@@ -229,14 +238,10 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except (BlockingIOError, PermissionError):
             raise RuntimeError('This Link VS role is already running.')
-        stage(build, folder, disc)
-        for name in ('input.ini', 'keybinds.ini'):
-            source = build/'games/armored-core'/name
-            if source.is_file():
-                shutil.copy2(source, folder/name)
-                shutil.copy2(source, folder/'games/armored-core'/name)
-        with card_session(build) as cards, connect(args.role, args.address, args.port) as peer:
-            report('STATUS', play(peer, folder, disc, args.controller, cards))
+        stage(build, folder, disc, args.game, args.disc_index)
+        with card_session(build, args.game, args.memcard_dir) as cards, \
+             connect(args.role, args.address, args.port, args.game) as peer:
+            report('STATUS', play(peer, folder, disc, args.controller, cards, args.game, build))
 
 
 if __name__ == '__main__':

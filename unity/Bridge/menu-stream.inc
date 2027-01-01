@@ -1,5 +1,6 @@
 // Publish ImGui triangles in logical coordinates. Unity rasterizes them after
 // the game filters. Without the Unity transport, retain native rendering.
+extern "C" void ac_menu_viewport(int *w,int *h);
 static const char *unity_ui_dir() {
     return std::getenv("AC1_UI_DIR");
 }

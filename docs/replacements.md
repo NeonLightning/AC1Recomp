@@ -2,7 +2,7 @@
 
 [AC1Recomp](../README.md) · [Installing mods](setup.md#standalone-launcher) · [Making a mod](modding.md#movie-and-texture-mods)
 
-## Movie and texture packs in 0.4.5
+## Movie and texture packs in 0.4.6
 
 1. Run setup once for each game generated with an older runtime. After that, adding or changing a pack only needs a game restart.
 2. Select the game and choose **Mods → Install ZIP**. In RecompLauncher use its mod manager. Check the pack is enabled and choose **Save & Close**.
@@ -12,7 +12,11 @@ If a briefing still shows an original image in the middle panel, run **Set Up** 
 
 Under **Video**, choose **Manage movie mods** or **Manage texture mods** to open Local Mods. From the installed package list, **Save & Close**, **Cancel** and **Esc** return to the button you used. Press **Enter** to reopen it.
 
-Disable a pack to restore the original assets. Multiple packs can supply different assets. If two enabled packs replace the same movie or texture key, the player keeps the original for that key. Disable one of the conflicting packs.
+**AC1Recomp 0.4.6** uses the [Local Mods order](setup.md#standalone-launcher). If two packs replace the same texture or movie, the higher enabled pack wins for that item. Put a small override above a full pack. The full pack still supplies everything else. Disable the override to reveal the next pack or disable both to restore the original.
+
+**On 0.4.5**, competing replacements leave the original asset in place. Disable one of the two packs and restart.
+
+Newer builds preload up to 1 GiB of decoded textures per session, capped at a quarter of available memory. They use a 512 MiB limit if memory availability is unknown. The player only allocates what it needs and loads remaining textures on demand. To lower the ceiling, set `AC1_TEXTURE_PRELOAD_MIB` to a whole number from 64 to 1024.
 
 **Migrating from 0.4.2** — Your loose `fmv/` and `textures/` folders stay in place. Since 0.4.3, the player reads movies and textures from installed mods. Use the [pack builder](modding.md#pack-an-existing-folder) for edited files you already have. Music still uses the folder and controls below.
 
@@ -42,6 +46,22 @@ Choose any combination for US **SLUS-00670**. Install the ZIPs individually and 
 **Interface and World requires 0.4.5 or newer.** Run **Set Up** again if you built the game with an older player. The player combines detail patches with pictures from your own disc as they appear. It preserves native transparency and applies the changes in memory. You can play offline. The pack leaves music, movies and unmodified surfaces alone.
 
 [Making a texture patch](modding.md#texture-detail-patches) · [Night Shift for Armored Core](#night-shift-for-armored-core)
+
+## Night Shift for Master of Arena
+
+These three downloads work independently. One ZIP per pack covers both discs. Install each ZIP through **Mods → Install ZIP**.
+
+| Pack | Changes |
+| --- | --- |
+| [Interface and World](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/ACMOA-NightShift-Interface-World-1.0.0.zip) | VT323 menus, gauges, pilot portraits, emblems, briefing and Arena previews, and selected scenery. |
+| [AC Parts](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/ACMOA-NightShift-AC-Parts-1.0.0.zip) | Military-blue armor and equipment on matching player parts and palettes. |
+| [Enemy ACs](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/ACMOA-NightShift-Enemy-ACs-1.0.0.zip) | Matching rivals in Arena, EX Arena and selected missions. An identical combination of equipment and paint can share a finish. |
+
+## Enhanced UI
+
+Choose [Armored Core (1.0 and 1.1)](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/AC1-Enhanced-UI-1.0.0.zip), [Project Phantasma](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/ACPP-Enhanced-UI-1.0.0.zip) or [Master of Arena (both discs)](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/ACMOA-Enhanced-UI-1.0.0.zip). Each pack keeps the original menu design, cleans up backgrounds, frames and icons, and adds VT323 lettering. It leaves combat models and scenery alone.
+
+**Skip this download if you use Night Shift Interface and World.** To keep Night Shift scenery with the original menu style, put Enhanced UI above it in **Local Mods**. Only matching textures change. Use 0.4.6 or newer and run **Set Up** once after upgrading. The player combines the patches with matching textures from your disc.
 
 ## Capture your own files
 

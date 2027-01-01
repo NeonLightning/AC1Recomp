@@ -1,6 +1,6 @@
 # Making a local mod
 
-AC1Recomp 0.4.5 supports [head](#replace-the-player-head) and [body replacements](#replace-other-ac-parts), HUD labels, movies and HD textures. When upgrading, run setup once per game. Open **Mods → Local Mods** in a standalone launcher or follow the [RecompLauncher instructions](setup.md#recomplauncher).
+AC1Recomp 0.4.6 supports [head](#replace-the-player-head) and [body replacements](#replace-other-ac-parts), HUD labels, movies and HD textures. When upgrading, run setup once per game. Open **Mods → Local Mods** in a standalone launcher or follow the [RecompLauncher instructions](setup.md#recomplauncher).
 
 ## Package a mod for GameBanana
 
@@ -30,16 +30,16 @@ The two host-only media hooks introduced in 0.4.3 still accept format 11 packs. 
 }
 ```
 
-- **`ac.textures.v1`** reads PNG, JPEG and WebP images directly inside `textures/<disc>/`. Keep the complete `texpage-` or `texupload-` name from the dump. Preserve transparent pixels and use integer scale factors. The player combines up to 64 matching directories. Conflicting keys keep the original artwork. Captures always go outside the mod.
+- **`ac.textures.v1`** reads PNG, JPEG and WebP images directly inside `textures/<disc>/`. Keep the complete `texpage-` or `texupload-` name from the dump. Preserve transparent pixels and use integer scale factors. The player combines up to 64 matching directories. The highest enabled package wins each shared key. Captures always go outside the mod.
 
 The standalone media installer accepts a standard ZIP up to 1.5 GiB, 2 GiB expanded and 32,768 entries. Use only the required media, manifest, index for movies, and optional plain text or Markdown notes. Keep individual textures under 64 MiB. Test enable, disable, conflicts, missing entries and every targeted disc. Share only original or authorized material on GameBanana. Keep disc dumps and upscales of them local.
 
 ### Texture detail patches
 
-Use a detail patch when an edit adds color detail to a native texture and keeps its shape and transparency. AC1Recomp 0.4.5 applies it in memory using the matching upload or page and palette. Players install the ZIP normally. They need no image tools.
+Use a detail patch for an edit that needs the original texture. The player applies the changes in memory to a matching upload or page and palette. Players install the ZIP normally. They need no image tools.
 
 1. Keep the original dump in a private folder. For indexed textures, use a verified `P0-N` range that includes every color in use. Changing a filename alone cannot widen a palette hash.
-2. Prepare a PNG at exactly 2×, 3× or 4× the original dimensions, up to 1024 pixels per side. Each output pixel must retain the alpha of its nearest native texel.
+2. Prepare a PNG enlarged uniformly by 2×, 3× or 4×. Choose `detail-` for color changes with the original transparency, up to 1024 pixels per side. Choose `detaila-` on 0.4.6 or newer for changed transparency or larger textures, up to 2048 pixels per side.
 3. Build the authoring tool with C++17 and libpng, then write the patch into your pack. Replace the example filenames with the complete names of your files.
 
 ```sh
@@ -49,9 +49,11 @@ mkdir -p art
 ./make-detail "private/$dump" improved.png "art/detail-$dump"
 ```
 
-Package the `art` folder with the [texture packer](#pack-an-existing-folder). Keep both inputs private. A full replacement and a patch for the same texture conflict. Test normal loading and a savestate restore on both renderers.
+For an RGBA patch change the output to `"art/detaila-$dump"`. Keep all four channels intact. Optimizers that discard RGB where alpha is zero corrupt the patch.
 
-For alternative tools, write an opaque RGB PNG with the lowercase `detail-` prefix. For each channel store `(improved − native + 128) mod 256` relative to the nearest native pixel. The player expands each five-bit channel with `(value × 255 + 15) ÷ 31` using integer division. It takes transparency and the ST bit from the game's own texture.
+Package the `art` folder with the [texture packer](#pack-an-existing-folder). Keep both inputs private. Use only one full image or detail patch per key in a package. You can put an override in a separate, higher-priority package. Test normal loading and a savestate restore on both renderers.
+
+For alternative tools, write an opaque RGB PNG for `detail-` or an 8-bit RGBA PNG for `detaila-`. Store `(improved − native + 128) mod 256` in every encoded channel relative to the nearest native pixel. Expand five-bit colors with `(value × 255 + 15) ÷ 31` using integer division. Native alpha is 0 for a zero pixel, 143 for a semitransparent draw with the ST bit set and 255 otherwise. The RGB format always retains native alpha.
 
 ### Pack an existing folder
 
@@ -65,6 +67,10 @@ python3 scripts/pack_media.py textures project-phantasma ./art ./garage.zip --id
 Use `--author` and `--version` to set the credit and version. For a cross-revision pack, unpack the ZIP, add the matching disc table or image folder, and zip its contents again. Keep separate packs for material that differs. The original files are never needed by the installer.
 
 ## Keep existing mods working
+
+**Local Mods** saves `mod_order` as an ordered array of package IDs in `runtime/features/state.toml`. The first matching enabled package wins a movie sector, texture key or model slot. A second claim inside the same package is still ambiguous. Keep one definition per key. Mod authors do not need to add a priority field or change their manifests.
+
+The launcher keeps the first occurrence of each saved ID, remembers disabled or absent packages and appends unlisted packages in ID order. Check both orders and disable the higher package to test fallback.
 
 Keep the package, feature and option IDs stable across releases. Keep previously published hook versions working when adding a new hook. The launcher supports both `mods/installed/<folder>/manifest.toml` and `mods/installed/<id>/<version>/manifest.toml`. If the player has pinned a version, keep that selection. User choices stay in `runtime/features/state.toml`.
 
@@ -163,15 +169,16 @@ In Blender, use metres at unit scale 1. Face the model toward −Y with +Z up, a
 - Give each material an opaque `baseColorFactor` for flat rendering. Bake the transforms. Omit embedded images, texture references, animation, skins, morph targets, compression and required extensions.
 - Stay within 1 MiB, 128 KiB of JSON, 32 material groups, 4,096 positions and 4,096 triangles. Keep each coordinate within ±8 metres. Remove degenerate faces.
 
-Missing, unsupported or conflicting replacements fall back to the original appearance. Check `runtime/logs/unity-game.log` for `Player model loaded`, `Player model rejected` or `Player model conflict`. The file is read when you start a game. No model code runs from the mod.
+Missing or unsupported replacements can leave the original appearance. Avoid duplicate claims for one slot inside a package. Put your preferred replacement first in Local Mods. Check `runtime/logs/unity-game.log` for `Player model loaded`, `Player model rejected` or `Player model conflict`. The file is read when you start a game. No model code runs from the mod.
 
 ### Optional artwork and fit
 
-Use the same `ac.model.head.v1` and `ac.model.parts.v1` hooks. Existing solid-color packs work unchanged. Rebuild the game with 0.4.5 to enable artwork, fit and floor shadows.
+Use the same `ac.model.head.v1` and `ac.model.parts.v1` hooks. Existing solid-color packs work unchanged. Rebuild the game with 0.4.5 or newer to enable artwork, fit and floor shadows.
 
 - **Paint a part.** Put an opaque PNG beside its GLB, for example `torso.albedo.png` with `torso.glb`. Export one float32 `TEXCOORD_0` pair per position in the range 0–1, with the origin at the upper left. Both renderers use the artwork directly. Leave a solid color on every material for primitives without valid UVs or artwork.
 - **Keep it small.** Use at most 1024 × 1024 pixels, 5 MiB per PNG and 32 MiB of decoded RGBA across active models. A 512 × 512 map uses 1 MiB decoded. Linked files and images with translucent pixels are ignored.
 - **Adjust the fit.** On a body mesh, `meshes[0].extras.ac1Fit` can specify three-component `scale`, `extend` and `pivot` arrays in X, Y, Z order. Use at least one of `scale` (1/16–1.5) or `extend` (0–1.5 metres added after scaling). The pivot is a fraction of the original bounds, from 0 to 1, and defaults to the center. Final dimensions stay within 1/16–1.5 times the equipped part. Heads and blades retain their own fitting rules.
+- **Check the tank joint.** The center of the tread assembly can sit ahead of or behind the torso. Give the turntable enough overlap for the shortest and longest chassis. Check a hard turn in combat with more than one core. Keep unused vertices close to the visible mesh, since even a hidden corner can cross the near plane and bring back the original part.
 - **Check shadows in motion.** In AC1 US 1.0 and 1.1, the player projects a simplified outline for each recognized replacement onto the game's floor. It draws the near side of the treads over the shadow. Missing or unrecognized floor passes and other games keep the original behavior.
 
 ## Package for RecompLauncher and GameBanana

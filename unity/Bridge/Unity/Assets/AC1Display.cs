@@ -8,6 +8,14 @@ sealed class AC1Display
     long stamp;
     float poll;
     int width, mode=-1, vsync=-1;
+    int revision, modeRevision, resizeFrame=-1;
+    bool resizeFull;
+    // A menu edit can select the saved value again after a shortcut or drag.
+    // Acknowledge it only once Unity has had a frame to apply the request.
+    public int MenuState => Time.frameCount==resizeFrame ? 0 :
+        (revision<<2) | (Screen.fullScreen ? (mode==2 ? 3 : 2) : 1);
+    public int OutputWidth => width;
+    public int OutputHeight => Aspect==4f/3 ? width*3/4 : Aspect==21f/9 ? width*9/21 : width*9/16;
     bool lock30;
     public bool Lock30 => lock30;
     int interpolationRate=-1;
@@ -36,16 +44,28 @@ sealed class AC1Display
         Refresh();
     }
 
+    // The .video sidecar is replaced atomically on Windows. Permit the swap,
+    // but never hold an in-place settings file open while parsing its sections.
+    static string[] Lines(string path) {
+        if (!File.Exists(path)) return System.Array.Empty<string>();
+        using (var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete))
+        using (var reader=new StreamReader(file)) {
+            var lines=new List<string>();
+            string line;
+            while ((line=reader.ReadLine())!=null) lines.Add(line);
+            return lines.ToArray();
+        }
+    }
+
     // Only the simple scalar fields written by the packaged launcher are used.
-    static Dictionary<string,string> Read(string path,string section) {
+    static Dictionary<string,string> Read(string[] lines,string section) {
         var values=new Dictionary<string,string>();
-        if (!File.Exists(path)) return values;
         // The launcher and runtime serialize feature keys in different orders.
         // Select the complete block, including its resources and values.
         bool feature=section.StartsWith("@"), active=section=="";
         string id=feature?section.Substring(1):"";
         string package=id=="bezel"?"psx.presentation.bezel":"psx.enhancement."+id;
-        foreach (var source in File.ReadAllLines(path)) {
+        foreach (var source in lines) {
             string line=source.Trim();
             if (line.StartsWith("[")) {
                 if (!feature) active=line=="["+section+"]";
@@ -105,23 +125,24 @@ sealed class AC1Display
             // The launcher stages the selected title's settings into the runtime.
             // The game reads that file, so an unrelated newer title file must not
             // override it. Profiles without a staged file use the title defaults.
-            string settings=File.Exists(runtime)?runtime:title;
+            var settings=Lines(File.Exists(runtime)?runtime:title);
+            var featureSettings=Lines(features);
             var video=Read(settings,"video");
             var controls=Read(settings,"controller");
             MouseAim=Get(controls,"mouse_aim")=="true";
             MouseAimSensitivity=Mathf.Clamp(Number(controls,"mouse_aim_sensitivity",100),25,200)/100f;
-            var hub=Read(launcher,"");
-            var bezel=Read(features,"@bezel");
+            var hub=Read(Lines(launcher),"");
+            var bezel=Read(featureSettings,"@bezel");
             string art=Get(bezel,"artwork");
             string preset=System.Environment.GetEnvironmentVariable("AC1_RL_BEZEL");
             if (preset=="off") art="";
             else if (preset=="raven" || preset=="crown" || preset=="eclipse")
                 art=Path.Combine("features","bundled","psx.presentation.bezel","1.0.0","bezels",preset+".png");
             SetBezel(art);
-            var image=Read(features,"@image-filtering");
-            var crt=Read(features,"@crt-filter");
+            var image=Read(featureSettings,"@image-filtering");
+            var crt=Read(featureSettings,"@crt-filter");
             string aspect=Get(video,"aspect_ratio");
-            var menu=Read(session,"");
+            var menu=Read(Lines(session),"");
             int mouseSensitivity=Number(menu,"mouse",-1);
             if (mouseSensitivity>=25 && mouseSensitivity<=200)
                 MouseAimSensitivity=mouseSensitivity/100f;
@@ -133,9 +154,16 @@ sealed class AC1Display
             int requested=Number(menu,"width",-1);
             if (requested>=320 && requested<=2560) w=requested;
             int m=Number(video,"fullscreen",0);
-            bool resize=w!=width || m!=mode || Aspect!=previousAspect;
+            int edit=Number(menu,"revision",0);
+            int modeEdit=Number(menu,"mode_revision",0);
+            if (modeEdit!=modeRevision) m=Number(menu,"mode",m);
+            bool modeChanged=m!=mode || modeEdit!=modeRevision;
+            bool resize=w!=width || Aspect!=previousAspect || edit!=revision;
             mode=m; width=w;
-            if (resize) Resize(mode!=0);
+            revision=edit;
+            modeRevision=modeEdit;
+            if (modeChanged) Resize(mode!=0);
+            else if (resize && !Screen.fullScreen) Resize(false);
             int sync=Get(video,"vsync")=="immediate"?0:1;
             string requestedCap=System.Environment.GetEnvironmentVariable("AC1_LOCK_30FPS");
             bool cap=requestedCap=="0" || requestedCap=="1" ? requestedCap=="1" : Get(hub,"lock_30fps","1")!="0";
@@ -167,9 +195,27 @@ sealed class AC1Display
         if (Bezel) Object.Destroy(Bezel);
         if (session!=null && File.Exists(session)) File.Delete(session);
     }
-    public void Resize(bool full) {
+    public void ToggleFullscreen() {
+        // A shortcut can follow a menu edit before the next half-second poll.
+        // Invert that request even if Unity still shows the previous surface.
+        poll=0;
+        Refresh();
+        Resize(!(resizeFrame==Time.frameCount ? resizeFull : Screen.fullScreen));
+    }
+    void Resize(bool full) {
         if (Application.isEditor) return;
-        if (full) Screen.SetResolution(Display.main.systemWidth,Display.main.systemHeight,FullScreenMode.FullScreenWindow);
-        else Screen.SetResolution(width,Mathf.FloorToInt(width/Aspect+.0001f),FullScreenMode.Windowed);
+        resizeFrame=Time.frameCount;
+        resizeFull=full;
+        if (!full) {
+            Screen.SetResolution(OutputWidth,OutputHeight,FullScreenMode.Windowed);
+            return;
+        }
+        // Keep Unity's surface at desktop size. The game produces the selected
+        // Window/Output size and the final presentation pass fits it once.
+        var style=FullScreenMode.FullScreenWindow;
+#if UNITY_STANDALONE_WIN
+        if (mode==2) style=FullScreenMode.ExclusiveFullScreen;
+#endif
+        Screen.SetResolution(Display.main.systemWidth,Display.main.systemHeight,style);
     }
 }

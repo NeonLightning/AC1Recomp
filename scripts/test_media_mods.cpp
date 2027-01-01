@@ -15,8 +15,11 @@ PSXRecompV4::ModPackage mod;
 std::vector<std::string> roots;
 std::string captures;
 bool dumping;
+int current_rank = 1;
+std::vector<int> received_ranks;
 }
 namespace PSXRecompV4 {
+int mod_runtime_active_priority() { return current_rank; }
 const ModPackage* mod_runtime_active_owner(std::string& feature) {
     feature = "video";
     return &mod;
@@ -34,9 +37,14 @@ bool mod_register_session_reset_plugin(const std::string& id, void (*fn)()) {
     return true;
 }
 }
-extern "C" int gpu_hd_textures_configure_mods(const char* const* folders, size_t count,
-                                              const char* folder, int dump, char*, size_t) {
+extern "C" int gpu_hd_textures_configure_ranked_mods(const char* const* folders, const int* ranks, size_t count,
+                                                     const char* folder, int dump, char*, size_t) {
     roots.clear();
+    received_ranks.clear();
+    for (size_t i = 0; i < count; ++i) {
+        assert(ranks && (!i || ranks[i-1] >= ranks[i]));
+        received_ranks.push_back(ranks[i]);
+    }
     for (size_t i = 0; i < count; ++i) roots.emplace_back(folders[i]);
     captures = folder;
     dumping = dump != 0;
@@ -61,7 +69,10 @@ int main(int argc, char** argv) {
         const auto arg = std::string(argv[i]);
         mod.origin = arg[0] == 'B' ? PSXRecompV4::ModPackageOrigin::Bundled
                                    : PSXRecompV4::ModPackageOrigin::Installed;
-        mod.root = std::filesystem::u8path(arg.substr(1));
+        // Optional @N@ gives the actual rank when callbacks are out of order.
+        const auto end = arg.at(1) == '@' ? arg.find('@', 2) : std::string::npos;
+        current_rank = end == std::string::npos ? argc - i : std::stoi(arg.substr(2, end - 2));
+        mod.root = std::filesystem::u8path(arg.substr(end == std::string::npos ? 1 : end + 1));
         if (arg[0] == 'T') textures();
         else movies();
     }

@@ -75,11 +75,40 @@ RecompRuntimeUiItem g_extra[] = {
 
 // Session rows: only when the runtime offers them (PsxMenuHost session_*).
 const char *const kPortChoices[] = {"Port 1", "Port 2"};
-const auto kIresChoices = [] {
-    std::array<const char*, PSX_IR_RENDER_LIMIT> labels{};
-    for (int i = 0; i < PSX_IR_RENDER_LIMIT; ++i) labels[i] = k_psx_ir_presets[i].label;
-    return labels;
-}();
+// Keep the setting values unchanged. The renderer scales the 240-line
+// reference picture, independently of the window and the output aspect.
+const char *const kIresChoices[] = {
+    "Native (240p)", "2x (480p)", "3x (720p)", "4x (960p)",
+    "5x (1200p)", "6x (1440p)", "7x (1680p)", "8x (1920p)",
+    "9x (2160p)", "10x (2400p)", "11x (2640p)", "12x (2880p)"
+};
+static_assert(sizeof kIresChoices / sizeof *kIresChoices == PSX_IR_RENDER_LIMIT);
+
+// The menu owns one choice list for its lifetime. Recompute each label
+// when the session aspect changes, including changes made while paused.
+struct OutputChoices {
+    static constexpr int count = 8;
+    char text[count][24]{};
+    const char *labels[count]{};
+    int aspect = -1, live_width = 0, live_height = 0;
+    // A dragged window can fall between presets. Use its nearest step for
+    // navigation, keeping the actual dimensions visible on the current row.
+    int update(int next, int width = 0, int height = 0) {
+        const int step = width > 0 && height > 0 ? std::clamp((width + 160) / 320, 1, count) : 0;
+        if (aspect == next && live_width == width && live_height == height) return step;
+        aspect = next;
+        live_width = width;
+        live_height = height;
+        for (int i = 0; i < count; ++i) {
+            const int w = 320 * (i + 1);
+            const int h = aspect == 0 ? w * 3 / 4 : aspect == 2 ? w * 9 / 21 : w * 9 / 16;
+            std::snprintf(text[i], sizeof text[i], "%d x %d",
+                          i + 1 == step ? width : w, i + 1 == step ? height : h);
+            labels[i] = text[i];
+        }
+        return step;
+    }
+} g_output;
 const char *const kAaChoices[] = {"Off", "FXAA", "FXAA (high quality)"};
 const char *const kSmoothChoices[] = {"Game default", "Smooth", "Sharp"};
 const char *const kTextureChoices[] = {"Game default", "Nearest", "Bilinear", "xBR"};
@@ -98,7 +127,7 @@ const RecompRuntimeUiItem g_session_rows[] = {
      RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, nullptr, 0, nullptr},
     {"graphics.internal_resolution", "Graphics", "Internal resolution",
      "Choose 1x to 12x. High scales use more memory and can slow gameplay. Restart after changing Vulkan or Software resolution.",
-     RECOMP_RUNTIME_UI_CHOICE, 0, PSX_IR_RENDER_LIMIT - 1, 1, kIresChoices.data(), PSX_IR_RENDER_LIMIT, nullptr},
+     RECOMP_RUNTIME_UI_CHOICE, 0, PSX_IR_RENDER_LIMIT - 1, 1, kIresChoices, PSX_IR_RENDER_LIMIT, nullptr},
     {"graphics.pgxp", "Graphics", "PGXP precision",
      "Steadier 3D: polygons stop wobbling and textures stop warping. Applies with a quick restart.",
      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
@@ -317,7 +346,15 @@ void apply_video() {
 
 int cb_get(void *, const RecompRuntimeUiItem *item, int *out) {
 #if defined(PSX_MENU_HOST_HAS_SESSION)
-    if (const int s = session_of(item)) return has_session() ? g_host->session_get(s, out) : 0;
+    if (const int s = session_of(item)) {
+        if (!has_session()) return 0;
+        if (s == PSX_MENU_SESSION_WINDOW_SCALE) {
+            int aspect = 1;
+            if (!g_host->session_get(AcMenu::Aspect, &aspect)) aspect = 1;
+            g_output.update(aspect);
+        }
+        return g_host->session_get(s, out);
+    }
 #endif
     if (is(item, RECOMP_RUNTIME_UI_KEY_FULLSCREEN)) *out = g_video.fullscreen;
     else if (is(item, RECOMP_RUNTIME_UI_KEY_STATE_SLOT)) *out = g_state_slot;
@@ -552,7 +589,7 @@ int p_attach(void *, void *, void *, const PsxMenuHost *host) {
     const bool session = has_session();
     if (session)
         cfg.features |= RECOMP_RUNTIME_UI_STANDARD_WINDOW_SCALE | RECOMP_RUNTIME_UI_STANDARD_VOLUME;
-    cfg.window_scale_max = 8;
+    cfg.window_scale_max = OutputChoices::count;
     cfg.state_slot_count = g_host->state_slot_count ? g_host->state_slot_count() : 0;
     size_t n = 0;
     const size_t base = discs > 1 ? INSERT + 1 : DISC;
@@ -587,6 +624,12 @@ int p_attach(void *, void *, void *, const PsxMenuHost *host) {
     cfg.extra_item_count = n;
     g_ui = recomp_runtime_ui_create_standard(&cfg);
     if (!g_ui) { g_host = nullptr; return 0; }
+    g_output.update(1);
+    for (size_t i = 0; i < g_ui->config.item_count; ++i) {
+        auto& row = g_ui->owned_items[i];
+        if (is(&row, RECOMP_RUNTIME_UI_KEY_WINDOW_SCALE) && row.choice_count <= OutputChoices::count)
+            row.choices = g_output.labels;
+    }
     std::stable_sort(g_ui->sections, g_ui->sections + g_ui->section_count,
                      [](const char *a, const char *b) {
         return menuRank(a, kSectionOrder) < menuRank(b, kSectionOrder);
@@ -664,7 +707,7 @@ extern "C" int ac_vs_tick(bool confirmed, bool at_start, uint64_t now) {
             return 0;
         }
         message.clear();
-        if (sio1_net_start(client ? ip.c_str() : nullptr, portValue(port), now))
+        if (sio1_net_start_game(client ? ip.c_str() : nullptr, portValue(port), now, offered->wire_id))
             page = Waiting;
         else message = client ? "Connection failed. Check the address." : "Can't serve on that port. Try another.";
     }

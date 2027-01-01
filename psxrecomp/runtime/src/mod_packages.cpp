@@ -1760,6 +1760,7 @@ void ModPackageManager::set_root(fs::path mods_root, const fs::path& project) {
     packs_ = project.empty() ? root_ : root_.parent_path() / "replacements";
     packages_.clear();
     selections_.clear();
+    mod_order_.clear();
     session_overrides_.clear();
     sources_.clear();
     generated_resource_defaults_.clear();
@@ -2960,6 +2961,7 @@ bool ModPackageManager::set_quick_visible(const std::string& package,
 
 bool ModPackageManager::load_state(std::string* error) {
     selections_.clear();
+    mod_order_.clear();
     session_overrides_.clear();
     quick_visibility_.clear();
     sources_.clear();
@@ -2970,6 +2972,16 @@ bool ModPackageManager::load_state(std::string* error) {
         const int64_t version = toml::find<int64_t>(cfg, "format_version");
         if (version != 1 && version != 2)
             throw std::runtime_error("unsupported state format_version");
+        // This is a preference, never a request to enable or install a
+        // package. Ignore malformed members and keep the first occurrence.
+        if (cfg.contains("mod_order") && cfg.at("mod_order").is_array()) {
+            std::set<std::string> seen;
+            for (const auto& item : cfg.at("mod_order").as_array()) {
+                if (!item.is_string()) continue;
+                const auto id = toml::get<std::string>(item);
+                if (valid_id(id) && seen.insert(id).second) mod_order_.push_back(id);
+            }
+        }
         if (cfg.contains("quick_mods")) {
             for (const auto& [key, value] : toml::find(cfg, "quick_mods").as_table())
                 if (value.is_boolean()) quick_visibility_[key] = value.as_boolean();
@@ -3120,6 +3132,12 @@ bool ModPackageManager::save_state(std::string* error) const {
         return false;
     }
     out << "format_version = 2\n";
+    if (!mod_order_.empty()) {
+        out << "mod_order = [";
+        for (size_t i = 0; i < mod_order_.size(); ++i)
+            out << (i ? ", " : "") << quote_toml(mod_order_[i]);
+        out << "]\n";
+    }
     if (!quick_visibility_.empty()) {
         out << "\n[quick_mods]\n";
         for (const auto& [key, value] : quick_visibility_)
@@ -3957,6 +3975,19 @@ ModResolution ModPackageManager::resolve(const std::string& game_id,
         visits[id] = Visit::Done;
         result.ordered.push_back(package);
     };
+    // One slot per installed ID. Missing, disabled and foreign titles
+    // stay in the saved list but do not claim an active slot. Append new
+    // IDs in the same bytewise order as Local Mods, never by folder name.
+    std::map<std::string, int> priority;
+    int next_rank = static_cast<int>(active.size());
+    const auto rank = [&](const std::string& id) {
+        const auto it = active.find(id);
+        if (it != active.end() && it->second->origin == ModPackageOrigin::Installed &&
+            priority.emplace(id, next_rank).second) --next_rank;
+    };
+    for (const auto& id : mod_order_) rank(id);
+    for (const auto& item : active) rank(item.first);
+
     for (const auto& [id, package] : active) visit(id);
 
     if (!result.errors.empty()) {
@@ -4303,6 +4334,8 @@ ModResolution ModPackageManager::resolve(const std::string& game_id,
             resolved.netplay_input = plugin->netplay_input;
             resolved.netplay_host_output = plugin->netplay_host_output;
             resolved.netplay_host_only = plugin->netplay_host_only;
+            if (package->origin == ModPackageOrigin::Installed)
+                resolved.priority = priority.at(package->id);
             result.plugins.push_back(std::move(resolved));
         }
         for (const ModResource& resource : package->resources) {
@@ -4389,6 +4422,26 @@ ModResolution ModPackageManager::resolve(const std::string& game_id,
             break;
         }
         if (!claimed) coalesced_plugins.push_back(plugin);
+    }
+    // Keep the dependency walk, guest callbacks and unrelated hooks in
+    // place. Only owners of the same shared presentation hook compete.
+    // A second feature in a mod must not change where its HUD is drawn.
+    std::map<std::string, std::vector<size_t>> slots;
+    for (size_t i = 0; i < coalesced_plugins.size(); ++i) {
+        const auto& plugin = coalesced_plugins[i];
+        if (plugin.priority && plugin.netplay_host_only)
+            slots[plugin.id].push_back(i);
+    }
+    for (const auto& [hook, indices] : slots) {
+        if (indices.size() < 2) continue;
+        std::vector<ModResolution::Plugin> owners;
+        owners.reserve(indices.size());
+        for (auto i : indices) owners.push_back(std::move(coalesced_plugins[i]));
+        std::stable_sort(owners.begin(), owners.end(), [](const auto& a, const auto& b) {
+            return a.priority > b.priority;
+        });
+        for (size_t i = 0; i < owners.size(); ++i)
+            coalesced_plugins[indices[i]] = std::move(owners[i]);
     }
     result.plugins = std::move(coalesced_plugins);
     std::vector<ModResolution::Write> coalesced;

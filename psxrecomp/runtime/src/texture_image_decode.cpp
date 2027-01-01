@@ -98,6 +98,10 @@ bool texture_image_decode(const uint8_t* encoded, size_t encoded_size,
             if (!pixels) return fail(error, "malformed PNG/JPEG texture image payload");
             if (width != static_cast<int>(probe.width) || height != static_cast<int>(probe.height))
                 return fail(error, "texture dimensions changed during decode");
+            // After a successful PNG decode, the IHDR bit depth and color
+            // type distinguish an explicit RGBA delta from synthesized alpha.
+            decoded.png_rgba8 = probe.format == TextureImageFormat::Png && encoded_size >= 26 &&
+                                encoded[24] == 8 && encoded[25] == 6 && channels == 4;
             decoded.rgba = std::move(pixels);
         }
         image = std::move(decoded);

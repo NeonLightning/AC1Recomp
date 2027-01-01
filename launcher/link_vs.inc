@@ -6,7 +6,7 @@ struct Worker {
     SDL_Process* process = nullptr;
     std::string pending;
     bool start(std::vector<std::string> args) {
-        const auto script = (g_root / "scripts/link_network.py").string();
+        const auto script = (g_root / "scripts/link_network.py").u8string();
 #ifdef _WIN32
         const auto python = (g_exe_dir / "overlay_toolchain/python/python.exe").u8string();
 #else
@@ -106,11 +106,21 @@ static std::string selected_device() {
     return pad ? pad->key : std::string();
 }
 
-static void panel(int selected) {
+template<class SaveProfile>
+static void panel(int selected, SaveProfile save_profile) {
     heading("VS", "LINK CABLE");
-    if (selected != 0 && !session.process) {
-        note("Select Armored Core to use Link VS.");
-        return;
+    // Selecting another title in the hub must not relabel a running session.
+    static int game = -1, boot = 1;
+    if (!session.process) {
+        if (game != selected) { status.clear(); error = false; }
+        game = selected;
+        const auto& state = g_state[game];
+        boot = state.edit.empty() ? 0 : std::clamp(state.boot, 1, (int)state.edit.size());
+    }
+    ImGui::TextColored(kCyan, "%s", kGames[game].title);
+    if (g_state[game].multi() && boot) {
+        ImGui::SameLine();
+        ImGui::TextColored(kMuted, "Disc %d", boot);
     }
     static bool seeded = false;
     if (!seeded) {
@@ -179,15 +189,25 @@ static void panel(int selected) {
         ImGui::BeginDisabled(device.empty() || !valid || (mode == 1 && trim(address).empty()));
         if (ImGui::Button(mode ? "Connect" : "Serve", ImVec2(165*g_ui, 0))) {
             error = connected = false;
-            status = mode ? "Connecting..." : "Starting server...";
-            save_mod_features();
-            apply_to_game(0);
-            save_hub();
-            if (!session.start({mode ? "client" : "host", std::to_string(g_link_port),
-                                mode ? trim(address) : "-", g_exe_dir.string(),
-                                g_state[0].edit[0].data(), "--controller", device})) {
-                status = SDL_GetError();
+            const std::string disc = boot ? g_state[game].edit[boot - 1].data() : "";
+            std::error_code ec;
+            if (disc.empty() || !fs::is_regular_file(fs::u8path(disc), ec)) {
+                status = "Select a valid disc on the Game tab first.";
                 error = true;
+            } else {
+                status = mode ? "Connecting..." : "Starting server...";
+                const auto cards = save_profile();
+                std::vector<std::string> args = {
+                    mode ? "client" : "host", std::to_string(g_link_port),
+                    mode ? trim(address) : "-", g_exe_dir.u8string(), disc,
+                    "--controller", device, "--game", kGames[game].id,
+                    "--disc-index", std::to_string(boot)
+                };
+                if (!cards.empty()) args.insert(args.end(), {"--memcard-dir", cards});
+                if (!session.start(args)) {
+                    status = SDL_GetError();
+                    error = true;
+                }
             }
         }
         ImGui::EndDisabled();
@@ -204,7 +224,7 @@ static void panel(int selected) {
     if (mode < 0) note("Choose Host to see your LAN IP. Choose Client to join a host.");
     if (mode == 0) note("Share the LAN IP on your own network. WAN lookup is optional for internet play. Incoming TCP connections must reach this port. Only serve for a trusted player.");
     if (mode == 1) note("Enter the host's IPv4 address and matching port. The host must click Serve first.");
-    note("The game opens automatically on connection. Keep this launcher open for the match.");
+    note("Choose the same game on both PCs. Keep the launcher open. Once connected, select VS Mode (Link) and then VS Start.");
 }
 }
 #endif

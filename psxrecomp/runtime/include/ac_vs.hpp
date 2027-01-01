@@ -1,19 +1,48 @@
 #pragma once
 #include <string>
 #include <cstdint>
+#include <cstring>
+#include <string_view>
+#include "../../../launcher/disc_revision.hpp"
 
 extern "C" {
 void sio1_local_address(char *buf, int size);
 void sio1_net_cancel(void);
 int sio1_net_start(const char *address, unsigned port, uint64_t now);
+int sio1_net_start_game(const char *address, unsigned port, uint64_t now, char game);
 int sio1_net_step(uint64_t now);
 int ac_vs_tick(bool confirmed, bool at_start, uint64_t now);
 }
 
-// Shared by the AC1 host and the PSX overlay. Menu state is protected by
-// the provider lock. Network I/O and guest input run on the host thread.
+// Shared by the game host and PSX overlay. The provider lock protects the
+// menu. Network I/O and guest input stay on the host thread.
 namespace AcVs {
-inline bool offered;
+struct Layout {
+    uint32_t row, label, cursor;
+    char wire_id;
+
+    bool at_start(const uint8_t* ram) const {
+        // The strings also exist during normal play. Require the live seven-row
+        // Link menu, its first row's pointer and the highlighted item together.
+        static constexpr uint8_t header[] = {1,0,1,1, 0,0,0,0, 4,0,7,0};
+        if (!ram || ram[cursor] != 0 || std::memcmp(ram + row, header, sizeof header)) return false;
+        const uint8_t* p = ram + row + sizeof header;
+        const uint32_t address = p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+        return address == 0x80000000u + label && !std::memcmp(ram + label, "VS START", 9);
+    }
+};
+inline constexpr Layout ac1{0x1a4e88, 0x4d23c, 0x1a2812, '1'};
+inline constexpr Layout phantasma{0x19f830, 0x4b5ac, 0x19d1c3, 'P'};
+inline constexpr Layout arena{0x1b5618, 0x535fc, 0x1b204f, 'M'};
+
+inline const Layout* layout(std::string_view game, std::string_view disc) {
+    if (game == "SCUS-94182" && (disc == game || AcDisc::is_ac1_rerelease(game, disc))) return &ac1;
+    if (game == "SLUS-00670" && disc == game) return &phantasma;
+    if (game == "SLUS-01030" && (disc == game || disc == "SLUS-01081")) return &arena;
+    return nullptr;
+}
+
+inline const Layout* offered = nullptr;
 inline bool selected;
 
 // Host thread only. Intercept the mapped PS1 Cross before either input

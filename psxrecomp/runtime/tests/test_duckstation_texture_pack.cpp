@@ -127,17 +127,17 @@ Pack create_mods(const fs::path& root) {
 // The same 4x2 native patch is stored as P4, P8 and C16. Alternate neutral
 // detail with signed deltas, including both overflow and underflow.
 const std::vector<uint16_t> detail_words{0,0x001f,0x8000,0x8003,0x7c00,0x03e0,0x4210,0xffff};
-void detail_png(const fs::path& path, unsigned w, unsigned h) {
+void detail_png(const fs::path& path, unsigned w, unsigned h, bool rgba = false) {
     std::vector<uint8_t> data(size_t(w)*h*4,128);
     for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
         auto* p = data.data() + 4*(y*w+x);
         if ((x+y)&1) { p[0]=129; p[1]=127; p[2]=0; }
-        p[3]=255;
+        p[3] = rgba ? ((x+y)&1 ? 129 : 127) : 255;
     }
     write_png(path,w,h,data.data());
 }
 
-void verify_detail(DuckTexturePack* pack, const HdTextureDrawQuery& q, const DuckTextureMatch& m, unsigned scale) {
+void verify_detail(DuckTexturePack* pack, const HdTextureDrawQuery& q, const DuckTextureMatch& m, unsigned scale, bool rgba = false) {
     DuckTexturePixels pixels{};
     check(duck_texture_pack_acquire_decoded(pack,m.entry_id,&pixels) != HD_TEXTURE_LOOKUP_FOUND &&
           !pixels.rgba && !pixels.lease,"raw detail bytes cannot be acquired as artwork");
@@ -153,11 +153,11 @@ void verify_detail(DuckTexturePack* pack, const HdTextureDrawQuery& q, const Duc
         const unsigned i = (y/scale)*4+x/scale;
         const int delta = (x+y)&1;
         const uint8_t alpha = !i ? 0 : m.key.semitransparent && (detail_words[i]&0x8000) ? 143 : 255;
-        valid &= p[3] == alpha;
+        valid &= p[3] == (rgba ? uint8_t(alpha+(delta ? 1 : -1)) : alpha);
         valid &= p[0] == uint8_t(rgb[i][0]+delta) && p[1] == uint8_t(rgb[i][1]-delta) &&
                  p[2] == uint8_t(rgb[i][2]-128*delta);
     }
-    check(valid,"detail restores nearest native RGB, wrapping deltas and native transparency");
+    check(valid,"detail restores RGB and either preserves or adjusts native transparency");
     duck_texture_pixels_release(&pixels);
 }
 
@@ -169,8 +169,8 @@ void reject_detail(DuckTexturePack* pack, const HdTextureDrawQuery& q, const Duc
 }
 
 void detail_pages(const fs::path& root) {
-    for (bool direct : {false,true}) {
-        const auto dir = root/(direct ? "c16" : "p4");
+    for (bool rgba : {false,true}) for (bool direct : {false,true}) {
+        const auto dir = root/(rgba ? "rgba" : "rgb")/(direct ? "c16" : "p4");
         std::vector<uint16_t> vram(1024*512);
         DuckTextureKey k{}; k.kind=DUCK_TEXTURE_PAGE; k.depth=direct?2:0; k.semitransparent=!direct;
         k.source_width_words=direct?256:64; k.source_height=256;
@@ -182,9 +182,9 @@ void detail_pages(const fs::path& root) {
         }
         k.source_hash=duck_texture_hash_rect(vram.data(),vram.size(),direct?68:65,258,direct?4:1,2);
         const unsigned scale=direct?3:2;
-        std::string name="detail-"+filename(k);
+        std::string name=(rgba ? "detaila-" : "detail-")+filename(k);
         if (direct) name.replace(name.size()-3,3,"PNG");
-        detail_png(dir/"replacements"/name,4*scale,2*scale);
+        detail_png(dir/"replacements"/name,4*scale,2*scale,rgba);
         if (!direct) {
             // Upstream hashes the first (hi-lo+1) entries. A nonzero
             // minimum would allow a color outside the guard.
@@ -199,11 +199,11 @@ void detail_pages(const fs::path& root) {
               "legacy replacement folders ignore detail names");
         auto pack=create_mods(dir); HdTexturePreloadResult preload{};
         check(duck_texture_pack_preload(pack.get(),1<<20,1,&preload)==1 && preload.loaded==1,
-              "opaque detail page preloads from a mod");
+              "detail page preloads from a mod");
         check(duck_texture_pack_match_draw(pack.get(),&q,!direct,&m)==HD_TEXTURE_LOOKUP_FOUND &&
               m.origin_u==4 && m.origin_v==2 && m.clip_u==5 && m.clip_width==2,
               "detail page keeps the full crop when drawing a subrange");
-        verify_detail(pack.get(),q,m,scale);
+        verify_detail(pack.get(),q,m,scale,rgba);
         if (!direct) {
             vram[400*1024+513]^=1; duck_texture_pack_invalidate(pack.get(),513,400,1,1);
             reject_detail(pack.get(),q,m,"a stale page match cannot use another palette");
@@ -215,7 +215,7 @@ void detail_pages(const fs::path& root) {
     }
 }
 
-void detail_upload(const fs::path& root) {
+void detail_upload(const fs::path& root, bool rgba = false) {
     std::vector<uint16_t> vram(1024*512);
     place(vram,69,259,4,{0,0,0,0, 0,0x0100,0x0302,0, 0,0x0504,0xff06,0});
     place(vram,512,400,8,detail_words); vram[400*1024+767]=detail_words.back();
@@ -223,7 +223,7 @@ void detail_upload(const fs::path& root) {
     k.source_width_words=4; k.source_height=3; k.offset_x=2; k.offset_y=1; k.width=4; k.height=2;
     k.source_hash=duck_texture_hash_rect(vram.data(),vram.size(),69,259,4,3);
     k.palette_max=255; k.palette_hash=duck_texture_hash_words_le(vram.data()+400*1024+512,256);
-    detail_png(root/"replacements"/("detail-"+filename(k)),16,8);
+    detail_png(root/"replacements"/((rgba ? "detaila-" : "detail-")+filename(k)),16,8,rgba);
     auto pack=create_mods(root);
     auto q=query(vram,64,256,1,12,15,4,5);
     DuckTextureMatch m{};
@@ -233,7 +233,7 @@ void detail_upload(const fs::path& root) {
     const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(5);
     while (duck_texture_pack_request_decode(pack.get(),m.entry_id)==HD_TEXTURE_LOOKUP_NONE &&
            std::chrono::steady_clock::now()<end) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    verify_detail(pack.get(),q,m,4);
+    verify_detail(pack.get(),q,m,4,rgba);
     vram[400*1024+767]^=1; duck_texture_pack_invalidate(pack.get(),767,400,1,1);
     reject_detail(pack.get(),q,m,"detail upload must revalidate the last P8 palette entry");
     vram[400*1024+767]^=1; duck_texture_pack_invalidate(pack.get(),767,400,1,1);
@@ -244,7 +244,7 @@ void detail_upload(const fs::path& root) {
     unsigned area=0;
     for (size_t i=0;i<count && i<4;i++) {
         area+=parts[i].clip_width*parts[i].clip_height;
-        verify_detail(pack.get(),q,parts[i],4);
+        verify_detail(pack.get(),q,parts[i],4,rgba);
     }
     check(area==6,"clipped detail retains the original backing but excludes the overwritten texels");
     duck_texture_pack_invalidate(pack.get(),69,259,4,3);
@@ -289,7 +289,60 @@ void detail_fallbacks(const fs::path& root) {
     pack=create_mods(dir);
     check(duck_texture_pack_match(pack.get(),&q,&m)==HD_TEXTURE_LOOKUP_AMBIGUOUS,
           "a detail and ordinary mod with the same key conflict");
+    fs::remove(files/name);
+    detail_png(files/("detaila-"+name),8,4,true);
+    pack=create_mods(dir);
+    check(duck_texture_pack_match(pack.get(),&q,&m)==HD_TEXTURE_LOOKUP_AMBIGUOUS,
+          "color and alpha patches of the same priority conflict");
 }
+
+void preload_equal_lengths(const fs::path& root) {
+    // These two PNGs differ only after the comparison's first 16 KiB.
+    const auto dir = root/"replacements";
+    constexpr unsigned width = 64, height = 72, bytes = width*height*4;
+    const std::array<const char*,4> files{
+        "texpage-P8-0000000000000001-0000000000000001-128x256-0-0-64x72-P1-255.png",
+        "texpage-P8-0000000000000002-0000000000000001-128x256-0-0-64x72-P1-255.png",
+        "texpage-P8-0000000000000003-0000000000000001-128x256-0-0-64x72-P1-255.png",
+        "texpage-P8-0000000000000004-0000000000000001-128x256-0-0-64x72-P1-255.png"};
+    std::vector<uint8_t> pixels(bytes,255);
+    for (auto j : {0,1,2,3}) {
+        pixels[bytes-4] = j == 0 || j == 3 ? 23 : 91;
+        write_png(dir/files[j],width,height,pixels.data());
+        check(fs::file_size(dir/files[j]) == fs::file_size(dir/files[0]),"same encoded length fixture");
+    }
+    for (int threads : {1,2}) {
+        auto pack = create_mods(root);
+        HdTexturePreloadResult r{};
+        check(duck_texture_pack_preload(pack.get(),2*bytes,threads,&r)==1 &&
+              r.loaded==4 && r.requested==4 && !r.over_budget && !r.failed && r.bytes==2*bytes,
+              "both equal-length alias pairs fit exactly once");
+        DuckTexturePixels images[4]{};
+        for (unsigned i=0; i<4; ++i)
+            check(duck_texture_pack_acquire_decoded(pack.get(),i+1,images+i)==HD_TEXTURE_LOOKUP_FOUND,
+                  "all colliding names have a pinned decode");
+        check(images[0].rgba && images[1].rgba && images[0].rgba!=images[1].rgba &&
+              images[0].rgba==images[3].rgba && images[1].rgba==images[2].rgba &&
+              images[0].rgba[bytes-4]==23 && images[1].rgba[bytes-4]==91,
+              "different tails stay distinct and both alias pairs share pixels");
+        for (auto& image : images) duck_texture_pixels_release(&image);
+        check(duck_texture_pack_preload(pack.get(),2*bytes,threads,&r)==1 &&
+              r.loaded==4 && r.bytes==2*bytes,"equal-length alias retry counts unique bytes");
+    }
+    // A third, different file at this length may miss reuse but must never
+    // adopt either earlier file's pixels.
+    pixels[bytes-4] = 167;
+    write_png(dir/files[3],width,height,pixels.data());
+    auto pack = create_mods(root);
+    HdTexturePreloadResult r{};
+    check(duck_texture_pack_preload(pack.get(),3*bytes,1,&r)==1 &&
+          r.loaded==4 && r.bytes==3*bytes,"third distinct payload remains independent");
+    DuckTexturePixels last{};
+    check(duck_texture_pack_acquire_decoded(pack.get(),4,&last)==HD_TEXTURE_LOOKUP_FOUND &&
+          last.rgba && last.rgba[bytes-4]==167,"third payload preserves its own pixels");
+    duck_texture_pixels_release(&last);
+}
+
 
 void preload_aliases(const fs::path& root) {
     // Independent names in different lookup paths, identical encoded bytes.
@@ -996,9 +1049,10 @@ int main(int argc, char** argv) {
         right_edge_draws(root/"right-edge"); palettes(root/"palettes"); st_alias_duplicates(root/"keys"); failed_payloads(root/"invalid"); dumping(root/"dump");
         official_binary_oracle(root/"official-oracle"); defaults_and_options(root/"defaults");
         immutable_palettes_and_pages(root/"snapshots"); split_coalesce_copy_parts(root/"lifecycle"); copied_pack_ownership(root/"ownership");
-        resident_checkpoint(root/"resident"); preload(root/"preload"); preload_aliases(root/"aliases"); preload_pool();
+        resident_checkpoint(root/"resident"); preload(root/"preload"); preload_aliases(root/"aliases"); preload_equal_lengths(root/"lengths"); preload_pool();
         release_while_another_source_splits(root/"release-split");
-        detail_pages(root/"detail-pages"); detail_upload(root/"detail-upload"); detail_fallbacks(root/"detail-fallbacks");
+        detail_pages(root/"detail-pages"); detail_upload(root/"detail-upload");
+        detail_upload(root/"rgba-upload",true); detail_fallbacks(root/"detail-fallbacks");
         /* Every artifact is created beneath this fresh, explicitly named test
          * root. No user-provided paths participate in recursive cleanup. */
         if (argc > 1 && !std::strcmp(argv[1],"--keep-artifacts")) std::printf("ARTIFACT_ROOT: %s\n",psx_path::utf8(root).c_str());

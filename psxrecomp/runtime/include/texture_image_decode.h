@@ -23,6 +23,8 @@ struct DecodedTextureImage {
     using Pixels = std::unique_ptr<uint8_t[], void (*)(void*)>;
     static void free_array(void* p) { delete[] static_cast<uint8_t*>(p); }
     Pixels rgba{nullptr, free_array};
+    // Decoders can synthesize an opaque alpha channel for a three-channel file.
+    bool png_rgba8 = false;
 
     size_t byte_size() const { return size_t(width) * height * 4; }
     void allocate() { rgba = Pixels(new uint8_t[byte_size()], free_array); }

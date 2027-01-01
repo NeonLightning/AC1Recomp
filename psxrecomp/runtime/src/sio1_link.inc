@@ -178,9 +178,14 @@ void sio1_local_address(char *buf, int size) {
 #endif
 }
 
-int sio1_net_start(const char *address, unsigned port, uint64_t now) {
+// The launcher bridge uses the same 11-byte greeting. AC1 keeps its original
+// wire ID across both revisions. Reject a different game before attaching.
+static char link_hello[] = "AC1/SIO1/1\n";
+int sio1_net_start_game(const char *address, unsigned port, uint64_t now, char game) {
+    if (game != '1' && game != 'P' && game != 'M') return 0;
     if (sio1_link_active || !port || port > 65535) return 0;
     sio1_net_cancel();
+    link_hello[2] = game;
     if (!link_startup()) return 0;
     net_started = 1;
     struct sockaddr_in dst = {0};
@@ -214,9 +219,12 @@ fail:
     return 0;
 }
 
+int sio1_net_start(const char *address, unsigned port, uint64_t now) {
+    return sio1_net_start_game(address, port, now, '1');
+}
+
 int sio1_net_step(uint64_t now) {
-    static const char hello[] = "AC1/SIO1/1\n";
-    const int length = sizeof hello - 1;
+    const int length = sizeof link_hello - 1;
     if (!net_started) return -1;
     if (pending_peer == LINK_INVALID) {
         if (listener == LINK_INVALID) return -1;
@@ -250,16 +258,16 @@ int sio1_net_step(uint64_t now) {
         if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char*)&on, sizeof on)) goto fail;
     }
     if (sent < length) {
-        int n = send(fd, hello + sent, length - sent, LINK_SEND_FLAGS);
+        int n = send(fd, link_hello + sent, length - sent, LINK_SEND_FLAGS);
         if (n < 0 && link_busy()) return 0;
         if (n <= 0) goto fail;
         sent += n;
         if (sent < length) return 0;
     }
-    char data[sizeof hello];
+    char data[sizeof link_hello];
     int n = recv(fd, data, length - received, 0);
     if (n < 0 && link_busy()) return 0;
-    if (n <= 0 || memcmp(data, hello + received, n)) goto fail;
+    if (n <= 0 || memcmp(data, link_hello + received, n)) goto fail;
     received += n;
     if (received < length) return 0;
     stop_listening();
@@ -437,6 +445,7 @@ static uint32_t link_read(unsigned width) {
 void sio1_local_address(char *buf, int size) { if (size) *buf = 0; }
 void sio1_net_cancel(void) {}
 int sio1_net_start(const char *ip, unsigned port, uint64_t now) { return 0; }
+int sio1_net_start_game(const char *ip, unsigned port, uint64_t now, char game) { return 0; }
 int sio1_net_step(uint64_t now) { return -1; }
 void sio1_link_poll(void) {}
 static void link_init(void) {}

@@ -1209,12 +1209,13 @@ static void panel_display(int selected) {
         std::snprintf(win[i], sizeof(win[i]), "%d x %d", w, h);
         wins[i] = win[i];
     }
-    combo_row("Window size", &c.window, wins, 5, "Size of the game window when it is not fullscreen.");
+    combo_row("Window/Output", &c.window, wins, 5,
+              "Sets the window and output size. Fullscreen and borderless scale this picture to fit your screen.");
     combo_row("Renderer", &c.renderer, kRendererNames, 3,
               "Vulkan is recommended. OpenGL and Software are also available.");
     static const char* const kFull[] = {"Off", "Borderless", "Exclusive"};
     combo_row("Fullscreen", &c.fullscreen, kFull, 3,
-              "Off: windowed. Borderless: a fullscreen window at desktop resolution. Exclusive: changes the display mode.");
+              "Off opens a window. Borderless fills the desktop. Exclusive requests fullscreen where supported.");
     static const char* const kAsp[] = {"4:3 (Standard)", "16:9 (Widescreen)", "21:9 (Ultrawide)"};
     combo_row("Aspect ratio", &c.aspect, kAsp, 3,
               "Shape of the picture. 16:9 and 21:9 widen the view in games that support widescreen.");
@@ -1270,7 +1271,7 @@ static void panel_resolution() {
             combo_row("Minimum resolution", &c.dynres_min, kResNames, 16,
                       "The lowest resolution dynamic resolution is allowed to drop to.");
     }
-    note("The render scale changes the 3D image. Set the window size under Display.");
+    note("Render scale sets 3D detail. Set Window/Output under Display.");
 }
 
 static void panel_filtering() {
@@ -2565,6 +2566,9 @@ static int run_launcher(int argc, char** argv, int selected, AcTitleSetup* job) 
 #endif
     }
 
+#if defined(__linux__) || defined(_WIN32)
+    link_pad_drivers();
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::fprintf(stderr, "launcher: SDL_Init failed: %s\n", SDL_GetError());
         return 1;
@@ -3170,7 +3174,19 @@ static int run_launcher(int argc, char** argv, int selected, AcTitleSetup* job) 
                 link_tab = true;
                 panel_begin("p_link", ImGui::GetContentRegionAvail().x);
                 ImGui::BeginDisabled(g_setup_busy);
-                LinkVS::panel(selected);
+                LinkVS::panel(selected, [&] {
+                    save_mod_features();
+                    if (single_title) apply_settings();
+                    else {
+                        apply_to_game(selected);
+                        save_hub();
+                    }
+                    // CLI overrides stay private to this run, even after
+                    // apply_settings restores the saved profile on disk.
+                    return single_title && !g_title_launch.option("--memcard-dir").empty() &&
+                        !std::strcmp(g_common.memcard_dir, shown.memcard_dir)
+                        ? std::string(g_common.memcard_dir) : std::string();
+                });
                 ImGui::EndDisabled();
                 ImGui::EndChild();
                 ImGui::EndTabItem();

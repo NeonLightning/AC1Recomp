@@ -30,7 +30,8 @@ sealed class AC1Performance : IDisposable
         double now=Time.realtimeSinceStartupAsDouble;
         appliedPeak=Math.Max(appliedPeak,(now-start)*1000);
         int w=frame.width,h=frame.height;
-        if (w<=0 || h<=0 || w>AC1Session.Width || h>AC1Session.Height) return;
+        if (movie ? w<=0 || h<=0 || w>AC1Session.Width || h>AC1Session.Height :
+                    !AC1Session.WindowValid(w,h)) return;
         var data=frame.GetRawTextureData<uint>();
         // Packed movies use their native dimensions. Never bridge a gap
         // between two unrelated formats or compare against a stale grid.

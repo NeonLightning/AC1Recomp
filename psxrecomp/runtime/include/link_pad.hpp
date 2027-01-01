@@ -4,6 +4,16 @@
 #include <fstream>
 #include <string>
 
+// Device keys include the SDL path. Both selectors and the game must
+// enumerate the same driver, particularly for Xbox pads on Windows.
+inline void link_pad_drivers() {
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "1", SDL_HINT_OVERRIDE);
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_XBOX, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "1");
+}
+
 // SDL instance IDs only have meaning inside one process. On Linux the input
 // device usually exposes the original product name and a unique Bluetooth ID
 // even when SDL normalizes several models to the same Xbox controller.

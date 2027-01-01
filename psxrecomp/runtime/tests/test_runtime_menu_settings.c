@@ -5,6 +5,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
+#include "common/recomp_runtime_ui_internal.h"
 
 uint64_t psx_cycle_count;
 static int count = 1, mounted = 1, online;
@@ -50,6 +52,27 @@ int main(void) {
     assert(psx_runtime_menu_open());
     /* The disc rows are absent: there is nothing to change to. */
     assert(!psx_runtime_menu_select_disc(1));
+
+    /* The framebuffer fallback must show pixels, including after a live
+     * aspect change. The value sent to the host remains the width step. */
+    const RecompRuntimeUi *ui = psx_runtime_menu_model();
+    const RecompRuntimeUiItem *output = recomp_runtime_ui_section_item(ui, 0, 1);
+    assert(output && !strcmp(output->label, "Window/Output"));
+    assert(output->minimum == 1 && output->maximum == 8 && output->choice_count == 8);
+    assert(psx_runtime_menu_output_choices(16, 9, 1111, 627) == 3);
+    assert(!strcmp(output->choices[2], "1111 x 627"));
+    assert(psx_runtime_menu_output_choices(16, 9, 1600, 900) == 5);
+    assert(!strcmp(output->choices[2], "960 x 540"));
+    assert(psx_runtime_menu_output_choices(16, 9, 0, 0) == 0);
+    assert(!strcmp(output->choices[0], "320 x 180"));
+    assert(!strcmp(output->choices[3], "1280 x 720"));
+    assert(!strcmp(output->choices[7], "2560 x 1440"));
+    psx_runtime_menu_output_choices(21, 9, 0, 0);
+    assert(!strcmp(output->choices[4], "1600 x 685"));
+    psx_runtime_menu_output_choices(4, 3, 0, 0);
+    psx_runtime_menu_output_choices(0, 0, 0, 0);
+    assert(!strcmp(output->choices[4], "1600 x 1200"));
+    assert(sets == 0);
 
     /* Sections: Display, Audio, Game. Enter Display: Fullscreen first. */
     psx_runtime_menu_input(PSX_MENU_ACCEPT, 0);

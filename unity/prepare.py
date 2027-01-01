@@ -93,6 +93,11 @@ extern "C" { int ac1_mission_wait = 0; }''')
         !gpu_display_is_depth24() && !AcPreload::loadingStatus() &&
         AcPreload::Combat::master(ac_preload_revision) &&
         AcPreload::mountedRevision()==ac_preload_revision ? int(ac_preload_revision) : 0;
+#if defined(__linux__) && defined(PSX_COMBAT_WAIT) && defined(PSX_HAVE_VULKAN) && defined(PSX_NO_DEBUG_TOOLS)
+    // A manual hold or toggle may defer the redundant mirror read. Keep
+    // normal cadence, automatic loader acceleration and FMVs unchanged.
+    ac_moa_copy_turbo = manual_turbo_requested && ac1_mission_wait == int(AcPreload::Combat::moa1);
+#endif
 #elif defined(PSX_COMBAT_WAIT)
     // A verified serial and the measured loop signatures are both required.
     // PP has no generic turbo sites. Retain its verified timer waits during
@@ -212,12 +217,24 @@ extern "C" int ac_hd_copy_metadata_only(void) {
         site='static void vkb_set_mask_bits(int s, int c) {'
         change(site,"""#ifdef AC1_VK_FRAME_GUARD
 int ac_vk_plain_frame_copy(void) {
+#if defined(PSX_MASTER_WAIT)
+    extern int ac_moa_draws_combat(void);
+    const char *mode=getenv("AC1_MOA_VK_COPY");
+    if (!mode) mode="1";
+#else
     extern int ac_pp_draws_combat(void);
     const char *mode=getenv("AC1_VK_HD_COPY");
+#endif
     if (ac_vk_frame_known && mode && !strcmp(mode,"1") && unity && s_ready && s_ctx_ok && s_vram &&
            !s_mask_set && !s_mask_check && s_da_x1==0 && s_da_x2==319 &&
            (s_da_y1==0 || s_da_y1==240) && s_da_y2==s_da_y1+239 &&
-           !gpu_display_is_depth24() && ac_pp_draws_combat()) {
+           !gpu_display_is_depth24() &&
+#if defined(PSX_MASTER_WAIT)
+           ac_moa_draws_combat()
+#else
+           ac_pp_draws_combat()
+#endif
+    ) {
         ac_vk_frame_deferred=1;
         return 1;
     }
@@ -389,10 +406,27 @@ static int ac_staging_slot(const StagingCacheEntry *entries, int count,
         change('    menu_frame.pass = menu_pass;', '    ac_overlay=1;\n    menu_frame.pass = menu_pass;')
     if src.name == 'psx_menu_provider.cpp':
         change('#include <cstdio>', '#include <cstdio>\n#include <cstdlib>\n#include <string>')
+        change('namespace rui_psx {', '''extern "C" int ac_menu_display(int*,int*);
+extern "C" void ac_menu_fullscreen(int);
+namespace rui_psx {''')
+        change('            g_output.update(aspect);', '''            int w=0,h=0;
+            ac_menu_display(&w,&h);
+            if (int step=g_output.update(aspect,w,h)) {
+                *out=step;
+                return 1;
+            }''')
+        change('if (is(item, RECOMP_RUNTIME_UI_KEY_FULLSCREEN)) *out = g_video.fullscreen;',
+               '''if (is(item, RECOMP_RUNTIME_UI_KEY_FULLSCREEN)) {
+        const int live=ac_menu_display(nullptr,nullptr);
+        *out=live>=0 ? live : g_video.fullscreen;
+    }''')
+        change('if (is(item, RECOMP_RUNTIME_UI_KEY_FULLSCREEN)) g_video.fullscreen = v;',
+               '''if (is(item, RECOMP_RUNTIME_UI_KEY_FULLSCREEN)) {
+        g_video.fullscreen=v;
+        ac_menu_fullscreen(v);
+    }''')
         change('Choose how OpenGL scales original movies.',
                'Choose how Unity scales original movies with Smooth scaling enabled.')
-        change('int cb_set(void *,', (project/'Bridge/menu-display.inc').read_text()+'int cb_set(void *,')
-        change('if (!rc && netplay())', 'if (rc) unity_display_change(item,v);\n        if (!rc && netplay())')
         change('g_host->request_exit(PSX_MENU_EXIT_TO_FRONTEND);', """
         // The visible hub belongs on Unity's display, outside Xvfb.
         const char* signal = std::getenv("AC1_RETURN_FILE");
@@ -473,12 +507,14 @@ static int ac_staging_slot(const StagingCacheEntry *entries, int count,
         # runtime digests. Neither adds a v11 section. Limit peer imports
         # to these release players, even when two titles share a digest.
         # Per entry point, ordered pairs of (Linux, Windows) for the legacy,
-        # model, radar, Arena meter and both boundary updates. GPU submission
-        # changed, but the v11 machine layout did not.
+        # model, radar, Arena meter, both boundary updates and depleted
+        # energy anchor, then the combined textured-triangle setup.
+        # Only GPU submission changed on this last step.
+        # The shared machine contract and v11 layout are unchanged.
         model_profiles = (
-            ('80011e6c', ('ceb7a4da', 'c2905d0b'), ('01fd9acd', '41c1fd7b'), ('9680ea78', 'c07b7434'), ('67d74aca', '581bbfe1'), ('2eed113f', '83eaaab9'), ('c2248196', 'b746ad35')),
-            ('80011e94', ('b79a1726', '53e540a1'), ('9e7fbbca', 'b6b393b8'), ('ac71c09f', '9c766b22'), ('46eae1fc', 'eb48e17a'), ('8ffbea9d', 'e500a549'), ('e7a0ca91', '0a2a1c64')),
-            ('80011d84', ('81739d13', '53e540a1'), ('a887647a', 'b6b393b8'), ('30a9da72', '9c766b22'), ('ea18db79', 'eb48e17a'), ('210dba0d', 'e500a549'), ('f5bee3df', '0a2a1c64')),
+            ('80011e6c', ('ceb7a4da', 'c2905d0b'), ('01fd9acd', '41c1fd7b'), ('9680ea78', 'c07b7434'), ('67d74aca', '581bbfe1'), ('2eed113f', '83eaaab9'), ('c2248196', 'b746ad35'), ('c4232d49', 'a9d4eb6f'), ('cc1bb563', 'a7701953')),
+            ('80011e94', ('b79a1726', '53e540a1'), ('9e7fbbca', 'b6b393b8'), ('ac71c09f', '9c766b22'), ('46eae1fc', 'eb48e17a'), ('8ffbea9d', 'e500a549'), ('e7a0ca91', '0a2a1c64'), ('bc8c1ea7', 'c2f8033c'), ('23055889', 'dd0c27f4')),
+            ('80011d84', ('81739d13', '53e540a1'), ('a887647a', 'b6b393b8'), ('30a9da72', '9c766b22'), ('ea18db79', 'eb48e17a'), ('210dba0d', 'e500a549'), ('f5bee3df', '0a2a1c64'), ('f832164a', 'c2f8033c'), ('c11df0da', 'dd0c27f4')),
         )
         # Parallel Windows prebuilds and strict Full setup change the compiler
         # fingerprint only. Never share DLLs across those compiler namespaces.
@@ -659,7 +695,7 @@ static int warm_vk_page(const GpuHdTextureImage* image) {
 }
 static int create_render_targets(void) {''')
         change('uint32_t *out_idx, uint32_t *out_frame) {',
-               'uint32_t *out_idx, uint32_t *out_frame) {\n    ac_preload_hd_pump(warm_vk_page);')
+               'uint32_t *out_idx, uint32_t *out_frame) {\n    if (unity) unity_window_size();\n    ac_preload_hd_pump(warm_vk_page);')
         change('spv_geo_tex_frag, spv_geo_tex_frag_size','unity_spv, sizeof unity_spv')
         change('} TexPush;', '    int region[4], mode;\n} TexPush;')
         change('BLIT_DESC_RING + 2','BLIT_DESC_RING + 3 + UNITY_HD_MAX')
@@ -672,7 +708,11 @@ static int create_render_targets(void) {''')
         pos=code.index('    vram_to(cb,',code.index('    mesh_push(s_tbase'))
         code=code[:pos]+'''    if (!hd_batch) img_to(cb,s_up_img,&s_up_layout,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 '''+code[pos:]
-        change('    TexPush tp = {0};','''    p_vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,s_pl_tex,1,1,&hd[hd_batch].set,0,NULL);
+        # This staged pipeline always uses both descriptor sets, including
+        # the fallback in slot zero. Bind the pair after the vertex buffer.
+        change('    p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pl_tex, 0, 1, &s_ds_tex, 0, NULL);\n', '')
+        change('    TexPush tp = {0};','''    const VkDescriptorSet sets[] = {s_ds_tex, hd[hd_batch].set};
+    p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pl_tex, 0, 2, sets, 0, NULL);
     TexPush tp = {0};
     tp.mode=hd_mode; memcpy(tp.region,hd_rect,sizeof hd_rect);''')
         native_triangle = '    tex_triangle_begin(semi, s_texfilter, lod, twx, twy, tox, toy);'
@@ -752,7 +792,8 @@ extern "C" { int ac_unity_disc_speed=1; }''')
         change('int sdl_event(const void *p) {',(project/'Bridge/menu-stream.inc').read_text()+'\nint sdl_event(const void *p) {')
         change('    if (open && AcVs::page', '    UnityUiEvent close_after_event{ui};\n    if (open && AcVs::page')
         change('if (!ui || !recomp_runtime_ui_is_open(ui) || w <= 0 || h <= 0) return;', '''if (!ui || !recomp_runtime_ui_is_open(ui) || w <= 0 || h <= 0) { unity_ui_close(); return; }
-    UnityUiEvent close_after_draw{ui};''')
+    UnityUiEvent close_after_draw{ui};
+    if (unity_ui_dir()) ac_menu_viewport(&w,&h);''')
         change('    ImGui::Render();','''    ImGui::Render();
     if (unity_ui_publish(io)) {
 #ifdef PSX_HAVE_VULKAN
@@ -767,7 +808,10 @@ extern "C" { int ac_unity_disc_speed=1; }''')
         change('case SDLK_ESCAPE: case SDLK_BACKSPACE:', 'case SDLK_Q: case SDLK_ESCAPE: case SDLK_BACKSPACE:')
         change('32.0f))','48.0f))')
         change('font->Scale = 0.5f;', 'font->Scale = 1.f/3.f;')
-        change('), 0.85f, 4.0f);', '), 0.90f, 4.0f);')
+        change('const float scale = std::clamp(std::min(w / 960.0f, h / 720.0f), 0.85f, 4.0f);',
+               '''float scale = std::clamp(std::min(w / 960.0f, h / 720.0f), 0.90f, 4.0f);
+    // Preserve enough logical room for navigation in a small physical window.
+    if (unity_ui_dir()) scale=std::min(scale,std::min(w/480.0f,h/270.0f));''')
     
     if src.name=='main.cpp':
         if not windows:
@@ -919,6 +963,27 @@ static void unity_mission_entry();
 static void ac_preload_step(const CPUState* cpu, uint32_t pc) {''')
         # Menu returns and US 1.1 campaign captions are display-only.
         # Neither acquires a reader serial or enters the mission barrier.
+        if not windows:
+            mounted='static uint64_t ac_master_mount=0;'
+            change(mounted,mounted+'''
+#if defined(__linux__) && defined(PSX_MASTER_WAIT) && defined(PSX_COMBAT_WAIT) && defined(PSX_HAVE_VULKAN) && defined(PSX_NO_DEBUG_TOOLS)
+// Match a live Disc 1 Arena bout only. A tray event or restore can leave an
+// old frame on screen, so require the current reader epoch and layout.
+static bool ac_moa_copy_turbo = false;
+extern "C" int ac_moa_draws_combat(void) {
+    if (!ac_moa_copy_turbo) return 0;
+    if (ac_preload_revision!=AcPreload::Combat::moa1 || !ac_master_mount ||
+        ac_master_mount!=AcPreload::mountEpoch() ||
+        ac_preload_revision!=AcPreload::mountedRevision() || !g_psx_ram ||
+        sio1_link_active || psx_netplay_active() || AcPreload::loadingStatus()) return 0;
+    using Session=AcHardLock::Session;
+    const auto& arena=AcHardLock::moa_arena;
+    return g_psx_ram[0x3ea7c]==1 && g_psx_ram[0x4ac50]==255 &&
+           Session::overlay_valid(arena,g_psx_ram) && Session::is_p1_active(arena,g_psx_ram) &&
+           Session::can_lock_now(arena,g_psx_ram);
+}
+#endif
+''')
         revision='static unsigned ac_preload_revision = 0;'
         change(revision,revision+'\n'+(project/'Bridge/return.inc').read_text() + '''
 #ifdef AC1_FMV_WINDOW
@@ -1227,7 +1292,7 @@ int memcard_write_sector(int card, int sector, const uint8_t* buf) {""")
             g_psx_ram && !sio1_link_active && !psx_netplay_active()) {
             for (int i=0;i<ac_hard_lock.profile->count;++i) {
                 const auto& l=*ac_hard_lock.profile->layouts[i];
-                if (AcHardLock::Session::overlay_valid(l,g_psx_ram) &&
+                if (AcHardLock::Session::control_overlay_valid(l,g_psx_ram) &&
                     AcHardLock::Session::is_p1_active(l,g_psx_ram) &&
                     (!l.replay_flag || !g_psx_ram[l.replay_flag]) &&
                     AcHardLock::Session::u16(g_psx_ram,l.actor_base+l.off.actor_ap)) {
@@ -1281,13 +1346,81 @@ int memcard_write_sector(int card, int sector, const uint8_t* buf) {""")
                       (ev.button.button==SDL_BUTTON_MIDDLE && g_player_mouse_middle_action==13)) :
                      ev.button.button==SDL_BUTTON_MIDDLE) &&""")
         change('static bool host_hotkey_input_focused(void) {','static bool host_hotkey_input_focused(void) {\n    if(ac_io) return ac_active;')
-        change('    sdl_window = SDL_CreateWindow(', '''    ac_attach();
-    if (ac_io) {
+        # Unity owns the visible window. Remember its mode even when a hidden
+        # worker or gamescope would force SDL into a different mode. The native
+        # player keeps its original startup, hotkeys and fullscreen handling.
+        change('    if (g_hidden_window) {\n        win_flags &=',
+               '    ac_attach();\n    if (!ac_io && g_hidden_window) {\n        win_flags &=')
+        change('if (force_no_launcher) g_fullscreen = 1;',
+               'if (force_no_launcher && !std::getenv("AC1_UNITY_RENDER_CHILD")) g_fullscreen = 1;')
+        change('    sdl_window = SDL_CreateWindow(', '''    if (ac_io) {
         win_flags=SDL_WINDOW_HIDDEN | (win_flags & (SDL_WINDOW_OPENGL | SDL_WINDOW_VULKAN));
         game_w=AC1_WIDTH; game_h=AC1_HEIGHT;
-        g_fullscreen=0;
+        if (g_video_win_w <= 0) g_video_win_w=1280;
     }
     sdl_window = SDL_CreateWindow(''')
+        change('if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, g_fullscreen)',
+               'if (!ac_io && psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, g_fullscreen)')
+        change('host_keymap_match_event(HOST_KEYMAP_FULLSCREEN,',
+               '!ac_io && host_keymap_match_event(HOST_KEYMAP_FULLSCREEN,')
+        change('v->fullscreen = s_window_fullscreen.mode;',
+               'v->fullscreen = ac_io ? g_fullscreen : s_window_fullscreen.mode;')
+        change('    if ((m & PSX_VIDEO_LIVE_FULLSCREEN) &&', '''    if (ac_io && (m & PSX_VIDEO_LIVE_FULLSCREEN)) {
+        g_fullscreen = next->fullscreen;
+    } else if ((m & PSX_VIDEO_LIVE_FULLSCREEN) &&''')
+        change('v.fullscreen = ls.fullscreen ? (v.fullscreen ? v.fullscreen : 1) : 0;',
+               'v.fullscreen = ac_io ? ls.fullscreen : (ls.fullscreen ? (v.fullscreen ? v.fullscreen : 1) : 0);')
+        # Publish accepted output changes from the session host so both menus
+        # share one sidecar. The Unity channel alone resizes the GL drawable.
+        anchor='#include "unity_live.inc"'
+        change(anchor,anchor+'\n'+(project/'Bridge/menu-display.inc').read_text())
+        change('        live_setting(setting).pending = value;',
+               '        live_setting(setting).pending = value;\n        unity_display_change(setting, value);')
+        change('        g_ovl_sess_scale = value;',
+               '        g_ovl_sess_scale = value;\n        unity_display_change(setting, value);')
+        change('PSX_MENU_SESSION_WINDOW_SCALE: return sdl_window && s_window_fullscreen.mode == 0;',
+               'PSX_MENU_SESSION_WINDOW_SCALE: return sdl_window && (ac_io || s_window_fullscreen.mode == 0);')
+        change('        if (sdl_window && s_window_fullscreen.mode == 0) {\n            const int w = scale * 320;',
+               '''        if (ac_io) {
+            g_video_win_w = scale * 320;
+        } else if (sdl_window && s_window_fullscreen.mode == 0) {
+            const int w = scale * 320;''')
+        # The shared framebuffer fallback is used when the GL/Vulkan provider
+        # is absent. Show the same pixel dimensions as the main provider.
+        change('        *value_out = std::max(1, std::min(4, (runtime_menu_window_width() + 160) / 320));',
+               '''        {
+            int w=0,h=0;
+            ac_menu_display(&w,&h);
+            int step=psx_runtime_menu_output_choices(g_video_aspect_num,g_video_aspect_den,w,h);
+            *value_out=step ? step : std::clamp((runtime_menu_window_width()+160)/320,1,8);
+        }''')
+        change('*value_out = s_window_fullscreen.mode;',
+               '''{
+            const int live=ac_menu_display(nullptr,nullptr);
+            *value_out = live>=0 ? live : ac_io ? g_fullscreen : s_window_fullscreen.mode;
+        }''')
+        change('        if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, value)',
+               '''        if (ac_io) {
+            PsxHostVideoSettings video{};
+            psx_video_current(&video);
+            video.fullscreen = value;
+            ac_menu_fullscreen(value);
+            psx_video_apply_live(&video);
+            return 1;
+        }
+        if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, value)''')
+        change('if (!sdl_window || s_window_fullscreen.mode != 0 || value < 1 || value > 4)',
+               'if (!sdl_window || (!ac_io && s_window_fullscreen.mode != 0) || value < 1 || value > 8)')
+        change('        const int w = value * 320;\n        SDL_SetWindowSize(',
+               '''        const int w = value * 320;
+        if (ac_io) {
+            g_video_win_w = w;
+            unity_display_change(PSX_MENU_SESSION_WINDOW_SCALE, value);
+            return 1;
+        }
+        SDL_SetWindowSize(''')
+        change('if (setting == PSX_MENU_SETTING_WINDOW_SCALE) return s_window_fullscreen.mode == 0;',
+               'if (setting == PSX_MENU_SETTING_WINDOW_SCALE) return ac_io || s_window_fullscreen.mode == 0;')
         change('    psx_video_telemetry_present(SDL_RenderPresent(renderer)', '    ac_software(renderer);\n    psx_video_telemetry_present(SDL_RenderPresent(renderer)')
         entry='int main(int argc, char** argv) {'
         change(entry, (project/'entry.inc').read_text())

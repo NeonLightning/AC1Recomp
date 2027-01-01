@@ -1,13 +1,21 @@
-# Link VS for Armored Core on Linux and Wine
+# Link VS
+
+Both players need a generated game and a local US disc. In this build, choose the same game on both ends. Use matching revisions or discs for a tested pairing.
+
+| Game | Disc selection |
+| --- | --- |
+| Armored Core | US 1.0 or 1.1 |
+| Project Phantasma | US |
+| Master of Arena | Disc 1 or Disc 2. Use **Game → Start with** before connecting. |
+
+Run **Set Up** for the selected title after updating. Unity presents both OpenGL and Vulkan sessions when the player is installed. Native Windows gameplay has yet to be verified.
 
 ## Connect from the game
 
-Link VS supports Armored Core US 1.0 and 1.1. The Unity preview uses the native game presenter for Link VS with either Vulkan or OpenGL.
-
-On both PCs, start Armored Core US 1.0 or 1.1 with OpenGL or Vulkan and choose **VS Mode (Link)** at the title screen. Use **Assemble** if needed, then select **VS Start** to open the connection menu. No launcher needs to stay open.
+Start the selected game on each PC. Choose **VS Mode (Link)** on the title screen, finish any assembly changes and highlight **VS Start**. Confirm to open the connection panel.
 
 - Choose **Host**, confirm the port and select **Serve**. Share the LAN address and TCP port with your opponent.
-- Choose **Client** to open the on-screen keypad. Enter the host IPv4 address, choose **OK**, match the port and select **Connect**. Use **Start** or **Enter** to finish editing a field.
+- Choose **Client** to open the on-screen keypad. Type the host IPv4 address or use the keypad, choose **OK**, match the port and select **Connect**. Use **Start** or **Enter** to finish editing a field.
 - Both games continue automatically once connected. Choose **Cancel** or press **B / Esc** on the role selection or waiting screen to return to the VS menu without starting. Select **VS Start** again to retry.
 - During a match, use **Link VS → Connection → Disconnect** to end the link. The match continues while the menu is open. Disconnecting may show the game’s communication error screen before it returns to the title.
 
@@ -15,9 +23,7 @@ Use a trusted network. The in-game host listens on TCP port 9418 by default, dis
 
 ## Connect from the launcher
 
-Complete setup for Armored Core on both PCs first. Starting with 0.2.6, the Windows ZIP and Linux AppImage include the build tools. For a Windows ZIP under Wine, run `bash runtime/Launcher-Wine.sh` from the extracted folder. Open the main launcher and choose **Link VS**. Check your controller and mod selections before starting the session.
-
-For a source build, run `./scripts/Launcher.sh` for Linux or `./scripts/Launcher-Wine.sh` for the Windows build under Wine on each PC. Choose Armored Core, check the disc in **Game**, then select **Link VS**.
+Select the game and its disc, then open **Link VS**. Check **Controls → Scheme** before starting. Each game uses the executable generated for that title. The launcher completes the connection before launching the game, so **VS Start** goes straight into the match.
 
 1. Choose **Host** to see LAN addresses. For internet play, **Look up WAN IP** requests your public IPv4 address from api.ipify.org. LAN and same-PC play work offline.
 2. Pick a TCP port (default 9418, range 1–65535) and click **Serve**. Share the IP and port with the other player.
@@ -33,7 +39,11 @@ independent selections while running and share the saved launcher defaults.
 
 The host accepts one compatible peer on all IPv4 interfaces. The handshake identifies the protocol, with no authentication or encryption. Use a trusted network. The public IP lookup does not test reachability. Internet play depends on routing, firewall rules, NAT and latency. The launcher does not change those settings.
 
-Host and client use the main memory card folder selected in System. Close single-player first. When two local Link VS sessions use that folder, the second saves to a fresh copy in its own `card-copies/session-*/` folder. Existing role-specific saves remain untouched. Each role keeps settings and a game.log in `link/host/` or `link/client/` beside the game executable. The launcher stores the port in `launcher.ini`. Source builds run directly from `build/linux/` and `build/windows/`. Set `PSX_SIO1_TRACE=1` for detailed logs. Set `AC1_LINK_BIND=127.0.0.1` to restrict Serve to this computer. Run `python3 scripts/test_link_network.py` to test packet handling without launching a game.
+## Cards and profiles
+
+Close single-player first. Both launcher roles use the memory cards selected in **System**. A second local session that uses the same folder gets a fresh card copy under `card-copies/session-*/`. Each game has its own host and client settings. AC1 retains `link/host/` and `link/client/`. The sequels use `link/<game-id>/host/` and `link/<game-id>/client/` inside the runtime folder.
+
+Avoid pausing, fast-forwarding, rewinding or loading a snapshot on just one system. Savestates do not capture the other player's side of the cable.
 
 ## Two Wine windows on one PC
 
@@ -57,32 +67,22 @@ wine reg add 'HKCU\Software\Wine\AppDefaults\ArmoredCoreLauncher.exe\X11 Driver'
 wine reg add 'HKCU\Software\Wine\AppDefaults\AC1.exe\X11 Driver' /v UseEGL /d N /f
 ```
 
-To rebuild locally on CachyOS, run `./scripts/build_wine.sh` from this checkout
-after generating the US game sources. It uses CMake, Ninja, MinGW-w64 and
-Python 3, and downloads the pinned Windows Python runtime if missing.
-Keep the checkout intact. The Windows launcher uses the link scripts in this tree.
 
-## Two native Linux windows on one PC
+## Two windows from a Linux checkout
 
-Run `./scripts/Link-VS.sh` from the Linux checkout. This starts two AC1 windows.
-Player 1 uses the main cards and player 2 starts with a copy. The two windows keep separate settings and logs under
-`.cache/link/player1/` and `.cache/link/player2/`. Closing one game ends the pair.
+Generate the selected game first. Each command starts two local copies with a private socket and no listening port.
 
-1. At each title screen press Start (Return), select **VS Mode (Link)** and confirm.
-2. Select **VS Start** on both consoles (X on the keyboard). If the handshake times out, re-enter VS Mode on both.
-3. Use the first and second SDL gamepads in enumeration order. With one pad, keep the second window focused for keyboard control. Keyboard input follows focus.
+```bash
+./scripts/Link-VS.sh
+./scripts/Link-VS.sh --game project-phantasma
+./scripts/Link-VS.sh --game master-of-arena --disc-index 1
+./scripts/Link-VS.sh --game master-of-arena --disc-index 2
+```
 
-Run `./scripts/Link-VS.sh --trace` for detailed serial traffic in each player's `game.log`.
-Use `--disc "/path/to/Armored Core.cue"` to change the disc for both consoles.
+Use `--disc "/path/to/game.cue"` to override the image for both seats. At both titles choose **VS Mode (Link) → VS Start**. Player 1 uses the main cards, and player 2 starts with a copy. The first and second SDL controllers are assigned in order. The keyboard follows focus. Closing one game ends the pair.
 
-## Developer notes
+## Troubleshooting
 
-The local two-window developer script requires a private AC1 build with locally generated game
-code and a matching US disc. Rebuild on Linux with `./scripts/build.sh linux`.
-The Linux Link-VS.sh script refreshes both copies of the executable on each run. It uses an
-inherited Unix socket pair with no listening port. SIO1 exchanges control lines
-and bytes with an eight-byte receive FIFO and IRQ8. Serial timing is approximate.
-The standalone game launched without a socket keeps its original disconnected port.
-
-Avoid pausing, fast-forwarding, rewinding or restoring one console during a match.
-Link state is outside the individual game snapshots. Link VS is supported by the original Armored Core title. It does not require recomp-net.
+- If connection fails, check the title, host address, port and builds on both ends. The cable rejects a peer running a different game. If the match times out, re-enter VS Mode on both sides and confirm together.
+- For same-PC launcher tests, set `AC1_LINK_BIND=127.0.0.1` to limit the host to this machine. Use `--trace` with the local script or set `PSX_SIO1_TRACE=1` for a detailed serial log.
+- In each role folder, check `logs/unity-game.log` for the game, `logs/unity-player.log` for presentation and `game.log` for startup or native mode. Use `python3 scripts/test_link_network.py` for the disc-free helper tests.

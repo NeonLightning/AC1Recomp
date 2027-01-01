@@ -3844,6 +3844,12 @@ const PSXRecompV4::ModPackage* PSXRecompV4::mod_runtime_active_owner(std::string
     return s.manager.selected_package(s.current_plugin->package_id);
 }
 
+int PSXRecompV4::mod_runtime_active_priority() {
+    const auto& s = state();
+    if (!s.activating || !s.initialized || !s.plan.ok || !s.current_plugin) return 0;
+    return s.current_plugin->priority;
+}
+
 extern "C" int psx_mod_current_option_value(const char* option_id,
                                              char* out, uint32_t out_size) {
     using namespace PSXRecompV4;

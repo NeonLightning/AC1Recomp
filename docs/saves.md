@@ -17,6 +17,8 @@ In each standalone launcher check **System → Memory card folder**. A custom se
 
 On Linux, use `$XDG_CONFIG_HOME` in place of `~/.config` when set. A versioned AppImage can create a new folder after an update. Check the active folder in the launcher before copying anything.
 
+For [Link VS](../LINK-VS.md#cards-and-profiles) on one PC, the first launcher uses the selected card folder. When the other seat selects that same folder, it gets a separate copy. Changes to the copy stay in its session folder.
+
 ## Import a copy
 
 1. Finish setup for the same game in the new installation. Locate both save folders, close both players and launchers, then back up each folder separately.

@@ -46,6 +46,18 @@ HUD_EXECUTION = "e7a0ca91e7ce2ff11bb8deafbf90d96b4fca7d8b0e5e6adf543a98b7613313c
 HUD_MANIFEST = "7ee585e8f1676c95ccaea5bff8556c96aeee96ca40434a722b6a7c16a71dbf09"
 WINDOWS_HUD_EXECUTION = "0a2a1c64bb7f6a209eb6e9ed72246091b96ad492e2a3dc4482cc7cc38d93dc66"
 WINDOWS_HUD_MANIFEST = "1576abf85848240e59e2ffbc696f7a820189786619ff1cbcdbf7051362cda286"
+# Moving the translucent energy gauge changes only GPU submission.
+# The same combat/CD plan applies to these exact player manifests.
+ENERGY_EXECUTION = "bc8c1ea73b524af3432f4c806f8901bc5669df2979d7adf7e40bd1abf5413433"
+ENERGY_MANIFEST = "e888b28355c458d173b3d0d15a1250e2d3cb70c2e2cf74106206d890e126fa76"
+WINDOWS_ENERGY_EXECUTION = "c2f8033c2ea3e953c07952747d194fedaca21b4a35c2ca47bec038e82fab581b"
+WINDOWS_ENERGY_MANIFEST = "af75fbb93905af473b33737721c6634363374124afd0d0a8769663c556133b29"
+# Stock GPU submission now batches descriptor binds and projection resets.
+# Only the reviewed renderer changed. Retain both compiler and full manifest checks.
+BATCH_EXECUTION = "23055889347ce3b2085e462b827660044727fcd6512f9d8d5c9cb49f5797a145"
+BATCH_MANIFEST = "c72193e87fd6856d6c2a97b8d0053a084e7fd5a80bbf57b979a3fac62e84b717"
+WINDOWS_BATCH_EXECUTION = "dd0c27f49dcf322b0a5fececacdbfe2ee3150762089f0694ee52d567f9b7616f"
+WINDOWS_BATCH_MANIFEST = "91385ce11dc1e9f8a46adb865bd0025b77caaa3f6ec2e083d23b2013c28085b3"
 CACHE_TAG = "cg18_b6d419d7_gcc15c8ed0_f2"
 MAPS = (52, 55, 56, 57, 60, 61, 62, 64, 65, 66, 67, 68, 71)
 # Zero is A.C. Test. Story IDs are one-based. Arena IDs follow map order.
@@ -101,10 +113,14 @@ def verify_player(manifest, folder, flavor, cps):
         canonical = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")
         if sys.platform == "win32":
             reviewed = ((WINDOWS_EXECUTION, WINDOWS_MANIFEST),
-                        (WINDOWS_HUD_EXECUTION, WINDOWS_HUD_MANIFEST))
+                        (WINDOWS_HUD_EXECUTION, WINDOWS_HUD_MANIFEST),
+                        (WINDOWS_ENERGY_EXECUTION, WINDOWS_ENERGY_MANIFEST),
+                        (WINDOWS_BATCH_EXECUTION, WINDOWS_BATCH_MANIFEST))
         else:
             reviewed = ((OPENING_EXECUTION, OPENING_MANIFEST), (MODEL_EXECUTION, MODEL_MANIFEST),
-                        (HUD_EXECUTION, HUD_MANIFEST))
+                        (HUD_EXECUTION, HUD_MANIFEST),
+                        (ENERGY_EXECUTION, ENERGY_MANIFEST),
+                        (BATCH_EXECUTION, BATCH_MANIFEST))
         require((identity, hashlib.sha256(canonical).hexdigest()) in reviewed,
                 "Unverified Project Phantasma player manifest")
     require(isinstance(data, dict) and data.get("schema") == 1 and data.get("profile") == "ENHANCED"

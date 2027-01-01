@@ -117,6 +117,7 @@ static const LauncherI18nEntry kItalian[] = {
     {"ROM PATCH", "PATCH ROM"},
     {"Window scale", "Scala finestra"},
     {"Window size", "Dimensione finestra"},
+    {"Window/Output", "Finestra/Uscita"},
     {"Fullscreen", "Schermo intero"},
     {"Screen layout", "Layout schermo"},
     {"Integer scaling", "Scala intera"},

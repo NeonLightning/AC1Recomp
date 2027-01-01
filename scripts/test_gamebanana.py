@@ -147,6 +147,7 @@ class LocalTests(unittest.TestCase):
         source = self.root / "patches"
         source.mkdir()
         images = {
+            "detaila-texupload-C16-1AAABBBBCCCCDDDD-320x240-0-0-320x240.png": png,
             "detail-texpage-P4-0123456789ABCDEF-0123456789abcdef-64x256-4-2-8x2-P0-15.png": png,
             "detail-texupload-STP8-0000000000000001-0000000000000002-8x3-2-1-14x2-P0-255.PNG": png,
             "detail-texupload-C16-abcdabcdabcdabcd-32x18-1-0-31x18.png": png,
@@ -171,6 +172,21 @@ class LocalTests(unittest.TestCase):
                     gb.install(path.read_bytes(), mods, PP if serial == AC else AC)
                 self.assertEqual(gb.install(path.read_bytes(), mods, serial), "Detail")
                 self.assertEqual(contents(mods / "local.detail/textures" / disc), images)
+
+    def test_rgba_detail_keys(self):
+        key = "texupload-P8-AAAAAAAAAAAAAAAA-BBBBBBBBBBBBBBBB-32x4-0-0-64x4-P0-255.png"
+        rgba = "detaila-" + key
+        self.assertEqual(gb.texture_key(key), gb.texture_key(rgba))
+        for alias in (key, "detail-" + key, rgba):
+            seen = {}
+            self.assertTrue(gb.register_texture(seen, "disc1", rgba))
+            self.assertTrue(gb.register_texture(seen, "disc2", alias))
+            with self.assertRaises(gb.Problem):
+                gb.register_texture(seen, "disc1", alias)
+        for invalid in ("DETAILA-" + key, "detail-" + rgba, rgba[:-3] + "jpg",
+                        rgba.replace("-P0-", "-P1-"), rgba.replace("0-0-64", "0-0-65")):
+            with self.assertRaises(gb.Problem):
+                gb.register_texture({}, "disc1", invalid)
 
     def test_invalid_detail(self):
         files = self.make_media("textures", "project-phantasma")

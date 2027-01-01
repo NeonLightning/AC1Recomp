@@ -15,15 +15,21 @@ pp = cache.pp_planner()
 
 
 class CombatPlayerIdentities(unittest.TestCase):
-    def test_wide_hud_players_have_separate_platform_and_manifest_guards(self):
+    def test_gpu_players_have_separate_platform_and_manifest_guards(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             path = root / "player.execution.json"
-            for serial, linux_id in ((cache.PP_SERIAL, "e7a0ca91"), (cache.MOA_SERIAL, "f5bee3df")):
+            for serial, linux_id, energy_id, batch_id in (
+                    (cache.PP_SERIAL, "e7a0ca91", "bc8c1ea7", "23055889"),
+                    (cache.MOA_SERIAL, "f5bee3df", "f832164a", "c11df0da")):
                 planner = cache.compiler_planner(serial)
                 for platform, arch, stem, prefix in (
                         ("linux", "linux-x64", "HUD", linux_id),
-                        ("win32", "win-x64", "WINDOWS_HUD", "0a2a1c64")):
+                        ("win32", "win-x64", "WINDOWS_HUD", "0a2a1c64"),
+                        ("linux", "linux-x64", "ENERGY", energy_id),
+                        ("win32", "win-x64", "WINDOWS_ENERGY", "c2f8033c"),
+                        ("linux", "linux-x64", "BATCH", batch_id),
+                        ("win32", "win-x64", "WINDOWS_BATCH", "dd0c27f4")):
                     folder = root / serial / "gcc" / arch / planner.CACHE_TAG
                     identity = getattr(planner, stem + "_EXECUTION")
                     self.assertTrue(identity.startswith(prefix))

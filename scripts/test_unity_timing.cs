@@ -29,6 +29,8 @@ namespace UnityEngine {
 
 class AC1Session {
     public const int Width=960, Height=540;
+    public static bool WindowValid(int w,int h) =>
+        w>=64 && h>=64 && w<=8192 && h<=8192 && w*h<=7680*4320;
     public static double Clock;
     public double FrameArrival;
     public int TakeOverwritten() { return 0; }

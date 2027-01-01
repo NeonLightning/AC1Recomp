@@ -36,6 +36,8 @@ Apply changes with **Sync settings to games** in the main launcher or **Save set
 
 Press **Esc** or **Guide**. Move with the arrows, D-pad or left stick. **Enter / A** opens a submenu or selects an item. **Esc / B** goes back. Use **System** for states and quitting, **Playback** for fast-forward and rewind, and **Disc** for Master of Arena swaps. Set lasting defaults in the launcher.
 
+For [Link VS](../LINK-VS.md), confirm **VS Start** to choose a role. The panel accepts an IPv4 address from the keyboard or the on-screen keypad. Press **Esc** or **B** to back out. During a connected match the menu leaves play running for both players.
+
 | Shortcut | Action |
 | --- | --- |
 | Tab / F9 | Hold / toggle fast-forward |

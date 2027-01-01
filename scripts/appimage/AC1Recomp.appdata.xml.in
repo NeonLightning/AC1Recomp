@@ -9,7 +9,7 @@
     or Master of Arena. The launcher builds each game locally with the included
     offline tools. Game discs are required and are supplied by the player.</p>
     <p>Configure controllers, choose OpenGL or Vulkan and manage shared memory
-    cards. Armored Core also supports two-player Link VS over a network.</p>
+    cards. All three games support two-player Link VS over a network.</p>
   </description>
   <launchable type="desktop-id">io.github.neonlightning.ac1recomp.desktop</launchable>
   <categories><category>Game</category><category>ActionGame</category></categories>

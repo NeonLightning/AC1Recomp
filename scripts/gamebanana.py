@@ -43,7 +43,8 @@ SECTOR = r"(?:0|[1-9][0-9]{0,5})"
 TEXTURE_KEY = (r"tex(upload|page)-(ST)?(C16|P[48])-([a-fA-F0-9]{16})-(?:([a-fA-F0-9]{16})-)?"
                r"(\d+)x(\d+)-(\d+)-(\d+)-(\d+)x(\d+)(?:-P(\d+)-(\d+))?")
 IMAGE = re.compile(TEXTURE_KEY + r"\.(?:png|jpe?g|webp)", re.ASCII | re.I)
-DETAIL_IMAGE = re.compile("detail-" + TEXTURE_KEY + r"\.(?i:png)", re.ASCII)
+DETAIL_PREFIXES = ("detail-", "detaila-")
+DETAIL_IMAGE = re.compile("detaila?-" + TEXTURE_KEY + r"\.(?i:png)", re.ASCII)
 ALLOWED = {".toml", ".glb", ".json", ".txt", ".md", ".png", ".jpg", ".jpeg"}
 DEVICE = re.compile(r"(?:aux|con|nul|prn|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(?:\.|$)", re.I)
 
@@ -85,7 +86,7 @@ class StoreRedirects(urllib.request.HTTPRedirectHandler):
 
 def fetch(url, limit, output=None, progress=False):
     check_url(url)
-    headers = {"User-Agent": "AC1Recomp/0.4.5 (+https://github.com/NeonLightning/AC1Recomp)"}
+    headers = {"User-Agent": "AC1Recomp/0.4.6 (+https://github.com/NeonLightning/AC1Recomp)"}
     offset = output.tell() if output is not None else 0
     if offset:
         require(0 < offset < limit, "Download size does not match the listing.")
@@ -378,7 +379,7 @@ def read_json(zipped, entry, limit):
 
 def texture_key(name):
     """Return a normalized native key, so zero-padded crops still identify the same texture."""
-    detail = name.startswith("detail-")
+    detail = name.startswith(DETAIL_PREFIXES)
     if detail and not component(name):
         return None
     match = (DETAIL_IMAGE if detail else IMAGE).fullmatch(name)
@@ -413,12 +414,12 @@ def register_texture(seen, disc, name):
     """Recognize a texture and reject ambiguous detail selectors within one disc."""
     key = texture_key(name)
     if key is None:
-        if re.match(r"(?:detail-)+tex(?:page|upload)-", name, re.I | re.ASCII):
-            raise Problem("Use detail- with a PNG dump name. Indexed patches need a palette hash "
+        if re.match(r"(?:detaila?-)+tex(?:page|upload)-", name, re.I | re.ASCII):
+            raise Problem("Use detail- or detaila- with a PNG dump name. Indexed patches need a palette hash "
                           "covering P0 through the highest used color.")
         return False
     # Retain legacy full-image handling in both the importer and the packer.
-    detail = name.startswith("detail-")
+    detail = name.startswith(DETAIL_PREFIXES)
     if (disc, key) in seen:
         require(not (detail or seen[disc, key]), "Use one image or detail patch per texture key and disc.")
     seen[disc, key] = detail

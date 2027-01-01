@@ -3,6 +3,11 @@
 #include "config_loader.h"
 #include "player_settings.h"
 #include <iomanip>
+#ifdef _WIN32
+#include <cerrno>
+#include <chrono>
+#include <thread>
+#endif
 
 #include <unordered_set>
 #include <algorithm>
@@ -3678,6 +3683,15 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
         fs::create_directories(path.parent_path(), ec);  // best-effort
 
     std::ofstream f(path, std::ios::trunc);
+#ifdef _WIN32
+    // A live presentation reader briefly denies writes while taking a
+    // settings snapshot. Retry only an unopened stream, never a partial save.
+    for (int i = 0; !f.is_open() && errno == EACCES && i < 3; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        f.clear();
+        f.open(path, std::ios::trunc);
+    }
+#endif
     if (!f.is_open()) return false;
 
     // Windows paths use forward slashes so separators need no TOML escaping.

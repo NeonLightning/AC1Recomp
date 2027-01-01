@@ -30,9 +30,9 @@ inline bool combat_scene(const AcHardLock::Layout& scene, const uint8_t* ram, ui
         controller = 0x88364;
         mode = 0x278;
         break;
-    case 0x86e30:
-        controller = 0x889f8;
-        mode = 0x278;
+    case AcHardLock::moa_arena.controller_pc:
+        controller = AcHardLock::moa_arena_alt_controller;
+        mode = AcHardLock::moa_arena_movement;
         break;
     default:
         return false;

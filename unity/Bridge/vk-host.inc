@@ -6,6 +6,17 @@ static int ac_host_enabled;
 static VkDeviceSize ac_host_alignment;
 static VkBuffer ac_host_buffer;
 static VkDeviceMemory ac_host_memory;
+// Extended windows have two independently imported, page-aligned regions.
+// Only the active prefix is pinned, even on a small window on an 8K display.
+typedef struct { VkBuffer buf; VkDeviceMemory mem; } AcHostRange;
+static AcHostRange ac_window_range[2];
+static void ac_free_ranges(AcHostRange ranges[2]) {
+    for (int i=0;i<2;i++) {
+        if (ranges[i].buf) p_vkDestroyBuffer(s_dev,ranges[i].buf,NULL);
+        if (ranges[i].mem) p_vkFreeMemory(s_dev,ranges[i].mem,NULL);
+        ranges[i]=(AcHostRange){0};
+    }
+}
 
 static int ac_host_requested(void) {
     const char* mode=getenv("AC1_VK_HOST");
@@ -62,16 +73,16 @@ static int ac_host_supported(void) {
 
 static void ac_host_release(void) {
     // The importer never calls vkMapMemory, so it skips staging_destroy.
+    ac_free_ranges(ac_window_range);
     if (ac_host_buffer) p_vkDestroyBuffer(s_dev,ac_host_buffer,NULL);
     if (ac_host_memory) p_vkFreeMemory(s_dev,ac_host_memory,NULL);
     ac_host_buffer=VK_NULL_HANDLE;
     ac_host_memory=VK_NULL_HANDLE;
 }
 
-// Allocate only an aligned prefix of this verified channel. Although the
-// final page also contains metadata, the buffer ends before the state word.
-static int ac_host_import(AC1Frames* frames) {
-    if (!frames || ac_host_buffer || ac_host_memory ||
+static int ac_host_range(void *frames,VkDeviceSize bytes,VkDeviceSize capacity,
+                         VkBuffer *buffer,VkDeviceMemory *memory) {
+    if (!frames || !bytes || bytes>capacity || *buffer || *memory ||
         !ac_host_enabled || !ac_host_alignment ||
         ((uintptr_t)frames & (ac_host_alignment-1))) return 0;
     PFN_vkGetMemoryHostPointerPropertiesEXT query=(PFN_vkGetMemoryHostPointerPropertiesEXT)
@@ -86,7 +97,7 @@ static int ac_host_import(AC1Frames* frames) {
     VkBufferCreateInfo desc={VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     desc.pNext=&external;
     desc.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    desc.size=sizeof(frames->pixels);
+    desc.size=bytes;
     desc.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
     VkBuffer buf=VK_NULL_HANDLE;
     if (p_vkCreateBuffer(s_dev,&desc,NULL,&buf)!=VK_SUCCESS) return 0;
@@ -97,8 +108,8 @@ static int ac_host_import(AC1Frames* frames) {
     uint32_t index=find_mem_type(types,flags|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     if (index==UINT32_MAX) index=find_mem_type(types,flags);
     const VkDeviceSize mask=ac_host_alignment-1;
-    if (index==UINT32_MAX || req.size<desc.size || req.size>sizeof(*frames) ||
-        ac_host_alignment>sizeof(*frames) || ((req.size+mask)&~mask)>sizeof(*frames)) {
+    if (index==UINT32_MAX || req.size<desc.size || req.size>capacity ||
+        ac_host_alignment>capacity || ((req.size+mask)&~mask)>capacity) {
         p_vkDestroyBuffer(s_dev,buf,NULL);
         return 0;
     }
@@ -119,7 +130,13 @@ static int ac_host_import(AC1Frames* frames) {
         p_vkFreeMemory(s_dev,mem,NULL);
         return 0;
     }
-    ac_host_memory=mem;
-    ac_host_buffer=buf;
+    *memory=mem;
+    *buffer=buf;
     return 1;
+}
+
+// The original packed pair ends before the state word.
+static int ac_host_import(AC1Frames* frames) {
+    return ac_host_range(frames,sizeof(frames->pixels),sizeof(*frames),
+                         &ac_host_buffer,&ac_host_memory);
 }

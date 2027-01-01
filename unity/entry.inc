@@ -24,7 +24,10 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[i],"--no-launcher")) present=true;
         if (!strncmp(argv[i],"--headless",10) || !strcmp(argv[i],"--hidden-window") || !strcmp(argv[i],"--launcher")) skip=true;
     }
-    if (present && !skip && !getenv("PSX_SIO1_FD") && !getenv("PSX_SIO1_PORT") && !getenv("AC1_NATIVE") &&
+    // Staged Link roles have private settings and share the installed player.
+    // A standalone SIO harness with no player retains the native entry.
+    const bool cable=getenv("PSX_SIO1_FD") || getenv("PSX_SIO1_PORT");
+    if (present && !skip && (!cable || getenv("AC1_LINK_PLAYER")) && !getenv("AC1_NATIVE") &&
         !getenv("PSX_HEADLESS") && !getenv("AC1_UNITY_RENDER_CHILD")) {
         std::error_code ec;
         auto exe=ac_current_exe(ec);
@@ -32,19 +35,24 @@ int main(int argc, char** argv) {
             auto root=exe.parent_path();
             if (root.filename()=="build-release") root=root.parent_path();
 #ifdef _WIN32
-            auto module=root/L"unity-player/AC1Frontend.dll";
+            const auto* shared=cable ? _wgetenv(L"AC1_LINK_PLAYER") : nullptr;
+            auto player=shared ? std::filesystem::path(shared) : root/L"unity-player";
+            auto module=player/L"AC1Frontend.dll";
             auto lib=LoadLibraryExW(module.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
-            auto start=lib ? reinterpret_cast<int(*)(int,char**)>(GetProcAddress(lib,"ac_start")) : nullptr;
+            auto start=lib ? reinterpret_cast<int(*)(int,char**)>(GetProcAddress(lib,"ac_start_window")) : nullptr;
             if (start) return start(argc,argv);
-            fprintf(stderr,"Windows Unity frontend unavailable (%lu)\n",GetLastError());
+            fprintf(stderr,"Windows Unity frontend unavailable (%lu). Install matching files and run Set Up.\n",GetLastError());
             return 2;
 #else
-            auto module=root/"unity-player/libAC1Frontend.so";
+            const auto* shared=cable ? getenv("AC1_LINK_PLAYER") : nullptr;
+            auto player=shared ? std::filesystem::path(shared) : root/"unity-player";
+            auto module=player/"libAC1Frontend.so";
             if (std::filesystem::is_regular_file(module,ec)) {
                 void *lib=dlopen(module.c_str(),RTLD_NOW|RTLD_LOCAL);
-                auto start=lib ? reinterpret_cast<int(*)(int,char**)>(dlsym(lib,"ac_start")) : nullptr;
+                auto start=lib ? reinterpret_cast<int(*)(int,char**)>(dlsym(lib,"ac_start_window")) : nullptr;
                 if (start) return start(argc,argv);
-                fprintf(stderr,"Unity unavailable: %s. Running native.\n",dlerror());
+                fprintf(stderr,"Unity unavailable: %s. Install matching files and run Set Up.\n",dlerror());
+                return 2;
             }
 #endif
         }

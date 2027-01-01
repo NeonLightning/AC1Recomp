@@ -1208,7 +1208,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     if(EXISTS "${RECOMP_UI_ROOT}/src/recomp_runtime_ui.h")
         add_executable(runtime_disc_menu_test
             tests/test_runtime_disc_menu.c src/psx_runtime_menu.c src/psx_disc_tray.c
-            "${RECOMP_UI_ROOT}/src/common/recomp_runtime_ui.c")
+            tests/menu_test_images.c "${RECOMP_UI_ROOT}/src/common/recomp_runtime_ui.c")
         target_include_directories(runtime_disc_menu_test PRIVATE
             include "${RECOMP_UI_ROOT}/src")
         target_compile_definitions(runtime_disc_menu_test PRIVATE RECOMP_LAUNCHER=1)
@@ -1222,7 +1222,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
 
         add_executable(runtime_menu_settings_test
             tests/test_runtime_menu_settings.c src/psx_runtime_menu.c src/psx_disc_tray.c
-            "${RECOMP_UI_ROOT}/src/common/recomp_runtime_ui.c")
+            tests/menu_test_images.c "${RECOMP_UI_ROOT}/src/common/recomp_runtime_ui.c")
         target_include_directories(runtime_menu_settings_test PRIVATE
             include "${RECOMP_UI_ROOT}/src")
         target_compile_definitions(runtime_menu_settings_test PRIVATE RECOMP_LAUNCHER=1)
@@ -1232,6 +1232,25 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             target_compile_options(runtime_menu_settings_test PRIVATE -UNDEBUG)
         endif()
         add_test(NAME runtime_menu_settings_test COMMAND runtime_menu_settings_test)
+
+        # Exercise the provider used by the player with the real UI model.
+        # This target needs no SDL window, graphics context or game image.
+        if(EXISTS "${RECOMP_UI_ROOT}/src/consoles/psx/psx_menu_provider.cpp")
+            add_executable(menu_output_test
+                tests/test_menu_output.cpp tests/menu_test_images.c
+                "${RECOMP_UI_ROOT}/src/consoles/psx/psx_menu_provider.cpp"
+                "${RECOMP_UI_ROOT}/src/common/recomp_runtime_ui.c"
+                "${RECOMP_UI_ROOT}/src/common/recomp_runtime_settings.c")
+            target_include_directories(menu_output_test PRIVATE
+                include "${RECOMP_UI_ROOT}/src")
+            target_compile_definitions(menu_output_test PRIVATE RECOMP_LAUNCHER=1)
+            if(MSVC)
+                target_compile_options(menu_output_test PRIVATE /UNDEBUG)
+            else()
+                target_compile_options(menu_output_test PRIVATE -UNDEBUG)
+            endif()
+            add_test(NAME menu_output_test COMMAND menu_output_test)
+        endif()
     endif()
 
     add_executable(host_keymap_test
