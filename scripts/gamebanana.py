@@ -40,8 +40,10 @@ MEDIA = {MOVIES, TEXTURES}
 DISCS = {"armored-core-1.0": "SCUS-94182", "armored-core-1.1": "SCUS-94182",
          "project-phantasma": "SLUS-00670", "master-of-arena": "SLUS-01030"}
 SECTOR = r"(?:0|[1-9][0-9]{0,5})"
-IMAGE = re.compile(r"tex(?:upload|page)-(?:ST)?(?:C16|P[48])-[a-fA-F0-9]{16}-(?:[a-fA-F0-9]{16}-)?"
-                   r"\d+x\d+-\d+-\d+-\d+x\d+(?:-P\d+-\d+)?\.(?:png|jpe?g|webp)", re.ASCII | re.I)
+TEXTURE_KEY = (r"tex(upload|page)-(ST)?(C16|P[48])-([a-fA-F0-9]{16})-(?:([a-fA-F0-9]{16})-)?"
+               r"(\d+)x(\d+)-(\d+)-(\d+)-(\d+)x(\d+)(?:-P(\d+)-(\d+))?")
+IMAGE = re.compile(TEXTURE_KEY + r"\.(?:png|jpe?g|webp)", re.ASCII | re.I)
+DETAIL_IMAGE = re.compile("detail-" + TEXTURE_KEY + r"\.(?i:png)", re.ASCII)
 ALLOWED = {".toml", ".glb", ".json", ".txt", ".md", ".png", ".jpg", ".jpeg"}
 DEVICE = re.compile(r"(?:aux|con|nul|prn|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(?:\.|$)", re.I)
 
@@ -83,7 +85,7 @@ class StoreRedirects(urllib.request.HTTPRedirectHandler):
 
 def fetch(url, limit, output=None, progress=False):
     check_url(url)
-    headers = {"User-Agent": "AC1Recomp/0.4.4 (+https://github.com/NeonLightning/AC1Recomp)"}
+    headers = {"User-Agent": "AC1Recomp/0.4.5 (+https://github.com/NeonLightning/AC1Recomp)"}
     offset = output.tell() if output is not None else 0
     if offset:
         require(0 < offset < limit, "Download size does not match the listing.")
@@ -374,6 +376,55 @@ def read_json(zipped, entry, limit):
     return value
 
 
+def texture_key(name):
+    """Return a normalized native key, so zero-padded crops still identify the same texture."""
+    detail = name.startswith("detail-")
+    if detail and not component(name):
+        return None
+    match = (DETAIL_IMAGE if detail else IMAGE).fullmatch(name)
+    if not match:
+        return None
+    kind, st, mode, source, palette, sw, sh, x, y, w, h, low, high = match.groups()
+    sw, sh, x, y, w, h = map(int, (sw, sh, x, y, w, h))
+    if low is not None:
+        low, high = int(low), int(high)
+    # Keep legacy imports permissive. A detail patch needs the precise
+    # footprint and CLUT accepted by valid_key in duckstation_texture_pack.cpp.
+    if detail:
+        # Source width is in 16-bit VRAM words. Crops are in pixels.
+        ppw = {"P4": 4, "P8": 2, "C16": 1}[mode]
+        if not (0 < sw <= 1024 and 0 < sh <= 512 and w and h
+                and x % ppw == w % ppw == 0 and x + w <= sw * ppw and y + h <= sh):
+            return None
+        if kind == "page" and (sw * ppw != 256 or sh != 256):
+            return None
+        if mode == "C16":
+            if palette is not None or low is not None:
+                return None
+        # The player hashes high-low+1 words starting at CLUT entry zero.
+        # A nonzero low would leave some of the patch's colors unguarded.
+        elif palette is None or low != 0 or high >= (16 if mode == "P4" else 256):
+            return None
+    return (kind.lower(), bool(st), mode.upper(), source.lower(), palette and palette.lower(),
+            sw, sh, x, y, w, h, low, high)
+
+
+def register_texture(seen, disc, name):
+    """Recognize a texture and reject ambiguous detail selectors within one disc."""
+    key = texture_key(name)
+    if key is None:
+        if re.match(r"(?:detail-)+tex(?:page|upload)-", name, re.I | re.ASCII):
+            raise Problem("Use detail- with a PNG dump name. Indexed patches need a palette hash "
+                          "covering P0 through the highest used color.")
+        return False
+    # Retain legacy full-image handling in both the importer and the packer.
+    detail = name.startswith("detail-")
+    if (disc, key) in seen:
+        require(not (detail or seen[disc, key]), "Use one image or detail patch per texture key and disc.")
+    seen[disc, key] = detail
+    return True
+
+
 def media_files(zipped, names, info, plugins):
     require(plugins <= MEDIA, "Package movie and texture mods separately from models and HUDs.")
     targets = {target.get("game_id") for target in info["target"]}
@@ -396,16 +447,15 @@ def media_files(zipped, names, info, plugins):
                 expected.add("fmv/" + value)
         require(expected <= names.keys(), "A video referenced by fmv.json is missing.")
     if TEXTURES in plugins:
-        images = 0
+        images = {}
         for name in names:
             if not name.startswith("textures/"):
                 continue
             parts = name.split("/")
-            require(len(parts) == 3 and disc_ok(parts[1]) and IMAGE.fullmatch(parts[2]),
+            require(len(parts) == 3 and disc_ok(parts[1]) and register_texture(images, parts[1], parts[2]),
                     "Use textures/<disc>/<dump filename> with PNG, JPEG or WebP images.")
             require(names[name].file_size <= EXPANDED_LIMIT, "Texture exceeds 64 MiB.")
             expected.add(name)
-            images += 1
         require(images, "Missing texture files.")
     for name, entry in names.items():
         if name not in expected:

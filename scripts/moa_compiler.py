@@ -39,6 +39,12 @@ MODEL_MANIFEST = "68c56ace8a2ba7b24e9fe08edf1b5c8b706627ee1c649107beae17e5a4902b
 # the full canonical manifest before a setup or live job can use this plan.
 WINDOWS_EXECUTION = "b6b393b82e4a6a170cde752983c97a863cb15038cabce51f9f59e123b06aaa9f"
 WINDOWS_MANIFEST = "b0bd55080aa9530a41a6f737bd7784dc47df3f0344e2d25d0ab1b06cf05bee31"
+# The widescreen HUD changes GPU submission only. Keep the full pair
+# platform-specific so a modified manifest still falls back safely.
+HUD_EXECUTION = "f5bee3df6cc970e447c112e56d6520fd1b41e9377d0d667a803a8e944fd21e1d"
+HUD_MANIFEST = "42528a17ff1a578acbfbe0c5d64b3cf5a73306e70284464a940c9a533c5681cb"
+WINDOWS_HUD_EXECUTION = "0a2a1c64bb7f6a209eb6e9ed72246091b96ad492e2a3dc4482cc7cc38d93dc66"
+WINDOWS_HUD_MANIFEST = "1576abf85848240e59e2ffbc696f7a820189786619ff1cbcdbf7051362cda286"
 CACHE_TAG = "cg18_b6d419d7_gcc15c8ed0_f2"
 MAPS = (10, 12, 14, 15, 17, 18, 19, 21, 23, 26, 27, 29)
 REQUESTS = frozenset(range(33))
@@ -57,8 +63,12 @@ def verify_player(manifest, folder, flavor, cps):
     arch = "win-x64" if sys.platform == "win32" else "linux-x64"
     data = json.loads(manifest.read_bytes())
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")
-    reviewed = (((WINDOWS_EXECUTION, WINDOWS_MANIFEST),) if sys.platform == "win32" else
-                ((EXECUTION, MANIFEST), (MODEL_EXECUTION, MODEL_MANIFEST)))
+    if sys.platform == "win32":
+        reviewed = ((WINDOWS_EXECUTION, WINDOWS_MANIFEST),
+                    (WINDOWS_HUD_EXECUTION, WINDOWS_HUD_MANIFEST))
+    else:
+        reviewed = ((EXECUTION, MANIFEST), (MODEL_EXECUTION, MODEL_MANIFEST),
+                    (HUD_EXECUTION, HUD_MANIFEST))
     require(isinstance(data, dict) and data.get("schema") == 1 and data.get("profile") == "ENHANCED"
             and (data.get("identity"), hashlib.sha256(canonical).hexdigest()) in reviewed
             and flavor == 2 and cps and folder.parts[-4:] == (SERIAL, "gcc", arch, CACHE_TAG),

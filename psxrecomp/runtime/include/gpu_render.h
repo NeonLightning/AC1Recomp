@@ -27,6 +27,21 @@ void      gr_set_backend(GrBackend backend);  /* call before gr_init() */
 GrBackend gr_backend(void);                   /* effective backend after init */
 void      gr_refresh_backend(void);           /* re-fetch the GL table (render thread) */
 
+/* Optional opaque replacement-model albedo. The backend consumes the usual
+ * precise XY/depth state. Replay records copy this packet, never image pointers.
+ * UVs use a normalized top-left origin, q=min(z)/z, light in [0,1]. */
+typedef struct GrModelTriangle {
+    uint64_t image;
+    int32_t x[3], y[3];
+    float u[3], v[3], q[3], light;
+    uint16_t flat;
+} GrModelTriangle;
+void gr_draw_model_triangle(const GrModelTriangle* tri);
+struct GpuHdTextureImage;
+int gr_acquire_model_image(uint64_t image, struct GpuHdTextureImage* out);
+void gr_release_model_image(struct GpuHdTextureImage* image);
+
+
 /* Lifecycle / global state */
 void gr_init(uint16_t *vram);
 /* Call right after the GP1(08h) display-mode registers change, before any
@@ -252,6 +267,8 @@ typedef struct GpuRenderBackend {
                                int raw, int semi);
     /* Appended: gr_display_mode_changed. NULL = nothing to hand over. */
     void (*display_mode_changed)(void);
+    /* Optional. Failure draws tri->flat using the existing flat path. */
+    void (*draw_model_triangle)(const GrModelTriangle* tri);
 } GpuRenderBackend;
 
 enum { GR_HD_NOTE_INVALIDATE = 0, GR_HD_NOTE_TRACK_UPLOAD = 1,

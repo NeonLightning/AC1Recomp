@@ -17,6 +17,10 @@ Start with **Video → Display → Renderer → Vulkan** and **4× internal reso
 
 Vulkan and OpenGL support bezels, HD replacements and movie filters. The **xBR** texture filter requires OpenGL.
 
+Both US revisions of AC1 use the wide combat view for tank and quad legs as well as walkers. The radar grid, contact markers and the red and yellow mission boundary lines share a right-edge anchor. The targeting box stays centered. In Project Phantasma, the energy meter, its label and both fills move to the left edge together. In the Arena, the opponent readout stays below your AP digits. Camera distance changes how much of the AC you see and has no effect on HUD alignment. Startup dialogs and menus retain their original framing.
+
+If road markings break up as the camera turns, try **Video → Resolution & PGXP → PGXP Precision** with **Geometry correction** and **Precise culling** enabled. These options change how the game draws polygons. A texture pack alone cannot close a gap between them.
+
 ## Frame pacing
 
 - **Lock to 30 FPS** limits presentation while simulation and audio continue at normal speed. Turn it off for full-rate presentation.

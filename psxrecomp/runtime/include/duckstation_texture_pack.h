@@ -184,6 +184,11 @@ int duck_texture_pack_preload(DuckTexturePack* pack, size_t max_bytes,
                               unsigned max_threads, HdTexturePreloadResult* out);
 int duck_texture_pack_acquire_decoded(DuckTexturePack* pack, uint64_t entry_id,
                                      DuckTexturePixels* out_pixels);
+/* Resolve an installed detail patch against this draw's native words.
+ * An unmatched or changed source falls back to native rendering. Direct
+ * acquire_decoded cannot return a patch as ordinary replacement pixels. */
+int duck_texture_pack_acquire_for_draw(DuckTexturePack* pack, const HdTextureDrawQuery* query,
+                                       const DuckTextureMatch* match, DuckTexturePixels* out);
 void duck_texture_pixels_release(DuckTexturePixels* pixels);
 
 /* Records a draw's used region and captured palette, unioning nested crops

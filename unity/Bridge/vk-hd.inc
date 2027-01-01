@@ -62,13 +62,16 @@ static void hd_make_room(size_t bytes,uint64_t generation) {
     // Leave headroom for a few more uploads to amortize the fence.
     flush_tex_batch();
     gpu_sync();
-    hd_batch=hd_last=0;
+    hd_batch=hd_last=hd_mode=0;
     const unsigned slots=hd_count==UNITY_HD_MAX ? UNITY_HD_MAX-UNITY_HD_MAX/16 : hd_count;
     const size_t target=hd_bytes+bytes>budget ? budget-budget/16 : budget;
     while (hd_count && (hd_count>slots || hd_bytes+bytes>target)) {
         unsigned oldest=1;
         for (unsigned j=2;j<=hd_count;j++) {
-            if (hd[j].generation!=generation) { oldest=j; break; }
+            // Model IDs have their own generation. Alternating a model and
+            // a pack must not make the other family look like a stale pack.
+            if (generation!=UINT64_MAX && hd[j].generation!=UINT64_MAX &&
+                hd[j].generation!=generation) { oldest=j; break; }
             if (hd[j].last_use<hd[oldest].last_use) oldest=j;
         }
         UnityHD *victim=&hd[oldest];
@@ -122,7 +125,7 @@ static unsigned hd_upload(const GpuHdTextureImage *a) {
     p_vkGetPhysicalDeviceFormatProperties(s_phys,VK_FORMAT_R8G8B8A8_UNORM,&fp);
     VkFormatFeatureFlags need=VK_FORMAT_FEATURE_BLIT_SRC_BIT|VK_FORMAT_FEATURE_BLIT_DST_BIT|
                               VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-    if (a->alpha_mode!=5 && (fp.optimalTilingFeatures&need)==need) {
+    if (a->generation!=UINT64_MAX && a->alpha_mode!=5 && (fp.optimalTilingFeatures&need)==need) {
         for (unsigned w=a->width,h=a->height;levels<4 && !((w|h)&1);++levels) {
             w/=2; h/=2; bytes+=(size_t)w*h*4;
         }
@@ -141,6 +144,11 @@ static unsigned hd_upload(const GpuHdTextureImage *a) {
     for(unsigned y=0;y<a->height;y++)
         memcpy((uint8_t*)map+(size_t)y*a->width*4,a->rgba+(size_t)y*a->stride,a->width*4);
     VkCommandBuffer cb=begin_oneshot();
+    if (!cb) {
+        free_staging(b,m);
+        release_image(&t->img,&t->mem,&t->view);
+        return 0;
+    }
     VkImageLayout layout=VK_IMAGE_LAYOUT_UNDEFINED;
     img_to(cb,t->img,&layout,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkBufferImageCopy region={0};
@@ -185,6 +193,45 @@ static int ac_vk_frame_query(uint16_t page,uint16_t cx,uint16_t cy) {
     return depth<2 && cy<480 && (cx<320 || cx+(depth ? 256u : 16u)>1024);
 }
 #endif
+static void hd_bind(unsigned i, const GpuHdTextureImage *a) {
+    int rect[]={a->origin_u,a->origin_v,(int)a->source_width,(int)a->source_height};
+    if (hd_batch!=i || (i && (hd_mode!=a->alpha_mode || memcmp(rect,hd_rect,sizeof rect)))) {
+        flush_tex_batch();
+        hd_batch=i; hd_mode=i?a->alpha_mode:0;
+        memcpy(hd_rect,rect,sizeof rect);
+    }
+}
+
+#define PSX_VK_MODEL_ALBEDO 1
+static int hd_select_model(uint64_t image, float *du, float *dv) {
+    // The optional Unity mesh mirror cannot carry a host image binding.
+    if (!image || mesh_enabled) return 0;
+    // Model keys are never reused. A resident GPU copy can finish the
+    // queued draw without locking the CPU registry for each triangle.
+    GpuHdTextureImage a={0};
+    unsigned i=hd_find(image,UINT64_MAX);
+    if (i) {
+        hd[i].last_use=++hd_clock;
+        a.width=hd[i].width;
+        a.height=hd[i].height;
+        a.source_width=a.source_height=256;
+        a.alpha_mode=2;
+    } else {
+        if (!gr_acquire_model_image(image,&a)) return 0;
+        if (a.cache_key==image && a.generation==UINT64_MAX && a.alpha_mode==2 &&
+            !a.origin_u && !a.origin_v && a.source_width==256 && a.source_height==256 &&
+            a.width && a.height && a.stride/4>=a.width)
+            i=hd_upload(&a);
+    }
+    if (i) {
+        *du=128.0f/a.width;
+        *dv=128.0f/a.height;
+        hd_bind(i,&a);
+    }
+    if (a.lease) gr_release_model_image(&a);
+    return i!=0;
+}
+
 static void hd_select(uint16_t page,uint16_t cx,uint16_t cy,const int *limits,int semi) {
 #ifdef AC1_VK_FRAME_GUARD
     if (ac_vk_frame_deferred && (!ac_vk_frame_known || ac_vk_frame_query(page,cx,cy)))
@@ -198,11 +245,6 @@ static void hd_select(uint16_t page,uint16_t cx,uint16_t cy,const int *limits,in
         i=hd_upload(&a);
         if (i) gpu_hd_textures_note_applied();
     }
-    int rect[]={a.origin_u,a.origin_v,(int)a.source_width,(int)a.source_height};
-    if (hd_batch!=i || (i && (hd_mode!=a.alpha_mode || memcmp(rect,hd_rect,sizeof rect)))) {
-        flush_tex_batch();
-        hd_batch=i; hd_mode=i?a.alpha_mode:0;
-        memcpy(hd_rect,rect,sizeof rect);
-    }
+    hd_bind(i,&a);
     if(a.lease) gpu_hd_textures_release_image(&a);
 }

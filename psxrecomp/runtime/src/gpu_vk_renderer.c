@@ -3435,6 +3435,13 @@ static void flush_tex_batch(void) {
     uint32_t base = s_tbase, n = s_tcount;
     s_tbase += n; s_tcount = 0;   /* consumed region stays untouched until gpu_sync */
     int semi = s_tb_semi, blend = (semi < 0) ? 0 : (semi + 1);
+#ifdef PSX_VK_MODEL_ALBEDO
+    /* Opaque model images force STP=0. Their stencil-only pass would
+     * discard every fragment. Preserve the normal mask write in pass 0. */
+    const int stp_pass = !(hd_batch && hd_mode == 2 && hd[hd_batch].generation == UINT64_MAX);
+#else
+    const int stp_pass = 1;
+#endif
     VkCommandBuffer cb = begin_oneshot();
     img_to(cb, s_raw_img, &s_raw_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vram_to(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -3460,10 +3467,12 @@ static void flush_tex_batch(void) {
         tp.semipass = 0;
         p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
         p_vkCmdDraw(cb, n, 1, base, 0);
-        bind_masked_stencil_only(cb, 1, 0, s_tb_check, 1);
-        tp.semipass = 2;
-        p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
-        p_vkCmdDraw(cb, n, 1, base, 0);
+        if (stp_pass) {
+            bind_masked_stencil_only(cb, 1, 0, s_tb_check, 1);
+            tp.semipass = 2;
+            p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
+            p_vkCmdDraw(cb, n, 1, base, 0);
+        }
     } else {
         /* SEMI batch: genuine two-pass — STP=0 texels opaque, STP=1 texels
          * blended per the PSX mode. Cross-prim order is kept by isolating
@@ -3487,10 +3496,12 @@ static void flush_tex_batch(void) {
             tp.semipass = 0;
             p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
             p_vkCmdDraw(cb, n, 1, base, 0);
-            bind_masked_stencil_only(cb, 1, 0, s_tb_check, 1);
-            tp.semipass = 2;
-            p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
-            p_vkCmdDraw(cb, n, 1, base, 0);
+            if (stp_pass) {
+                bind_masked_stencil_only(cb, 1, 0, s_tb_check, 1);
+                tp.semipass = 2;
+                p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
+                p_vkCmdDraw(cb, n, 1, base, 0);
+            }
         } else {
             bind_masked(cb, 1, 0, 0, s_tb_check, s_tb_mask);
             tp.semipass = 1;
@@ -3510,6 +3521,58 @@ static void flush_tex_batch(void) {
 /* Shared PS1 uv-sampling model (limits + mirrored-2D compensation) — one
  * implementation for GL/VK/SW, see gpu_uv.h. */
 #include "gpu_uv.h"
+
+/* Both native samples and optional host images share vertex storage,
+ * painter order, mask state, precise positioning and destination writes. */
+static inline void tex_triangle_begin(int semi, int filter, int lod,
+                                      int twx, int twy, int tox, int toy) {
+    /* A semi-transparent prim must NOT coalesce with its neighbours (its two
+     * STP passes would straddle overlapping prims — painter's-order violation;
+     * see flush_tex_batch). It drains the open batch and draws alone; the next
+     * append flushes it out again. Opaque prims keep batching. */
+    int isolate = (semi >= 0);
+    if (s_tcount > 0 &&
+        (isolate || semi != s_tb_semi || s_mask_set != s_tb_mask || s_mask_check != s_tb_check ||
+         filter != s_tb_filter || lod != s_tb_lod ||
+         twx != s_tb_twin[0] || twy != s_tb_twin[1] || tox != s_tb_twin[2] || toy != s_tb_twin[3]))
+        flush_tex_batch();
+    if (s_tbase + s_tcount + 3 > VK_TBUF_VERTS) {
+        flush_tex_batch();
+        if (s_tbase + 3 > VK_TBUF_VERTS)
+            gpu_sync();   /* buffer exhausted: wait idle, cursors recycle to 0 */
+    }
+    if (s_tcount == 0) {
+        s_tb_semi = semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = filter; s_tb_lod = lod;
+        s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
+    }
+}
+
+static inline float *tex_triangle_vertex(int i, int x, int y) {
+    float *vp = s_tmap[s_tbase + s_tcount + i].v;
+    vp[0] = PCX(i, x);
+    if (!s_tcount && !i) s_tex_min_x = s_tex_max_x = vp[0];
+    if (vp[0] < s_tex_min_x) s_tex_min_x = vp[0];
+    if (vp[0] > s_tex_max_x) s_tex_max_x = vp[0];
+    vp[1] = PCY(i, y);
+    return vp;
+}
+
+static inline void tex_triangle_end(const int *xs, const int *ys) {
+    int bx0 = xs[0], bx1 = xs[0], by0 = ys[0], by1 = ys[0];
+    for (int i = 1; i < 3; i++) {
+        if (xs[i] < bx0) bx0 = xs[i]; if (xs[i] > bx1) bx1 = xs[i];
+        if (ys[i] < by0) by0 = ys[i]; if (ys[i] > by1) by1 = ys[i];
+    }
+    s_tcount += 3;
+    /* A sub-pixel-corrected vertex lies in [int, int+1) of the integer position
+     * it was rounded from, so widen the readback rect by one pixel. */
+    if (s_pc_valid) { bx1 += 1; by1 += 1; }
+    /* mark dirty for later readback/pack (clamped to draw area) */
+    if (bx0 < s_da_x1) bx0 = s_da_x1; if (by0 < s_da_y1) by0 = s_da_y1;
+    if (bx1 > s_da_x2) bx1 = s_da_x2; if (by1 > s_da_y2) by1 = s_da_y2;
+    rect_add(&s_pack_dirty, bx0, by0, bx1, by1);
+    s_gpu_dirty = 1;
+}
 
 /* Append a textured triangle to the batch (per-prim state in the vertex; flush
  * first if the batch keys differ or the raw mirror needs packing). col = 3x RGB
@@ -3541,33 +3604,9 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
     flush_pack_if_sampling(base_x, base_y, depth, clut_x, clut_y);
 
     int twx = s_tw_mask_x, twy = s_tw_mask_y, tox = s_tw_off_x, toy = s_tw_off_y;
-    /* A semi-transparent prim must NOT coalesce with its neighbours (its two
-     * STP passes would straddle overlapping prims — painter's-order violation;
-     * see flush_tex_batch). It drains the open batch and draws alone; the next
-     * append flushes it out again. Opaque prims keep batching. */
-    int isolate = (semi >= 0);
-    if (s_tcount > 0 &&
-        (isolate || semi != s_tb_semi || s_mask_set != s_tb_mask || s_mask_check != s_tb_check ||
-         s_texfilter != s_tb_filter || lod != s_tb_lod ||
-         twx != s_tb_twin[0] || twy != s_tb_twin[1] || tox != s_tb_twin[2] || toy != s_tb_twin[3]))
-        flush_tex_batch();
-    if (s_tbase + s_tcount + 3 > VK_TBUF_VERTS) {
-        flush_tex_batch();
-        if (s_tbase + 3 > VK_TBUF_VERTS)
-            gpu_sync();   /* buffer exhausted: wait idle, cursors recycle to 0 */
-    }
-    if (s_tcount == 0) {
-        s_tb_semi = semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter; s_tb_lod = lod;
-        s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
-    }
-    int bx0 = xs[0], bx1 = xs[0], by0 = ys[0], by1 = ys[0];
+    tex_triangle_begin(semi, s_texfilter, lod, twx, twy, tox, toy);
     for (int i = 0; i < 3; i++) {
-        float *vp = s_tmap[s_tbase + s_tcount + i].v;
-        vp[0] = s_pc_valid ? s_pc_x[i] : (float)xs[i];
-        if (!s_tcount && !i) s_tex_min_x = s_tex_max_x = vp[0];
-        if (vp[0] < s_tex_min_x) s_tex_min_x = vp[0];
-        if (vp[0] > s_tex_max_x) s_tex_max_x = vp[0];
-        vp[1] = s_pc_valid ? s_pc_y[i] : (float)ys[i];
+        float *vp = tex_triangle_vertex(i, xs[i], ys[i]);
         vp[2] = (float)us[i];   vp[3] = (float)vs[i];
         vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2]; vp[7] = 1.0f;
         vp[8]  = (float)base_x;  vp[9]  = (float)base_y;
@@ -3576,19 +3615,46 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
         vp[14] = (float)lim[0];  vp[15] = (float)lim[1];
         vp[16] = (float)lim[2];  vp[17] = (float)lim[3];
         vp[18] = s_pq_valid ? s_pq[i] : 0.0f;   /* a_q; 0 = affine */
-        if (xs[i] < bx0) bx0 = xs[i]; if (xs[i] > bx1) bx1 = xs[i];
-        if (ys[i] < by0) by0 = ys[i]; if (ys[i] > by1) by1 = ys[i];
     }
-    s_tcount += 3;
-    /* A sub-pixel-corrected vertex lies in [int, int+1) of the integer position
-     * it was rounded from, so widen the readback rect by one pixel. */
-    if (s_pc_valid) { bx1 += 1; by1 += 1; }
-    /* mark dirty for later readback/pack (clamped to draw area) */
-    if (bx0 < s_da_x1) bx0 = s_da_x1; if (by0 < s_da_y1) by0 = s_da_y1;
-    if (bx1 > s_da_x2) bx1 = s_da_x2; if (by1 > s_da_y2) by1 = s_da_y2;
-    rect_add(&s_pack_dirty, bx0, by0, bx1, by1);
-    s_gpu_dirty = 1;
+    tex_triangle_end(xs, ys);
 }
+
+#ifdef PSX_VK_MODEL_ALBEDO
+/* Opaque host art. XY already includes the same draw offset as a flat
+ * replacement face. The caller's q replaces any pending guest weights. */
+static void vkb_draw_model_triangle(const GrModelTriangle *tri) {
+    if (!s_ready) {
+        precise_consumed();
+        return;
+    }
+    flush_geometry();
+    flush_cpu_upload();
+    float du, dv;
+    if (s_semi_en || !hd_select_model(tri->image, &du, &dv)) {
+        vkb_draw_flat_triangle(tri->x[0],tri->y[0],tri->x[1],tri->y[1],
+                               tri->x[2],tri->y[2],tri->flat);
+        return;
+    }
+    /* No guest texture window, sampling hazards, center offset or mips.
+     * The shader wraps integer UVs at 256. Stay half an image texel inside
+     * each edge, and compensate for the shader's 2x color modulation. */
+    tex_triangle_begin(-1, 0, 0, 0, 0, 0, 0);
+    for (int i = 0; i < 3; ++i) {
+        float *vp = tex_triangle_vertex(i, tri->x[i], tri->y[i]);
+        vp[2] = fminf(256.0f - du, fmaxf(du, 256.0f * tri->u[i]));
+        vp[3] = fminf(256.0f - dv, fmaxf(dv, 256.0f * tri->v[i]));
+        vp[4] = vp[5] = vp[6] = 0.5f * tri->light;
+        vp[7] = 1.0f;
+        /* Page, CLUT and native depth are unused in opaque albedo mode. */
+        vp[8] = vp[9] = vp[10] = vp[11] = vp[12] = vp[13] = 0.0f;
+        vp[14] = vp[15] = 0.0f;
+        vp[16] = vp[17] = 255.0f;
+        vp[18] = tri->q[i];
+    }
+    tex_triangle_end(tri->x, tri->y);
+    precise_consumed();
+}
+#endif
 
 static void gpu_textured_rect(int x,int y,int w,int h, int u0,int v0,int u1,int v1,
                               uint16_t clut_x,uint16_t clut_y,uint16_t tp,int semi) {
@@ -3884,6 +3950,9 @@ static const GpuRenderBackend VK_BACKEND = {
     .wide_clear                    = vkb_wide_clear,
     .wide_clear_margins            = vkb_wide_clear_margins,
     .render_wide_display           = vkb_render_wide_display,
+#ifdef PSX_VK_MODEL_ALBEDO
+    .draw_model_triangle           = vkb_draw_model_triangle,
+#endif
 };
 
 /* Returned unconditionally (like gl_backend_get): the table is selected before

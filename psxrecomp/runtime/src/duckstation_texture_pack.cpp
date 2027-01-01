@@ -149,7 +149,7 @@ uint64_t palette_hash(const HdTextureDrawQuery& q, unsigned first, unsigned last
 struct Entry {
     DuckTextureKey key{};
     std::string path;
-    bool ambiguous = false, traced = false;
+    bool ambiguous = false, traced = false, detail = false;
     uint64_t preload_owner = 0; // Verified alias, guarded by the worker mutex.
 };
 struct Observation {
@@ -303,6 +303,23 @@ bool same_texture_file(const std::string& first, const std::string& second,
 }
 
 using Image = DecodedTextureImage;
+
+// Validate immutable patch data once, off the draw path. A shared PNG can
+// still be a valid ordinary image or match a different native footprint.
+struct DetailSize {
+    unsigned w = 0, h = 0;
+    bool accepts(const Image& image) const {
+        if (!w) return true;
+        const unsigned scale = image.width / w;
+        if (image.format != TextureImageFormat::Png || scale < 2 || scale > 4 ||
+            image.width != w * scale || image.height != h * scale ||
+            image.width > 1024 || image.height > 1024) return false;
+        for (size_t i = 3; i < image.byte_size(); i += 4)
+            if (image.rgba[i] != 255) return false;
+        return true;
+    }
+};
+
 struct Lease { std::shared_ptr<Image> image; };
 enum class DecodeStatus { Queued, Loading, Ready, Failed };
 struct Decode {
@@ -311,6 +328,7 @@ struct Decode {
     std::shared_ptr<Image> image;
     uint64_t use = 0;
     bool pinned = false;   /* preloaded: never evicted */
+    DetailSize detail;
 };
 struct Dump { fs::path path; std::shared_ptr<Image> image; };
 struct DumpHistory { std::unordered_set<std::string> names; std::deque<std::string> order; };
@@ -388,6 +406,7 @@ void worker_main(Worker* w) {
 #endif
     for (;;) {
         uint64_t id = 0; std::string path; Dump dump; size_t budget = 0;
+        DetailSize detail;
         {
             std::unique_lock<std::mutex> lock(w->mutex);
             w->wake.wait(lock, [&] { return w->stop || !w->decode_queue.empty() || !w->dump_queue.empty(); });
@@ -398,7 +417,7 @@ void worker_main(Worker* w) {
                 auto it = w->decoded.find(id);
                 if (it == w->decoded.end()) continue;
                 it->second.status = DecodeStatus::Loading;
-                path = it->second.path; budget = w->budget;
+                path = it->second.path; budget = w->budget; detail = it->second.detail;
             } else {
                 dump = std::move(w->dump_queue.front()); w->dump_queue.pop_front(); w->dump_busy = true;
                 w->wake.notify_all();
@@ -414,7 +433,7 @@ void worker_main(Worker* w) {
                     input.seekg(0);
                     DecodedTextureImage decoded; std::string error;
                     if (input.read(reinterpret_cast<char*>(encoded.data()), length) &&
-                        texture_image_decode(encoded.data(),encoded.size(),budget,decoded,error)) {
+                        texture_image_decode(encoded.data(),encoded.size(),budget,decoded,error) && detail.accepts(decoded)) {
                         image = std::make_shared<Image>(std::move(decoded));
                     }
                 }
@@ -466,7 +485,10 @@ void worker_main(Worker* w) {
 } // namespace
 
 struct DuckTexturePack {
-    const bool scan = std::getenv("AC1_RUNTIME_SCAN") != nullptr;
+    // A full runtime scan bypasses mission preloading. A key-only trace
+    // must exercise the normal loader, including its in-game display.
+    const bool scan = std::getenv("AC1_RUNTIME_SCAN") != nullptr ||
+                      std::getenv("AC1_TRACE_TEXTURE_KEYS") != nullptr;
     std::string root, diagnostic;
     mutable std::string reported_diagnostic;
     fs::path replacements, dumps;
@@ -514,7 +536,7 @@ static uint64_t page_name(const fs::path& path,const fs::path& root) {
     for (unsigned char c:name) h=(h^c)*1099511628211ull;
     return h;
 }
-void add_entry(DuckTexturePack& p, const DuckTextureKey& key, const fs::path& path) {
+void add_entry(DuckTexturePack& p, const DuckTextureKey& key, const fs::path& path, bool detail = false) {
     const std::string name = stem(key);
     auto previous = p.by_name.find(name);
     if (previous != p.by_name.end()) {
@@ -532,7 +554,8 @@ void add_entry(DuckTexturePack& p, const DuckTextureKey& key, const fs::path& pa
         group.texels = {key.offset_x, key.offset_y, key.width, key.height};
         group.hashes[key.source_hash].push_back(p.entries.size());
     }
-    p.entries.push_back({key, psx_path::utf8(path), false});
+    p.entries.push_back({key, psx_path::utf8(path), false, false, detail});
+    if (detail) return; // Warm pages have no native query for reconstruction.
     if (const auto tag=page_name(path,p.replacements)) {
         const auto added=p.warm_pages.emplace(tag,p.entries.size());
         if (!added.second) added.first->second=0;
@@ -935,8 +958,18 @@ int duck_texture_pack_create_mods(const char* const* roots, size_t count,
             std::sort(images.begin(), images.end());
             for (const auto& path : images) {
                 DuckTextureKey key{};
-                if (duck_texture_parse_name(psx_path::utf8(path.filename()).c_str(), &key))
-                    add_entry(*p, key, path);
+                std::string name = psx_path::utf8(path.filename());
+                const bool detail = name.compare(0, 7, "detail-") == 0;
+                if (detail) name.erase(0, 7);
+                // A detail and a full image for the same selector conflict,
+                // even when installed in different mods.
+                if ((!detail || (name.size() > 4 && name.find('.') == name.size() - 4 &&
+                                 lower(name.substr(name.size() - 4)) == ".png")) &&
+                    duck_texture_parse_name(name.c_str(), &key) &&
+                    // Legacy palette hashes start at zero. A detail patch
+                    // consumes colors, so every index used must be guarded.
+                    (!detail || key.palette_min == 0))
+                    add_entry(*p, key, path, detail);
                 else note(*p, "invalid texture mod filename");
             }
         }
@@ -1398,7 +1431,11 @@ int duck_texture_pack_request_decode(DuckTexturePack* p, uint64_t id) {
             w.decoded.erase(victim);
         }
         if (!w.thread.joinable()) w.thread = std::thread(worker_main,&w);
-        w.decoded[id].path = p->entries[id-1].path; w.decode_queue.push_back(id);
+        const auto& entry = p->entries[id-1];
+        auto& pending = w.decoded[id];
+        pending.path = entry.path;
+        if (entry.detail) pending.detail = {entry.key.width, entry.key.height};
+        w.decode_queue.push_back(id);
         w.wake.notify_one(); return HD_TEXTURE_LOOKUP_NONE;
     } catch (...) { return HD_TEXTURE_LOOKUP_ERROR; }
 }
@@ -1529,9 +1566,17 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
         if (priority) r.worker_errors = static_cast<int>(tp::run(priority,max_threads,decode));
         if (priority < ids.size()) r.worker_errors += static_cast<int>(
             tp::run(ids.size()-priority,max_threads,[&](size_t k){decode(k+priority);}));
+        std::vector<bool> rejected(ids.size(), false);
+        for (size_t k = 0; k < ids.size(); ++k) {
+            const auto& e = p->entries[ids[k]-1];
+            if (e.detail && status[owner[k]] == tp::kLoaded) {
+                const DetailSize size{e.key.width, e.key.height};
+                rejected[k] = !size.accepts(*images[owner[k]]);
+            }
+        }
         std::lock_guard<std::mutex> lock(w.mutex);
         for (size_t k = 0; k < ids.size(); ++k)
-            if (owner[k] != k && status[owner[k]] == tp::kLoaded)
+            if (owner[k] != k && status[owner[k]] == tp::kLoaded && !rejected[k] && !rejected[owner[k]])
                 p->entries[ids[k]-1].preload_owner = ids[owner[k]];
         for (size_t k = 0; k < ids.size(); ++k) {
             if (owner[k] != k) {
@@ -1539,7 +1584,7 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
                 images[k] = images[owner[k]];
             }
             if (status[k] == tp::kOverBudget) { ++r.over_budget; continue; }
-            if (status[k] != tp::kLoaded) continue;
+            if (status[k] != tp::kLoaded || rejected[k]) continue;
             auto it = w.decoded.find(ids[k]);
             if (it != w.decoded.end()) {
                 /* Already pinned, or an on-demand decode in flight: leave it. */
@@ -1574,18 +1619,114 @@ int duck_texture_pack_preload(DuckTexturePack* p, size_t max_bytes, unsigned max
         return -1;
     }
 }
-int duck_texture_pack_acquire_decoded(DuckTexturePack* p, uint64_t id, DuckTexturePixels* out) {
+// A detail PNG contains only RGB differences at the target scale. A patch
+// never becomes a standalone image, even in the preloader. Read pristine
+// upload snapshots for split textures, and the matched live crop for pages.
+static std::shared_ptr<Image> resolve_detail(const DuckTexturePack& p, const DuckTextureKey& key,
+        const HdTextureDrawQuery& q, const DuckTextureMatch& m, const Image& patch) {
+    const unsigned scale = patch.width / key.width;
+    Rect wanted{};
+    if (q.depth != key.depth || !query_rect(&q, wanted) ||
+        m.source_width != key.width || m.source_height != key.height) return {};
+    bool valid = false;
+    if (palette_hash(q, key.palette_min, key.palette_max, valid) != key.palette_hash || !valid) return {};
+
+    const unsigned ppw = expansion(key.depth);
+    const uint16_t* words = nullptr;
+    unsigned stride = 0;
+    if (key.kind == DUCK_TEXTURE_UPLOAD) {
+        for (const auto& u : p.uploads) {
+            const Source& s = *u.source;
+            if (s.hash != key.source_hash || !intersects(u.active, wanted) ||
+                s.rect.w != key.source_width_words || s.rect.h != key.source_height ||
+                (int(s.rect.x) - q.page_x) * int(ppw) + key.offset_x != m.origin_u ||
+                int(s.rect.y) - q.page_y + key.offset_y != m.origin_v) continue;
+            stride = s.rect.w;
+            words = s.words.data() + size_t(key.offset_y) * stride + key.offset_x / ppw;
+            break;
+        }
+        if (!words) return {};
+    } else {
+        const Rect crop{q.page_x + key.offset_x / ppw, unsigned(q.page_y) + key.offset_y,
+                        key.width / ppw, key.height};
+        if (key.offset_x != m.origin_u || key.offset_y != m.origin_v ||
+            !valid_rect(crop) || !intersects(crop, wanted) ||
+            duck_texture_hash_rect(q.vram, q.vram_word_count, crop.x, crop.y, crop.w, crop.h) != key.source_hash)
+            return {};
+        stride = 1024;
+        words = q.vram + crop.y * stride + crop.x;
+    }
+
+    auto result = std::make_shared<Image>();
+    result->width = patch.width;
+    result->height = patch.height;
+    result->allocate();
+    const unsigned bits = 16 / ppw;
+    for (unsigned y = 0; y < key.height; ++y) {
+        for (unsigned x = 0; x < key.width; ++x) {
+            uint16_t color = words[y * stride + x / ppw];
+            if (key.depth < 2) {
+                const unsigned idx = (color >> ((x % ppw) * bits)) & ((1u << bits) - 1);
+                if (q.clut_x + idx >= 1024 || idx < key.palette_min || idx > key.palette_max) return {};
+                color = q.vram[q.clut_y * 1024u + q.clut_x + idx];
+            }
+            uint8_t native[3];
+            for (unsigned c = 0; c < 3; ++c)
+                native[c] = uint8_t((((color >> (5*c)) & 31) * 255 + 15) / 31);
+            const uint8_t alpha = !color ? 0 : key.semitransparent && (color & 0x8000) ? 143 : 255;
+            for (unsigned v = 0; v < scale; ++v) {
+                const size_t first = ((y * scale + v) * patch.width + x * scale) * 4u;
+                for (unsigned u = 0; u < scale; ++u) {
+                    const auto offset = first + 4u * u;
+                    for (unsigned c = 0; c < 3; ++c)
+                        result->rgba[offset+c] = uint8_t(native[c] + patch.rgba[offset+c] - 128);
+                    result->rgba[offset+3] = alpha;
+                }
+            }
+        }
+    }
+    return result;
+}
+
+static int acquire_pixels(DuckTexturePack* p, uint64_t id, const HdTextureDrawQuery* q,
+                          const DuckTextureMatch* m, DuckTexturePixels* out) {
     if (out) *out = {};
-    if (!p || !out) return HD_TEXTURE_LOOKUP_ERROR;
+    if (!p || !out || !id || id > p->entries.size()) return HD_TEXTURE_LOOKUP_ERROR;
     try {
-        Worker& w = p->worker; std::lock_guard<std::mutex> lock(w.mutex); const auto it = w.decoded.find(id);
-        if (it == w.decoded.end()) return HD_TEXTURE_LOOKUP_NONE;
-        if (it->second.status != DecodeStatus::Ready) return it->second.status == DecodeStatus::Failed ? HD_TEXTURE_LOOKUP_ERROR : HD_TEXTURE_LOOKUP_NONE;
-        auto* lease = new Lease{it->second.image}; it->second.use = ++w.tick;
+        const auto& entry = p->entries[id-1];
+        if (entry.ambiguous || (entry.detail && (!q || !m))) return HD_TEXTURE_LOOKUP_NONE;
+        std::shared_ptr<Image> image;
+        {
+            Worker& w = p->worker;
+            std::lock_guard<std::mutex> lock(w.mutex);
+            const auto it = w.decoded.find(id);
+            if (it == w.decoded.end()) return HD_TEXTURE_LOOKUP_NONE;
+            if (it->second.status != DecodeStatus::Ready)
+                return it->second.status == DecodeStatus::Failed ? HD_TEXTURE_LOOKUP_ERROR : HD_TEXTURE_LOOKUP_NONE;
+            image = it->second.image;
+            it->second.use = ++w.tick;
+        }
+        // Run outside the worker lock. GPU and composition caches retain the
+        // result. Keep the input immutable for aliases and future VRAM loads.
+        if (entry.detail) {
+            image = resolve_detail(*p, entry.key, *q, *m, *image);
+            if (!image) return HD_TEXTURE_LOOKUP_NONE;
+        }
+        auto* lease = new Lease{std::move(image)};
         out->lease = lease; out->rgba = lease->image->rgba.get(); out->width = lease->image->width;
         out->height = lease->image->height; out->stride = out->width * 4; return HD_TEXTURE_LOOKUP_FOUND;
     } catch (...) { return HD_TEXTURE_LOOKUP_ERROR; }
 }
+
+int duck_texture_pack_acquire_decoded(DuckTexturePack* p, uint64_t id, DuckTexturePixels* out) {
+    return acquire_pixels(p, id, nullptr, nullptr, out);
+}
+
+int duck_texture_pack_acquire_for_draw(DuckTexturePack* p, const HdTextureDrawQuery* q,
+                                       const DuckTextureMatch* m, DuckTexturePixels* out) {
+    return acquire_pixels(p, m ? m->entry_id : 0, q, m, out);
+}
+
 void duck_texture_pixels_release(DuckTexturePixels* p) { if (p) { delete static_cast<Lease*>(p->lease); *p = {}; } }
 
 int duck_texture_pack_dump_draw(DuckTexturePack* p, const HdTextureDrawQuery* q, int st, char* error, size_t capacity) {

@@ -82,6 +82,7 @@ bool texture_image_decode(const uint8_t* encoded, size_t encoded_size,
     const size_t rgba_bytes = static_cast<size_t>(probe.width) * probe.height * 4u;
     try {
         DecodedTextureImage decoded;
+        decoded.format = probe.format;
         decoded.width = probe.width;
         decoded.height = probe.height;
         if (probe.format == TextureImageFormat::WebP) {

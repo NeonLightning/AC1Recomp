@@ -46,20 +46,23 @@ HdTextureDrawQuery query(std::vector<uint16_t>& vram, uint16_t page_x, uint16_t 
                         uint16_t clut_x = 512, uint16_t clut_y = 400) {
     return {page_x,page_y,depth,u0,u1,v0,v1,clut_x,clut_y,vram.data(),vram.size()};
 }
-void png(const fs::path& path, unsigned w = 4, unsigned h = 4) {
+void write_png(const fs::path& path, unsigned w, unsigned h, const uint8_t* pixels) {
     fs::create_directories(path.parent_path());
-    std::vector<uint8_t> pixels(size_t(w)*h*4);
-    constexpr uint8_t alpha[] = {0,127,128,242,243,255};
-    for (size_t i = 0; i < size_t(w)*h; ++i) {
-        pixels[i*4] = 23; pixels[i*4+1] = 57; pixels[i*4+2] = 91; pixels[i*4+3] = alpha[i%6];
-    }
 #ifdef _WIN32
     FILE* file = _wfopen(path.c_str(),L"wb");
 #else
     FILE* file = std::fopen(path.c_str(),"wb");
 #endif
     check(file != nullptr,"open original test PNG");
-    if (file) { check(png_write_rgba(file,pixels.data(),w,h) == 1,"encode original test PNG"); std::fclose(file); }
+    if (file) { check(png_write_rgba(file,pixels,w,h) == 1,"encode original test PNG"); std::fclose(file); }
+}
+void png(const fs::path& path, unsigned w = 4, unsigned h = 4) {
+    std::vector<uint8_t> pixels(size_t(w)*h*4);
+    constexpr uint8_t alpha[] = {0,127,128,242,243,255};
+    for (size_t i = 0; i < size_t(w)*h; ++i) {
+        pixels[i*4] = 23; pixels[i*4+1] = 57; pixels[i*4+2] = 91; pixels[i*4+3] = alpha[i%6];
+    }
+    write_png(path,w,h,pixels.data());
 }
 void config(const fs::path& root, const char* contents) {
     fs::create_directories(root);
@@ -111,6 +114,181 @@ bool decode_fails(DuckTexturePack* pack, uint64_t id) {
         if (status == HD_TEXTURE_LOOKUP_NONE) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     return status == HD_TEXTURE_LOOKUP_ERROR;
+}
+
+Pack create_mods(const fs::path& root) {
+    const auto dir = psx_path::utf8(root/"replacements"), captures = psx_path::utf8(root/"dumps");
+    const char* paths[] = {dir.c_str()};
+    DuckTexturePack* pack = nullptr; char error[512]{};
+    check(duck_texture_pack_create_mods(paths,1,captures.c_str(),&pack,error,sizeof(error)) == 1,error);
+    return Pack(pack,&duck_texture_pack_destroy);
+}
+
+// The same 4x2 native patch is stored as P4, P8 and C16. Alternate neutral
+// detail with signed deltas, including both overflow and underflow.
+const std::vector<uint16_t> detail_words{0,0x001f,0x8000,0x8003,0x7c00,0x03e0,0x4210,0xffff};
+void detail_png(const fs::path& path, unsigned w, unsigned h) {
+    std::vector<uint8_t> data(size_t(w)*h*4,128);
+    for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
+        auto* p = data.data() + 4*(y*w+x);
+        if ((x+y)&1) { p[0]=129; p[1]=127; p[2]=0; }
+        p[3]=255;
+    }
+    write_png(path,w,h,data.data());
+}
+
+void verify_detail(DuckTexturePack* pack, const HdTextureDrawQuery& q, const DuckTextureMatch& m, unsigned scale) {
+    DuckTexturePixels pixels{};
+    check(duck_texture_pack_acquire_decoded(pack,m.entry_id,&pixels) != HD_TEXTURE_LOOKUP_FOUND &&
+          !pixels.rgba && !pixels.lease,"raw detail bytes cannot be acquired as artwork");
+    duck_texture_pixels_release(&pixels);
+    const int status = duck_texture_pack_acquire_for_draw(pack,&q,&m,&pixels);
+    bool valid = status == HD_TEXTURE_LOOKUP_FOUND && pixels.rgba && pixels.width == 4*scale &&
+                 pixels.height == 2*scale && pixels.stride >= pixels.width*4;
+    // Independent 5-bit rounding oracle. Native component 3 expands to 25.
+    constexpr uint8_t rgb[][3] = {{0,0,0},{255,0,0},{0,0,0},{25,0,0},
+                                  {0,0,255},{0,255,0},{132,132,132},{255,255,255}};
+    for (unsigned y=0;valid && y<pixels.height;y++) for (unsigned x=0;x<pixels.width;x++) {
+        const auto* p = pixels.rgba + y*pixels.stride + 4*x;
+        const unsigned i = (y/scale)*4+x/scale;
+        const int delta = (x+y)&1;
+        const uint8_t alpha = !i ? 0 : m.key.semitransparent && (detail_words[i]&0x8000) ? 143 : 255;
+        valid &= p[3] == alpha;
+        valid &= p[0] == uint8_t(rgb[i][0]+delta) && p[1] == uint8_t(rgb[i][1]-delta) &&
+                 p[2] == uint8_t(rgb[i][2]-128*delta);
+    }
+    check(valid,"detail restores nearest native RGB, wrapping deltas and native transparency");
+    duck_texture_pixels_release(&pixels);
+}
+
+void reject_detail(DuckTexturePack* pack, const HdTextureDrawQuery& q, const DuckTextureMatch& m, const char* why) {
+    DuckTexturePixels pixels{};
+    check(duck_texture_pack_acquire_for_draw(pack,&q,&m,&pixels) != HD_TEXTURE_LOOKUP_FOUND &&
+          !pixels.rgba && !pixels.lease,why);
+    duck_texture_pixels_release(&pixels);
+}
+
+void detail_pages(const fs::path& root) {
+    for (bool direct : {false,true}) {
+        const auto dir = root/(direct ? "c16" : "p4");
+        std::vector<uint16_t> vram(1024*512);
+        DuckTextureKey k{}; k.kind=DUCK_TEXTURE_PAGE; k.depth=direct?2:0; k.semitransparent=!direct;
+        k.source_width_words=direct?256:64; k.source_height=256;
+        k.offset_x=4; k.offset_y=2; k.width=4; k.height=2;
+        if (direct) place(vram,68,258,4,detail_words);
+        else {
+            place(vram,65,258,1,{0x3210,0x7654}); place(vram,512,400,8,detail_words);
+            k.palette_max=7; k.palette_hash=duck_texture_hash_words_le(detail_words.data(),8);
+        }
+        k.source_hash=duck_texture_hash_rect(vram.data(),vram.size(),direct?68:65,258,direct?4:1,2);
+        const unsigned scale=direct?3:2;
+        std::string name="detail-"+filename(k);
+        if (direct) name.replace(name.size()-3,3,"PNG");
+        detail_png(dir/"replacements"/name,4*scale,2*scale);
+        if (!direct) {
+            // Upstream hashes the first (hi-lo+1) entries. A nonzero
+            // minimum would allow a color outside the guard.
+            auto short_key = k;
+            short_key.palette_min = 1;
+            short_key.palette_hash = duck_texture_hash_words_le(detail_words.data(), 7);
+            detail_png(dir/"replacements"/("detail-"+filename(short_key)), 8, 4);
+        }
+        auto q=query(vram,64,256,k.depth,5,6,2,3);
+        DuckTextureMatch m{};
+        check(duck_texture_pack_match(create(dir).get(),&q,&m)==HD_TEXTURE_LOOKUP_NONE,
+              "legacy replacement folders ignore detail names");
+        auto pack=create_mods(dir); HdTexturePreloadResult preload{};
+        check(duck_texture_pack_preload(pack.get(),1<<20,1,&preload)==1 && preload.loaded==1,
+              "opaque detail page preloads from a mod");
+        check(duck_texture_pack_match_draw(pack.get(),&q,!direct,&m)==HD_TEXTURE_LOOKUP_FOUND &&
+              m.origin_u==4 && m.origin_v==2 && m.clip_u==5 && m.clip_width==2,
+              "detail page keeps the full crop when drawing a subrange");
+        verify_detail(pack.get(),q,m,scale);
+        if (!direct) {
+            vram[400*1024+513]^=1; duck_texture_pack_invalidate(pack.get(),513,400,1,1);
+            reject_detail(pack.get(),q,m,"a stale page match cannot use another palette");
+            vram[400*1024+513]^=1; duck_texture_pack_invalidate(pack.get(),513,400,1,1);
+        }
+        const unsigned x=direct?68:65;
+        vram[258*1024+x]^=1; duck_texture_pack_invalidate(pack.get(),x,258,1,1);
+        reject_detail(pack.get(),q,m,"a stale page match cannot use changed native words");
+    }
+}
+
+void detail_upload(const fs::path& root) {
+    std::vector<uint16_t> vram(1024*512);
+    place(vram,69,259,4,{0,0,0,0, 0,0x0100,0x0302,0, 0,0x0504,0xff06,0});
+    place(vram,512,400,8,detail_words); vram[400*1024+767]=detail_words.back();
+    DuckTextureKey k{}; k.kind=DUCK_TEXTURE_UPLOAD; k.depth=1; k.semitransparent=1;
+    k.source_width_words=4; k.source_height=3; k.offset_x=2; k.offset_y=1; k.width=4; k.height=2;
+    k.source_hash=duck_texture_hash_rect(vram.data(),vram.size(),69,259,4,3);
+    k.palette_max=255; k.palette_hash=duck_texture_hash_words_le(vram.data()+400*1024+512,256);
+    detail_png(root/"replacements"/("detail-"+filename(k)),16,8);
+    auto pack=create_mods(root);
+    auto q=query(vram,64,256,1,12,15,4,5);
+    DuckTextureMatch m{};
+    check(duck_texture_pack_track_upload(pack.get(),69,259,4,3,vram.data(),vram.size()) &&
+          duck_texture_pack_match_draw(pack.get(),&q,1,&m)==HD_TEXTURE_LOOKUP_FOUND &&
+          m.origin_u==12 && m.origin_v==4,"detail upload maps a nonzero source crop");
+    const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while (duck_texture_pack_request_decode(pack.get(),m.entry_id)==HD_TEXTURE_LOOKUP_NONE &&
+           std::chrono::steady_clock::now()<end) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    verify_detail(pack.get(),q,m,4);
+    vram[400*1024+767]^=1; duck_texture_pack_invalidate(pack.get(),767,400,1,1);
+    reject_detail(pack.get(),q,m,"detail upload must revalidate the last P8 palette entry");
+    vram[400*1024+767]^=1; duck_texture_pack_invalidate(pack.get(),767,400,1,1);
+    vram[260*1024+70]=0xffff; duck_texture_pack_invalidate(pack.get(),70,260,1,1);
+    DuckTextureMatch parts[4]{}; size_t count=0;
+    check(duck_texture_pack_match_parts(pack.get(),&q,1,parts,4,&count)==HD_TEXTURE_LOOKUP_FOUND &&
+          count==2,"partial upload overwrite leaves two clipped detail rectangles");
+    unsigned area=0;
+    for (size_t i=0;i<count && i<4;i++) {
+        area+=parts[i].clip_width*parts[i].clip_height;
+        verify_detail(pack.get(),q,parts[i],4);
+    }
+    check(area==6,"clipped detail retains the original backing but excludes the overwritten texels");
+    duck_texture_pack_invalidate(pack.get(),69,259,4,3);
+    reject_detail(pack.get(),q,m,"retired uploads cannot reuse a previously resolved detail");
+}
+
+void detail_fallbacks(const fs::path& root) {
+    std::vector<uint16_t> vram(1024*512); place(vram,64,0,4,detail_words);
+    auto q=query(vram,64,0,2,0,3,0,1);
+    DuckTextureKey k{}; k.kind=DUCK_TEXTURE_PAGE; k.depth=2;
+    k.source_width_words=k.source_height=256; k.width=4; k.height=2;
+    k.source_hash=duck_texture_hash_words_le(detail_words.data(),8);
+    const std::string name=filename(k);
+    struct Invalid { unsigned w,h; const char* reason; };
+    for (const auto& bad : {Invalid{4,2,"1x detail"},Invalid{20,10,"5x detail"},
+                           Invalid{8,6,"nonuniform detail"},Invalid{10,5,"fractional detail"},
+                           Invalid{12,6,"nonopaque detail"}}) {
+        const auto dir=root/bad.reason, file=dir/"replacements"/("detail-"+name);
+        if (bad.w==12) png(file,bad.w,bad.h); // Legal 3x extent, mixed alpha.
+        else detail_png(file,bad.w,bad.h);
+        auto pack=create_mods(dir); HdTexturePreloadResult r{};
+        check(duck_texture_pack_preload(pack.get(),1<<20,1,&r)==0 && r.failed==1 && !r.loaded,
+              "invalid detail is rejected before drawing");
+        DuckTextureMatch m{};
+        if (duck_texture_pack_match(pack.get(),&q,&m)==HD_TEXTURE_LOOKUP_FOUND)
+            reject_detail(pack.get(),q,m,bad.reason);
+    }
+    const auto dir=root/"names", files=dir/"replacements";
+    png(files/name,7,3);
+    detail_png(files/("Detail-"+name),8,4);
+    detail_png(files/("detail-"+name.substr(0,name.size()-4)+".jpg"),8,4);
+    auto pack=create_mods(dir); DuckTextureMatch m{};
+    check(duck_texture_pack_match(pack.get(),&q,&m)==HD_TEXTURE_LOOKUP_FOUND,
+          "wrong prefix and non-PNG details do not compete with a normal mod");
+    auto raw=decoded(pack.get(),m.entry_id); DuckTexturePixels draw{};
+    check(duck_texture_pack_acquire_for_draw(pack.get(),&q,&m,&draw)==HD_TEXTURE_LOOKUP_FOUND &&
+          draw.width==7 && draw.height==3 && raw.rgba && draw.rgba &&
+          !std::memcmp(draw.rgba,raw.rgba,7*3*4),"normal mod pixels retain scaling, RGB and alpha");
+    duck_texture_pixels_release(&draw); duck_texture_pixels_release(&raw);
+    fs::remove(files/("Detail-"+name));
+    detail_png(files/("detail-"+name),8,4);
+    pack=create_mods(dir);
+    check(duck_texture_pack_match(pack.get(),&q,&m)==HD_TEXTURE_LOOKUP_AMBIGUOUS,
+          "a detail and ordinary mod with the same key conflict");
 }
 
 void preload_aliases(const fs::path& root) {
@@ -820,6 +998,7 @@ int main(int argc, char** argv) {
         immutable_palettes_and_pages(root/"snapshots"); split_coalesce_copy_parts(root/"lifecycle"); copied_pack_ownership(root/"ownership");
         resident_checkpoint(root/"resident"); preload(root/"preload"); preload_aliases(root/"aliases"); preload_pool();
         release_while_another_source_splits(root/"release-split");
+        detail_pages(root/"detail-pages"); detail_upload(root/"detail-upload"); detail_fallbacks(root/"detail-fallbacks");
         /* Every artifact is created beneath this fresh, explicitly named test
          * root. No user-provided paths participate in recursive cleanup. */
         if (argc > 1 && !std::strcmp(argv[1],"--keep-artifacts")) std::printf("ARTIFACT_ROOT: %s\n",psx_path::utf8(root).c_str());

@@ -1,6 +1,6 @@
 # Making a local mod
 
-AC1Recomp 0.4.4 supports [head](#replace-the-player-head) and [body replacements](#replace-other-ac-parts), HUD labels, movies and HD textures. When upgrading, run setup once per game. Open **Mods → Local Mods** in a standalone launcher or follow the [RecompLauncher instructions](setup.md#recomplauncher).
+AC1Recomp 0.4.5 supports [head](#replace-the-player-head) and [body replacements](#replace-other-ac-parts), HUD labels, movies and HD textures. When upgrading, run setup once per game. Open **Mods → Local Mods** in a standalone launcher or follow the [RecompLauncher instructions](setup.md#recomplauncher).
 
 ## Package a mod for GameBanana
 
@@ -33,6 +33,25 @@ The two host-only media hooks introduced in 0.4.3 still accept format 11 packs. 
 - **`ac.textures.v1`** reads PNG, JPEG and WebP images directly inside `textures/<disc>/`. Keep the complete `texpage-` or `texupload-` name from the dump. Preserve transparent pixels and use integer scale factors. The player combines up to 64 matching directories. Conflicting keys keep the original artwork. Captures always go outside the mod.
 
 The standalone media installer accepts a standard ZIP up to 1.5 GiB, 2 GiB expanded and 32,768 entries. Use only the required media, manifest, index for movies, and optional plain text or Markdown notes. Keep individual textures under 64 MiB. Test enable, disable, conflicts, missing entries and every targeted disc. Share only original or authorized material on GameBanana. Keep disc dumps and upscales of them local.
+
+### Texture detail patches
+
+Use a detail patch when an edit adds color detail to a native texture and keeps its shape and transparency. AC1Recomp 0.4.5 applies it in memory using the matching upload or page and palette. Players install the ZIP normally. They need no image tools.
+
+1. Keep the original dump in a private folder. For indexed textures, use a verified `P0-N` range that includes every color in use. Changing a filename alone cannot widen a palette hash.
+2. Prepare a PNG at exactly 2×, 3× or 4× the original dimensions, up to 1024 pixels per side. Each output pixel must retain the alpha of its nearest native texel.
+3. Build the authoring tool with C++17 and libpng, then write the patch into your pack. Replace the example filenames with the complete names of your files.
+
+```sh
+c++ -O2 -std=c++17 scripts/make_texture_detail.cpp -lpng -o make-detail
+dump=texpage-C16-0123456789ABCDEF-256x256-0-0-64x64.png
+mkdir -p art
+./make-detail "private/$dump" improved.png "art/detail-$dump"
+```
+
+Package the `art` folder with the [texture packer](#pack-an-existing-folder). Keep both inputs private. A full replacement and a patch for the same texture conflict. Test normal loading and a savestate restore on both renderers.
+
+For alternative tools, write an opaque RGB PNG with the lowercase `detail-` prefix. For each channel store `(improved − native + 128) mod 256` relative to the nearest native pixel. The player expands each five-bit channel with `(value × 255 + 15) ÷ 31` using integer division. It takes transparency and the ST bit from the game's own texture.
 
 ### Pack an existing folder
 
@@ -105,7 +124,7 @@ The hook accepts up to 16 active HUD features, 32 labels in total and 32 options
 
 ## Replace the player head
 
-Use **Solstice** as a starting point. It puts a turquoise, finned helmet on the player's AC in single-player missions, AC Test and Arena. The selection follows the pilot across equipment changes. The garage, opponents, replays, floor shadows and Link VS keep their original appearance. The fitted head still determines AP, weight and functions.
+Use **Solstice** as a starting point. It puts a turquoise, finned helmet on the player's AC in single-player missions, AC Test and Arena. The selection follows the pilot across equipment changes. The garage, opponents, replays and Link VS keep their original appearance. The fitted head still determines AP, weight and functions.
 
 1. Copy [examples/solstice](../examples/solstice) to a fresh folder. Give it a unique package ID, name and author in `manifest.toml`. Keep the `ac.model.head.v1` plugin ID and the title IDs you support.
 2. Replace `head.glb` with an original rigid [binary glTF 2.0](https://www.khronos.org/gltf/) model. Position the neck at the origin with +Y up and +Z forward. Work in metres. Solstice is about 1.74 m high and 3.42 m wide including the fins.
@@ -114,6 +133,8 @@ Use **Solstice** as a starting point. It puts a turquoise, finned helmet on the 
 ## Replace other AC parts
 
 The nine additional Solstice packs work independently. To build your own pack, copy a matching example, such as [Solstice Arms](../examples/solstice-arms). In `manifest.toml`, change the package ID, title and author. If you change the feature ID, update `[[plugin]].feature` to match. Keep the plugin ID `ac.model.parts.v1`, `netplay = "host_only"` and `save_compatibility = "shared"`. Use only the GLBs you want to replace. Put them beside the manifest.
+
+To give a full model one on/off switch, declare one feature and assign its ID to both `[[plugin]]` entries, `ac.model.head.v1` and `ac.model.parts.v1`. The launcher shows one checkbox. Both hooks follow it on the next game start.
 
 For **paired** names, append `-left.glb` and `-right.glb` to each stem. Either side can be used alone. Left and right follow the pilot.
 
@@ -139,10 +160,19 @@ In Blender, use metres at unit scale 1. Face the model toward −Y with +Z up, a
 ## GLB export settings
 
 - Apply transforms, join the geometry into a single mesh on one root node and export indexed triangles. Use float32 positions, unsigned 8-, 16- or 32-bit indices and one embedded binary buffer.
-- Assign solid, opaque materials with `baseColorFactor`. The game uses flat lighting. Bake your geometry and omit textures, external references, animation, skins, morph targets, compression and required extensions.
+- Give each material an opaque `baseColorFactor` for flat rendering. Bake the transforms. Omit embedded images, texture references, animation, skins, morph targets, compression and required extensions.
 - Stay within 1 MiB, 128 KiB of JSON, 32 material groups, 4,096 positions and 4,096 triangles. Keep each coordinate within ±8 metres. Remove degenerate faces.
 
 Missing, unsupported or conflicting replacements fall back to the original appearance. Check `runtime/logs/unity-game.log` for `Player model loaded`, `Player model rejected` or `Player model conflict`. The file is read when you start a game. No model code runs from the mod.
+
+### Optional artwork and fit
+
+Use the same `ac.model.head.v1` and `ac.model.parts.v1` hooks. Existing solid-color packs work unchanged. Rebuild the game with 0.4.5 to enable artwork, fit and floor shadows.
+
+- **Paint a part.** Put an opaque PNG beside its GLB, for example `torso.albedo.png` with `torso.glb`. Export one float32 `TEXCOORD_0` pair per position in the range 0–1, with the origin at the upper left. Both renderers use the artwork directly. Leave a solid color on every material for primitives without valid UVs or artwork.
+- **Keep it small.** Use at most 1024 × 1024 pixels, 5 MiB per PNG and 32 MiB of decoded RGBA across active models. A 512 × 512 map uses 1 MiB decoded. Linked files and images with translucent pixels are ignored.
+- **Adjust the fit.** On a body mesh, `meshes[0].extras.ac1Fit` can specify three-component `scale`, `extend` and `pivot` arrays in X, Y, Z order. Use at least one of `scale` (1/16–1.5) or `extend` (0–1.5 metres added after scaling). The pivot is a fraction of the original bounds, from 0 to 1, and defaults to the center. Final dimensions stay within 1/16–1.5 times the equipped part. Heads and blades retain their own fitting rules.
+- **Check shadows in motion.** In AC1 US 1.0 and 1.1, the player projects a simplified outline for each recognized replacement onto the game's floor. It draws the near side of the treads over the shadow. Missing or unrecognized floor passes and other games keep the original behavior.
 
 ## Package for RecompLauncher and GameBanana
 

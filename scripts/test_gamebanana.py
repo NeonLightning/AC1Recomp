@@ -142,6 +142,130 @@ class LocalTests(unittest.TestCase):
         self.assertTrue((self.mods / "local.test-fmv/fmv/123.mp4").is_file())
         self.assertEqual(len(list((self.mods / "local.test-textures").rglob("*.png"))), 1)
 
+    def test_detail_round_trip(self):
+        png = b"\x89PNG\r\n\x1a\n" + bytes(32)
+        source = self.root / "patches"
+        source.mkdir()
+        images = {
+            "detail-texpage-P4-0123456789ABCDEF-0123456789abcdef-64x256-4-2-8x2-P0-15.png": png,
+            "detail-texupload-STP8-0000000000000001-0000000000000002-8x3-2-1-14x2-P0-255.PNG": png,
+            "detail-texupload-C16-abcdabcdabcdabcd-32x18-1-0-31x18.png": png,
+            "detail-texpage-STC16-2222222222222222-256x256-0-0-256x256.png": png,
+            "texupload-P8-AAAAAAAAAAAAAAAA-BBBBBBBBBBBBBBBB-32x4-0-0-64x4-P0-255.jpg": b"\xff\xd8\xff" + bytes(32),
+            "TEXPAGE-C16-FF00000000000000-256x256-0-0-256x256.WebP": b"RIFF" + bytes(4) + b"WEBP" + bytes(8),
+        }
+        for name, data in images.items():
+            (source / name).write_bytes(data)
+        for disc, serial in gb.DISCS.items():
+            with self.subTest(disc=disc):
+                path = self.root / (disc + ".zip")
+                mods = self.root / disc / "mods/installed"
+                self.assertEqual(pack_media.build(source, path, "textures", disc, "local.detail",
+                                                  "Detail", "Local", "1.0.0"), len(images))
+                with zipfile.ZipFile(path) as zipped:
+                    info = gb.tomllib.loads(zipped.read("manifest.toml").decode())
+                    self.assertEqual(info["target"], [{"game_id": serial}])
+                    self.assertEqual(info["plugin"], [{"id": "ac.textures.v1", "feature": "textures",
+                                                       "netplay": "host_only"}])
+                with self.assertRaisesRegex(gb.Problem, "target"):
+                    gb.install(path.read_bytes(), mods, PP if serial == AC else AC)
+                self.assertEqual(gb.install(path.read_bytes(), mods, serial), "Detail")
+                self.assertEqual(contents(mods / "local.detail/textures" / disc), images)
+
+    def test_invalid_detail(self):
+        files = self.make_media("textures", "project-phantasma")
+        original = next(k for k in files if k.endswith(".png"))
+        png = files.pop(original)
+        root = "textures/project-phantasma/"
+        name = "detail-" + Path(original).name
+        jpg = b"\xff\xd8\xff" + bytes(32)
+        for invalid in (name.replace("detail-", "Detail-"), "detail-" + name, name + ".png",
+                        name.replace("texpage", "Texpage"), name.replace(".png", ".jpg"),
+                        name.replace(".png", ".webp"), name.replace("64x256", "64x128"),
+                        name.replace("4-2-8x2", "3-2-8x2"), name.replace("8x2", "8x0"),
+                        name.replace("4-2-8x2", "252-2-8x2"), name.replace("P0-15", "P7-4"),
+                        name.replace("P0-15", "P0-16"), name.replace("-P0-15", ""),
+                        name.replace("9CBCDEA9305D7528-", ""), name.replace("9CBCDEA9305D7528", "123"),
+                        "detail-texupload-C16-AAAAAAAAAAAAAAAA-8x2-0-0-8x2-P0-15.png"):
+            with self.subTest(invalid=invalid), self.assertRaises(gb.Problem):
+                gb.install(archive({**files, root + invalid: jpg if invalid.endswith(".jpg") else png}), self.mods, PP)
+        for path, data in (("textures/armored-core-1.0/" + name, png), (root + name, jpg)):
+            with self.subTest(path=path), self.assertRaises(gb.Problem):
+                gb.install(archive({**files, path: data}), self.mods, PP)
+        self.assertFalse(any(self.mods.glob("*")))
+        self.assertFalse(any(self.mods.parent.glob(".import-*")))
+
+    def test_detail_packer_rejects_conflicts_and_invalid_patches(self):
+        source = self.root / "inputs"
+        source.mkdir()
+        png = b"\x89PNG\r\n\x1a\n" + bytes(32)
+        name = "texupload-C16-1234567890ABCDEF-32x18-1-0-31x18.png"
+        (source / name).write_bytes(png)
+        out = self.root / "bad.zip"
+        for invalid in ("detail-" + name, "detail-" + name.replace("31x18", "031x18"),
+                        "DETAIL-" + name, "detail-detail-" + name,
+                        "detail-" + name + ".png", "detail-" + name[:-3] + "jpg"):
+            extra = source / invalid
+            extra.write_bytes(png)
+            with self.subTest(invalid=invalid), self.assertRaises(gb.Problem):
+                pack_media.build(source, out, "textures", "project-phantasma", "local.bad", "Test", "Local", "1.0.0")
+            self.assertFalse(out.exists())
+            extra.unlink()
+
+    def test_detail_requires_palette_from_zero_only_for_indexed_patches(self):
+        files = self.make_media("textures")
+        image = next(k for k in files if k.endswith(".png"))
+        png = files.pop(image)
+        source = self.root / "patches"
+        source.mkdir()
+        for mode, span in (("P4", "P1-15"), ("STP4", "P01-14"), ("P8", "P1-255"), ("STP8", "P6-240")):
+            key = f"texupload-{mode}-0123456789ABCDEF-0123456789abcdef-32x16-0-0-16x8-{span}.png"
+            with self.subTest(mode=mode):
+                self.assertTrue(gb.texture_key(key))
+                self.assertTrue(gb.texture_key("detail-" + key.replace(span, "P0-0")))
+                self.assertIsNone(gb.texture_key("detail-" + key))
+                patch_name = "detail-" + key
+                path = "textures/armored-core-1.0/" + patch_name
+                with self.assertRaisesRegex(gb.Problem, "P0"):
+                    gb.install(archive({**files, path: png}), self.mods, AC)
+                (source / patch_name).write_bytes(png)
+                with self.assertRaisesRegex(gb.Problem, "P0"):
+                    pack_media.build(source, self.root / "bad.zip", "textures", "armored-core-1.0",
+                                     "local.patch", "Patch", "Local", "1.0.0")
+                (source / patch_name).unlink()
+        self.assertFalse(self.mods.exists())
+
+    def test_detail_normalized_key_conflicts(self):
+        files = self.make_media("textures")
+        image = next(k for k in files if k.endswith(".png"))
+        png = files.pop(image)
+        full = Path(image).name
+        padded = full.replace("-4-2-8x2-P0-15", "-04-02-08x02-P00-015")
+        detail = "detail-" + full
+        root = "textures/armored-core-1.0/"
+        for alternate in (full, padded, "detail-" + padded):
+            for left, right in ((detail, alternate), (alternate, detail)):
+                with self.subTest(left=left, right=right), self.assertRaisesRegex(gb.Problem, "per texture key"):
+                    gb.install(archive({**files, root + left: png, root + right: png}), self.mods, AC)
+        self.assertFalse(self.mods.exists())
+        source = self.root / "patches"
+        source.mkdir()
+        (source / detail).write_bytes(png)
+        # Uppercase legacy names sort before the patch, lowercase ones after.
+        for alternate in (full.upper(), padded, "detail-" + padded):
+            (source / alternate).write_bytes(png)
+            with self.subTest(name=alternate), self.assertRaisesRegex(gb.Problem, "per texture key"):
+                pack_media.build(source, self.root / "bad.zip", "textures", "armored-core-1.0",
+                                 "local.patch", "Patch", "Local", "1.0.0")
+            (source / alternate).unlink()
+        # Both legacy aliases stay installable. The same selector in the
+        # other revision is independent despite its shared game serial.
+        second = "textures/armored-core-1.1/" + detail
+        pack = {**files, image: png, root + padded: png, second: png}
+        gb.install(archive(pack), self.mods, AC)
+        for name in (image, root + padded, second):
+            self.assertEqual((self.mods / "local.test-textures" / name).read_bytes(), png)
+
     def test_bad_movie_map(self):
         movies = self.make_media()
         for key, value in (("armored-core-1.0", "../123.mp4"), ("armored-core-1.0", "1000.mp4"),

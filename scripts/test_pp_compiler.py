@@ -15,6 +15,33 @@ pp = cache.pp_planner()
 
 
 class CombatPlayerIdentities(unittest.TestCase):
+    def test_wide_hud_players_have_separate_platform_and_manifest_guards(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "player.execution.json"
+            for serial, linux_id in ((cache.PP_SERIAL, "e7a0ca91"), (cache.MOA_SERIAL, "f5bee3df")):
+                planner = cache.compiler_planner(serial)
+                for platform, arch, stem, prefix in (
+                        ("linux", "linux-x64", "HUD", linux_id),
+                        ("win32", "win-x64", "WINDOWS_HUD", "0a2a1c64")):
+                    folder = root / serial / "gcc" / arch / planner.CACHE_TAG
+                    identity = getattr(planner, stem + "_EXECUTION")
+                    self.assertTrue(identity.startswith(prefix))
+                    sample = dict(schema=1, profile="ENHANCED", identity=identity)
+                    digest = sha256(json.dumps(sample, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                    path.write_text(json.dumps(sample))
+                    with self.subTest(serial=serial, platform=platform), patch.object(cache.sys, "platform", platform):
+                        with self.assertRaises(ValueError):
+                            planner.verify_player(path, folder, 2, True)
+                        with patch.object(planner, stem + "_MANIFEST", digest):
+                            planner.verify_player(path, folder, 2, True)
+                            for other in (folder.with_name("other"), root / "other" / "gcc" / arch / planner.CACHE_TAG):
+                                with self.assertRaises(ValueError):
+                                    planner.verify_player(path, other, 2, True)
+                            path.write_text(json.dumps(dict(sample, implementations=[])))
+                            with self.assertRaises(ValueError):
+                                planner.verify_player(path, folder, 2, True)
+
     @patch.object(cache.sys, "platform", "linux")
     def test_model_players_require_their_own_reviewed_manifest_and_compiler(self):
         with TemporaryDirectory() as tmp:

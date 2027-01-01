@@ -4,15 +4,15 @@ Play **Armored Core**, **Project Phantasma** and **Master of Arena** on Windows 
 
 AC1Recomp recompiles each game on your computer from your own US PlayStation disc image. The download includes the launcher, Unity player, OpenBIOS and offline compiler. You can set up and play without installing the Unity Editor or a separate compiler. Disc images and generated game code stay on your machine.
 
-[Download 0.4.4](https://github.com/NeonLightning/AC1Recomp/releases/tag/0.4.4) · [Installation](docs/setup.md) · [Import saves](docs/saves.md) · [Troubleshooting](docs/troubleshooting.md)
+[Download 0.4.5](https://github.com/NeonLightning/AC1Recomp/releases/tag/0.4.5) · [Installation](docs/setup.md) · [Import saves](docs/saves.md) · [Troubleshooting](docs/troubleshooting.md)
 
 <a href="https://recomplauncher.com/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-## What’s new in 0.4.4
+## What’s new in 0.4.5
 
-- **Set up a game in one step.** Select your disc and cache mode, then choose **Set Up**. Each game launcher has the same settings tabs as the main launcher, including **Mods**. Close a game launcher opened from the main window to return to that game’s row.
-- **Use HD artwork in Armored Core.** The middle briefing panel now accepts replacement pictures. Identical texture files can share memory, leaving more space for other artwork. The optional [Night Shift packs](docs/replacements.md#night-shift-for-armored-core) work with US 1.0 and 1.1.
-- **Explore the Garage.** Give All Items now grants all 138 equippable parts in both AC1 revisions. Human Plus unlocks all six levels. Using cheats disables achievements for the session.
+- [Night Shift for Project Phantasma](docs/replacements.md#night-shift-for-project-phantasma) comes in three optional packs. Pick sharper text and scenery, military-blue AC parts, Arena rivals or any combination.
+- Project Phantasma keeps its energy meter, Arena readouts and radar boundaries aligned in widescreen. Both releases of Armored Core support the wide combat view with tank and quad legs.
+- [Model mods](docs/modding.md#optional-artwork-and-fit) can use painted parts, adjust their fit and cast a floor shadow in Armored Core. Existing mods keep their settings.
 
 [Back up your saves](docs/saves.md) before upgrading. Run **Set Up** once per game to refresh its runtime. Existing Hangar Clock and Solstice mods still work.
 
@@ -101,7 +101,7 @@ Open **Video** for resolution, PGXP, filters, CRT effects, bezels and the movie 
 
 Open **Mods** in the main or individual launcher to switch installed add-ons on or off. Choose **Local Mods** for options. Try **Hangar Clock** for a HUD timer or mix the ten **Solstice** packs to change the head, core, ordinary or weapon arms, legs, boosters and weapons on your AC. Each pack works on its own in single-player combat. Your equipment, stats and saves stay the same.
 
-The [optional example collection](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.4/AC1Recomp-0.4.4-mod-source.zip) includes eleven packs and an offline model viewer. Unpack the collection first, then choose individual ZIPs from `packages/`.
+The [optional example collection](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.5/AC1Recomp-0.4.5-mod-source.zip) includes eleven packs and an offline model viewer. Unpack the collection first, then choose individual ZIPs from `packages/`.
 
 In the standalone launcher, choose **GameBanana → Files → Install** or **Install ZIP** for an offline copy. In RecompLauncher, use its [GameBanana](https://gamebanana.com/games/26866) plugin. Keep user files in `saves/`, `replacements/` and `mods/`. The launcher stores built-in features and settings under `runtime/`. See [installing local mods](docs/setup.md#recomplauncher), [making mods](docs/modding.md), [replacement folders](docs/replacements.md) and [movie scaling](docs/video.md#original-movie-scaling).
 

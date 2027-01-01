@@ -1,12 +1,24 @@
 // Synthetic layouts only. No disc, snapshot or renderer required.
 #include "model_test_rig.hpp"
+#include "model_shadow.hpp"
 #include <vector>
 // Minimal host stubs for exercising the registered hook with synthetic RAM.
 // All game layouts use fake actor and mesh records built by check() below.
 #include "mod_runtime.h"
 #include "gte.h"
 #include "gpu_render.h"
+#include "texture_image_decode.h"
 #include <cstdio>
+
+// These original flat fixtures must never decode or submit an albedo.
+// The opt-in image path has its own parser and lifetime tests.
+bool texture_image_probe(const uint8_t*, size_t, size_t, TextureImageProbe&, std::string&) {
+    std::abort();
+}
+bool texture_image_decode(const uint8_t*, size_t, size_t, DecodedTextureImage&, std::string&) {
+    std::abort();
+}
+extern "C" void gr_draw_model_triangle(const GrModelTriangle*) { std::abort(); }
 
 namespace {
 uint8_t* memory;
@@ -174,6 +186,49 @@ bool check(Disc disc, const AcHardLock::Layout& layout, uint32_t bank, bool aren
     triangles = 0;
     if (!draw() || !triangles || draw() || data != before)
         return false;
+    // Only AC1 may carry the exact same player into a control-locked exit.
+    word(layout.lock_flags, 0x500);
+    triangles = 0;
+    make_group();
+    if (bool(draw()) != ac || bool(triangles) != ac)
+        return false;
+    restored();
+    make_group();
+    if (draw())
+        return false;
+    if (ac) {
+        auto play_then_lock = [&] {
+            word(layout.lock_flags, 0);
+            make_group();
+            word(layout.lock_flags, 0x500);
+        };
+        play_then_lock();
+        ram[item] = 6;
+        make_group();
+        if (draw())
+            return false;
+        ram[item] = 5;
+        play_then_lock();
+        half(actor + layout.off.actor_ap, 0);
+        make_group();
+        if (draw())
+            return false;
+        half(actor + layout.off.actor_ap, 1);
+        play_then_lock();
+        s_frame_count += 6;
+        make_group();
+        if (draw())
+            return false;
+        play_then_lock();
+        for (int tick = 0; tick < 300; ++tick)
+            make_group();
+        if (!draw())
+            return false;
+        make_group();
+        if (draw())
+            return false;
+    }
+    word(layout.lock_flags, 0);
     triangles = 0;
     make_group();
     packet[1] ^= 1;
@@ -361,6 +416,315 @@ bool draw(Change change, S target = S::ForearmRight) {
     acmodel::invalidate();
     return replaced != 0;
 }
+
+// Synthetic GTE samples and ordering-table packets. A failed validation must
+// preserve every native shadow packet, including quads consumed out of order.
+enum class ShadowFault {
+    None,
+    BodyAbsent,
+    NotFlat,
+    WrongJoint,
+    WrongLink,
+    MutatedGP0,
+    MutatedShape,
+    Invalidated,
+    Peer,
+    Online,
+    WrongIndex,
+    MissVertex,
+    WrongColor,
+    Aged,
+    WrongController
+};
+struct ShadowLayout {
+    U vertices, quads, triangles;
+};
+// An effect can project vertices with the previous floor descriptor still
+// in scratch. Only allow a known boundary after a complete floor group.
+enum class Tail {
+    Clear, PointA, PointB, Partial, Extra, BadJoint, Unknown, Recycled, TimedOut,
+    Reserve32, Reserve40, BadMarker, BadSize, SameDescriptor, UnknownReservation
+};
+
+enum class ContactCase { Single, Interleaved, Corrupt, PeerAfterFirst, ChangedOffset, Expired, Restored, NextTilted };
+
+void check_shadow(ShadowFault fault, unsigned s, S part, Disc disc = Disc::Ac10,
+                  ShadowLayout layout = {8, 6, 0}, ContactCase test = ContactCase::Single,
+                  Tail tail = Tail::Clear) {
+    const bool interleave = test != ContactCase::Single;
+    const bool corrupt = test == ContactCase::Corrupt;
+    Rig f(s);
+    scene(f, s == 23 ? 0 : s == 17 ? 1 : 2);
+    memory = f.bytes.data();
+    triangles = 0;
+    const bool tilted = test == ContactCase::NextTilted;
+    if (!tilted)
+        acmodel::bind(disc);
+    EXPECT_PART(ac_model_enabled);
+    const U i = f.index(part), d = f.at(i), p = f.ram().ptr(d);
+    const U prim = Rig::base(0xe1) + 0x1300;
+    f.paired_link(i, 16, prim);
+    f.paired_link(i, 24, prim + 48);
+    f.shape(i, 0, 6, interleave ? 2 : 1);
+    for (auto x : {d, f.src(i)}) {
+        f.half(x + 6, 0);
+        f.half(x + 14, 0);
+    }
+    f.word(prim, 0x28000405);
+    for (U j = 0; j < 4; ++j)
+        f.half(prim + 10 + 2 * j, 16 * j);
+    constexpr U pool = 0x60000, first = 0x81000;
+    const U tag = tilted ? 0x60600 : 0x60100;
+    const U jnt = first + 124 * (s - 1 - i), sh = f.at(i, 1), q = Rig::base(0xe1) + 0x1540, shape = q + 0x180;
+    f.link(f.owner.pose + 32, first);
+    f.half(jnt + 18, i);
+    for (U a : {f.src(i, 1), sh}) {
+        f.word(a + 4, layout.vertices);
+        f.word(a + 12, 1);
+        f.half(a + 20, layout.quads + layout.triangles);
+        f.link(a, q);
+        f.link(a + 8, q + 192);
+        f.link(a + 16, shape);
+    }
+    f.link(table - 16, pool);
+    f.link(pool + 8, tag);
+    f.word(tag, 5u << 24);
+    const U body[] = {0x280000ff, 0x00600060, 0x00600070, 0x00700070, 0x00700060};
+    std::memcpy(memory + tag + 4, body, sizeof body);
+    const U nearFace[] = {0x280000ff, body[2], body[1], body[4], body[3]};
+    if (interleave) {
+        f.word(prim + 20, 0x28000405);
+        for (U j = 0; j < 4; ++j)
+            f.half(prim + 30 + 2 * j, 16 * (j ^ 1));
+        f.word(tag + 24, 5u << 24);
+        std::memcpy(memory + tag + 28, nearFace, sizeof nearFace);
+    }
+    U regs[32]{};
+    regs[31] = 0x58134;
+    PSXRecomp::GTE::GTEState g;
+    g.H = 256;
+    g.RT[0][0] = g.RT[1][1] = g.RT[2][2] = 4096;
+    g.TR[2] = 640;
+    g.OFX = g.OFY = 100 * 65536;
+    ++s_frame_count;
+    Gate::put_u32(scratch, 16, 0x80000000u + d);
+    if (fault != ShadowFault::BodyAbsent) {
+        for (U j = 0; j < 6; ++j) {
+            for (U k = 0; k < 3; ++k)
+                f.half(p + 8 * j + 2 * k, (j >> k & 1u) * 100);
+            regs[5] = 0x80000000u + p + 8 * j;
+            std::memcpy(g.V0, memory + p + j * 8, 6);
+            g.SXY[2] = int32_t(j < 4 ? body[1 + j] : 0x00800080u + j);
+            acmodel::project(regs, g, true);
+        }
+    }
+    Gate::put_u32(scratch, 16, 0x80000000u + sh);
+    const U start = tag + (interleave ? 48 : 24);
+    f.link(pool + 8, start);
+    regs[31] = fault == ShadowFault::WrongLink ? 0x58134 : 0x57a84;
+    regs[16] = 0x80000000u + jnt + 56 + (fault == ShadowFault::WrongJoint ? 124 : 0);
+    if (fault != ShadowFault::NotFlat)
+        g.RT[1][1] = 0;
+    if (tilted) {
+        g.RT[1][2] = -1024;
+        g.RT[2][2] = 3966;
+    }
+    g.TR[1] = 210;
+    U xy[20]{};
+    for (U j = 0; j < layout.vertices; ++j) {
+        for (U k = 0; k < 3; ++k)
+            f.half(q + 8 * j + 2 * k, (j >> k & 1u) * 170);
+        regs[5] = 0x80000000u + q + 8 * j;
+        std::memcpy(g.V0, memory + q + j * 8, 6);
+        g.SZ[3] = uint16_t(g.TR[2] + g.RT[2][2] * g.V0[2] / 4096);
+        const auto y = g.TR[1] + g.RT[1][2] * g.V0[2] / 4096;
+        xy[j] = (100 + y * g.H / g.SZ[3]) * 65536 + 100 + g.V0[0] * g.H / g.SZ[3];
+        g.SXY[2] = int32_t(xy[j]);
+        if (j || fault != ShadowFault::MissVertex)
+            acmodel::project(regs, g, true);
+    }
+    // Extra triangle records are not part of the native floor pass.
+    for (U j = 0; j < layout.triangles; ++j)
+        f.word(shape + 16 * j, 0x20000304);
+    const U firstQuad = shape + 16 * layout.triangles;
+    for (U j = 0; j < layout.quads; ++j) {
+        const U a = start + 24 * j, t = firstQuad + 20 * j;
+        f.word(t, 0x28000405);
+        f.word(a, 0x05000000);
+        f.word(a + 4, (fault == ShadowFault::WrongColor && j == 4) ? 0x28070707 : 0x280a0a0a);
+        for (U k = 0; k < 4; ++k) {
+            const U v = (j + k * 3) % layout.vertices;
+            f.half(t + 10 + 2 * k, 16 * v);
+            f.word(a + 8 + 4 * k, xy[v]);
+        }
+    }
+    if (fault == ShadowFault::WrongIndex)
+        f.half(firstQuad + 10, 16 * layout.vertices);
+    const U end = start + 24 * layout.quads;
+    f.link(pool + 8, end);
+    const bool reserve = tail == Tail::Reserve32 || tail == Tail::Reserve40;
+    if (reserve || tail == Tail::BadMarker || tail == Tail::BadSize ||
+        tail == Tail::SameDescriptor || tail == Tail::UnknownReservation) {
+        const U length = tail == Tail::Reserve40 || tail == Tail::BadSize ? 40 : 32;
+        f.word(end + 4, tail == Tail::BadMarker ? 0x00808081 : 0x00808080);
+        f.link(pool + 8, end + length);
+        if (tail != Tail::SameDescriptor)
+            Gate::put_u32(scratch, 16, 0);
+        regs[31] = tail == Tail::Reserve40 ? 0x60950 : tail == Tail::UnknownReservation ? 0x77770 : 0x60a8c;
+        acmodel::project(regs, g, true);
+    } else if (tail != Tail::Clear) {
+        if (tail == Tail::Partial)
+            f.link(pool + 8, end - 24);
+        if (tail == Tail::Extra)
+            f.link(pool + 8, end + 32);
+        if (tail == Tail::TimedOut)
+            s_frame_count += 3;
+        if (tail == Tail::Recycled)
+            f.link(table - 16, pool + 256);
+        regs[31] = tail == Tail::PointB ? 0x61eb8 :
+                   tail == Tail::BadJoint ? 0x57a84 : tail == Tail::Unknown ? 0x77770 : 0x61d10;
+        regs[16] += 124;
+        acmodel::project(regs, g, true);
+        // Unrelated packets appended to the same pool must remain native.
+        f.link(pool + 8, end + 40);
+        f.link(table - 16, pool);
+    }
+    Gate::put_u32(scratch, 16, 0);
+    acmodel::project(regs, g, false);
+    if (fault == ShadowFault::Peer)
+        f.link(table + 4 * 0xf3, Rig::base(0xe1));
+    if (fault == ShadowFault::Invalidated)
+        restored();
+    if (fault == ShadowFault::MutatedGP0)
+        f.word(start + 8, 0x99);
+    if (fault == ShadowFault::MutatedShape)
+        f.half(f.src(i, 1) + 4, 7);
+    if (fault == ShadowFault::Online)
+        online = 1;
+    if (fault == ShadowFault::Aged)
+        s_frame_count += 7;
+    if (fault == ShadowFault::WrongController)
+        f.word(AcHardLock::ac1_mission.actor_base + AcHardLock::ac1_mission.off.actor_ctrl, 0);
+    // Issue the last allocated body quad first, then shadow quads in
+    // reverse order, then the near body quad, as in a guest ordering table.
+    if (corrupt)
+        f.word(tag + 8, 0x99);
+    if (interleave) {
+        EXPECT_PART(ac_model_face(tag + 28, nearFace, 5, 0, 0) == !corrupt);
+        EXPECT_PART(triangles == 0);
+        if (test == ContactCase::PeerAfterFirst)
+            f.link(table + 4 * 0xf3, Rig::base(0xe1));
+        if (test == ContactCase::Expired)
+            s_frame_count += 7;
+        if (test == ContactCase::Restored)
+            restored();
+    }
+    const bool recognized = reserve || tail == Tail::Clear || tail == Tail::PointA || tail == Tail::PointB;
+    const bool floorAllowed = recognized && fault == ShadowFault::None &&
+                              (!interleave || tilted || test == ContactCase::Interleaved ||
+                               test == ContactCase::ChangedOffset);
+    const auto frozen = f.bytes;
+    unsigned replaced = 0;
+    for (U j = layout.quads; j-- > 0;) {
+        U cmd[5];
+        U ptr = start + 24 * j + 4;
+        std::memcpy(cmd, memory + ptr, sizeof cmd);
+        const unsigned before = triangles;
+        replaced += ac_model_face(ptr, cmd, 5, 0, 0);
+        if (interleave && floorAllowed)
+            EXPECT_PART(j + 1 == layout.quads ? triangles > before : triangles == before);
+        EXPECT_PART(!ac_model_face(ptr, cmd, 5, 0, 0));
+    }
+    online = 0;
+    EXPECT_PART(replaced == (floorAllowed ? layout.quads : 0));
+    EXPECT_PART((triangles > 0) == floorAllowed);
+    if (interleave) {
+        const unsigned floor = triangles;
+        const bool draw = tilted || test == ContactCase::Interleaved;
+        EXPECT_PART(ac_model_face(tag + 4, body, 5, test == ContactCase::ChangedOffset, 0) == draw);
+        EXPECT_PART(draw ? triangles > floor : triangles == floor);
+        EXPECT_PART(!ac_model_face(tag + 4, body, 5, 0, 0));
+    }
+    if (reserve) {
+        U extra[7];
+        std::memcpy(extra, memory + end + 4, sizeof extra);
+        EXPECT_PART(!ac_model_face(end + 4, extra, 7, 0, 0));
+    }
+    EXPECT_PART(frozen == f.bytes);
+    // An expired, unfinished batch must not reserve the same slot on
+    // the next field. Use a new DMA range without resetting the session.
+    if (test == ContactCase::Expired)
+        check_shadow(fault, s, part, disc, layout, ContactCase::NextTilted);
+    acmodel::invalidate();
+    memory = nullptr;
+}
+
+// Two isolated tread pads. No support polygon may fill the open
+// space between them. The unindexed registration point cannot cast.
+void check_tread_gap() {
+    Mesh mesh;
+    mesh.positions = {{-.5f, 0, -.4f}, {-.16f, 0, -.4f}, {-.5f, 0, .4f}, {-.16f, 0, .4f},
+                      { .5f, 0, -.4f}, { .16f, 0, -.4f}, { .5f, 0, .4f}, { .16f, 0, .4f},
+                      {  8.f, 0, 8.f}};
+    mesh.triangles = {{0, 1, 2, 0, true}, {1, 2, 3, 0, true},
+                      {4, 5, 6, 0, true}, {5, 6, 7, 0, true}};
+    const auto bands = shadow::support(mesh, Slot::TankBase);
+    EXPECT_PART(bands.size() == 4);
+    struct V { int32_t fx, fy; float z; };
+    shadow::Outline<V> outline;
+    const auto project = [](Point p, V& v) {
+        v = {int32_t(p.x * 64 * 65536), int32_t(p.z * 64 * 65536), 512.f};
+        return true;
+    };
+    EXPECT_PART(outline.prepare(bands, project, {}, 6, true));
+    unsigned left = 0, right = 0;
+    for (U k = 0; k < 6; ++k)
+        outline.emit(k, [&](V a, V b, V c) {
+            EXPECT_PART(k == 0);
+            EXPECT_PART((a.fx < 0) == (b.fx < 0) && (b.fx < 0) == (c.fx < 0));
+            EXPECT_PART(std::abs(b.fx) <= 32 * 65536 && std::abs(c.fx) <= 32 * 65536);
+            ++(a.fx < 0 ? left : right);
+        });
+    EXPECT_PART(left && right && left + right == outline.count);
+    EXPECT_PART(!shadow::contact(Slot::Head) && !shadow::contact(Slot::BladeLeft));
+}
+void check_shadows(const std::filesystem::path& examples) {
+    reset_mods();
+    installed.id = "fixture.legs";
+    installed.root = examples / "solstice-legs";
+    activate_parts();
+    for (unsigned k = 0; k <= unsigned(ShadowFault::WrongController); ++k) {
+        const auto fault = ShadowFault(k);
+        check_shadow(fault, 23, S::ShinLeft);
+        check_shadow(fault, 25, S::QuadLowerRearRight);
+        check_shadow(fault, 17, S::TankBase);
+    }
+    constexpr ShadowLayout profiles[] = {{8, 5, 0},   {8, 6, 0},   {10, 7, 2}, {12, 10, 0},
+                                         {14, 11, 2}, {16, 12, 0}, {20, 16, 4}};
+    for (Disc disc : {Disc::Ac10, Disc::Ac11})
+        for (const auto& profile : profiles) {
+            check_shadow(ShadowFault::None, 23, S::ShinLeft, disc, profile);
+            check_shadow(ShadowFault::WrongIndex, 23, S::ShinLeft, disc, profile);
+        }
+    for (Disc disc : {Disc::Ac10, Disc::Ac11}) {
+        for (auto test : {ContactCase::Corrupt, ContactCase::PeerAfterFirst, ContactCase::ChangedOffset,
+                          ContactCase::Restored, ContactCase::Expired, ContactCase::Interleaved})
+            check_shadow(ShadowFault::None, 17, S::TankBase, disc, {14, 11, 2}, test);
+        check_shadow(ShadowFault::None, 25, S::QuadLowerRearRight, disc, {8, 6, 0}, ContactCase::Interleaved);
+        for (auto tail : {Tail::PointA, Tail::PointB, Tail::Reserve32, Tail::Reserve40}) {
+            check_shadow(ShadowFault::None, 25, S::QuadLowerRearRight, disc, {8, 6, 0}, ContactCase::Interleaved, tail);
+            for (auto fault : {ShadowFault::MissVertex, ShadowFault::WrongColor, ShadowFault::WrongJoint,
+                               ShadowFault::WrongLink, ShadowFault::MutatedGP0, ShadowFault::Peer})
+                check_shadow(fault, 25, S::QuadLowerRearRight, disc, {8, 6, 0}, ContactCase::Single, tail);
+        }
+        for (auto tail : {Tail::Partial, Tail::Extra, Tail::BadJoint, Tail::Unknown, Tail::Recycled, Tail::TimedOut,
+                          Tail::BadMarker, Tail::BadSize, Tail::SameDescriptor, Tail::UnknownReservation})
+            check_shadow(ShadowFault::None, 25, S::QuadLowerRearRight, disc, {8, 6, 0}, ContactCase::Single, tail);
+        check_shadow(ShadowFault::None, 23, S::ShinLeft, disc, {8, 6, 0}, ContactCase::Interleaved);
+    }
+    reset_mods();
+    std::fprintf(stderr, "PASS player shadow ownership and packet checks\n");
+}
 } // namespace
 
 bool check_ownership(const std::filesystem::path& examples) {
@@ -402,6 +766,8 @@ int main(int argc, char** argv) {
         return 2;
     if (!check_ownership(std::filesystem::path(argv[1]).parent_path()))
         return 6;
+    check_tread_gap();
+    check_shadows(std::filesystem::path(argv[1]).parent_path());
     installed.id = "fixture.head";
     installed.root = argv[1];
     reset_mods();

@@ -1164,7 +1164,7 @@ static std::atomic<int> ac_lock_30fps{1};
 static bool ac_dynamic_frame_skip = false;
 extern "C" int ac_movie_output_fps(void) { return ac_lock_30fps.load() ? 30 : 60; }
 extern "C" int ac_menu_movies_enabled(void) { return ac_movies_on.load(); }
-#include "../../../launcher/hard_lock.hpp"
+#include "../../../launcher/combat_view.hpp"
 // -1 hides this control on unsupported discs and in multiplayer.
 static std::atomic<int> ac_hard_lock_setting{-1};
 static std::atomic<int> g_ovl_sess_hard_lock{-1};
@@ -1276,7 +1276,7 @@ static void ac_preload_step(const CPUState* cpu, uint32_t pc) {
     if (pos == 0x79610) {
         if (!ac_preload_signals.awaitingControl()) return;
         const auto& layout = AcHardLock::ac1_mission;
-        const bool valid = AcHardLock::Session::overlay_valid(layout,g_psx_ram);
+        const bool valid = AcPresentation::combat_scene(layout,g_psx_ram);
         controlled = valid && AcHardLock::Session::can_lock_now(layout,g_psx_ram);
     } else if (pos == 0x883e4 || pos == 0x8a5b0 || pos == 0x8a640 || pos == 0x8a698) {
         const unsigned row = g_psx_ram[0x1f37c9];
@@ -12475,7 +12475,7 @@ static void sdl_vblank_present(void) {
     bool combat = false;
     if (ac_hard_lock.profile && g_psx_ram && !sio1_link_active && !psx_netplay_active()) {
         for (int i = 0; i < ac_hard_lock.profile->count; ++i)
-            combat |= AcHardLock::Session::overlay_valid(*ac_hard_lock.profile->layouts[i], g_psx_ram);
+            combat |= AcPresentation::combat_scene(*ac_hard_lock.profile->layouts[i], g_psx_ram);
     }
     gpu_ws_set_ac_hud(combat);
     const int camera = ac_camera_step.load(std::memory_order_relaxed);

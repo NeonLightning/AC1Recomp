@@ -2,7 +2,7 @@
 
 [AC1Recomp](../README.md) · [Installing mods](setup.md#standalone-launcher) · [Making a mod](modding.md#movie-and-texture-mods)
 
-## Movie and texture packs in 0.4.4
+## Movie and texture packs in 0.4.5
 
 1. Run setup once for each game generated with an older runtime. After that, adding or changing a pack only needs a game restart.
 2. Select the game and choose **Mods → Install ZIP**. In RecompLauncher use its mod manager. Check the pack is enabled and choose **Save & Close**.
@@ -28,6 +28,20 @@ The optional packs below are for the US releases of the first game. Each link do
 | [1.1 compatibility](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.4/AC1-NightShift-Interface-World-1.1-Compat-1.0.0.zip) | Optional red Ravens’ Nest emblem for US 1.1. Install Interface and World first. Skip this add-on on 1.0. |
 
 Disable a pack and restart to restore the original look. Your parts, stats, memory cards and savestates stay the same. If a restored state keeps an old image, start from the memory card.
+
+## Night Shift for Project Phantasma
+
+Choose any combination for US **SLUS-00670**. Install the ZIPs individually and restart the game. If you used the preview, remove its copy of the same mod before reinstalling. Each pack works on its own.
+
+| Download | What changes |
+| --- | --- |
+| [Interface and World](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.5/ACPP-NightShift-Interface-World-1.0.0.zip) | VT323 text, combat instruments, selected environments, road surfaces, briefing art and Arena selection windows. |
+| [AC Parts](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.5/ACPP-NightShift-AC-Parts-1.0.0.zip) | Military-blue cel shading for standard equipment. Custom paint can keep its original appearance. Rivals using identical equipment can share its finish. |
+| [Enemy ACs](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.5/ACPP-NightShift-Enemy-ACs-1.0.0.zip) | Body armor for all 49 Arena rivals, matched by part and palette. A custom player with an exact match can share the finish. |
+
+**Interface and World requires 0.4.5 or newer.** Run **Set Up** again if you built the game with an older player. The player combines detail patches with pictures from your own disc as they appear. It preserves native transparency and applies the changes in memory. You can play offline. The pack leaves music, movies and unmodified surfaces alone.
+
+[Making a texture patch](modding.md#texture-detail-patches) · [Night Shift for Armored Core](#night-shift-for-armored-core)
 
 ## Capture your own files
 

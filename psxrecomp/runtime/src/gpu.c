@@ -5569,20 +5569,37 @@ static void ws_ac_hud_quad(int32_t vx[4], const int32_t vy[4]) {
     int y = vy[0];
     // Match complete instrument rows. Moving LOCK glyphs also use this
     // page and can travel through the outer thirds of the display.
-    int energy = vx[0] == 8 && vx[3] <= 28 && y >= 46 && y <= 204;
+    // Phantasma puts ENERGY and its meter ten rows above AC1's. Both
+    // flat fills, including a variable charge height, belong to the frame.
+    unsigned uv = gp0_cmd_buf[2] & 0xffffu;
+    int w = vx[3] - vx[0], h = vy[3] - y;
+    int small = w == 3 && h == 5 && (uv >> 8) == 0x1e;
+    int energy = (vx[0] == 8 && vx[3] <= 28 && y >= 46 && y <= 204) ||
+                 (vx[0] == 8 && y == 36 && w == 20 && vy[3] == 204 && uv == 0x4800) ||
+                 (vx[0] == 8 && w == 7 && y >= 37 && y < 46 && vy[3] <= 194 &&
+                  (gp0_cmd_buf[0] == 0x283c9646u || gp0_cmd_buf[0] == 0x283250a0u)) ||
+                 (y == 28 && vx[0] >= 8 && vx[3] <= 31 && small);
     int ap = (y == 22 && vx[0] >= 32 && vx[3] <= 95) ||
              (y == 38 && vx[0] >= 8 && vx[3] <= 31);
+    // Anchor the Arena opponent readout under AP. Its letter row and
+    // digit row use different cells. Do not capture a moving lock label.
+    int opponent = (y == 50 && vx[0] >= 40 && vx[3] <= 83 && small) ||
+                   (y == 56 && vx[0] >= 72 && vx[3] <= 95 && w == 5 && h == 7 &&
+                    uv <= 0x36 && uv % 6 == 0);
     int timer = (y == 16 || y == 24 || y == 40) && vx[0] >= 224;
     int weapons = (y == 112 || y == 120 || y == 130) && vx[0] >= 224;
-    int radar = vx[0] == 259 && y == 56 && vx[3] == 307;
-    // Project Phantasma uses small directional glyphs for radar contacts.
-    // Match the atlas row and footprint so moving lock text stays centered.
-    unsigned uv = gp0_cmd_buf[2] & 0xffffu;
+    // The AC1 grid ends at 306 (last atlas column), one pixel short of
+    // the 307 contact bounds. Keep both footprints on the line-strip pivot.
+    int radar = vx[0] == 259 && y == 56 &&
+                (vx[3] == 307 || (vx[3] == 306 && vy[3] == 104 &&
+                                  vx[1] == 306 && vy[1] == 56 && vx[2] == 259 && vy[2] == 104));
+    // Directional triangles and the hollow target dot occupy distinct
+    // cells. Match both footprints without moving nearby lock text.
     int contact = (gp0_cmd_buf[0] >> 24) == 0x2c &&
-                  uv >= 0xe0a0 && uv <= 0xe0bf &&
                   vx[0] >= 256 && vx[0] <= 307 && y >= 53 && y <= 104 &&
-                  vx[3] - vx[0] == 5 && vy[3] - y == 3;
-    if (energy || ap) pivot = 0;
+                  ((uv >= 0xe0a0 && uv <= 0xe0bf && w == 5 && h == 3) ||
+                   (uv == 0xe0b8 && w == 4 && h == 4));
+    if (energy || ap || opponent) pivot = 0;
     else if (timer || weapons || radar || contact) pivot = 320;
     for (int i = 0; i < 4; ++i) vx[i] = ws_scale_about(vx[i], pivot);
 }
@@ -6176,6 +6193,15 @@ static void gp0_exec_shaded_textured_quad(void) {
     }
 }
 
+// The yellow warning and red exclusion contours are independent LINE_F2
+// segments. In Project Phantasma, rotating the clipped contour can put
+// its left endpoint at 258, one game pixel past the radar grid at 259.
+static int ws_ac_radar_limit(uint32_t command, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+    return (command == 0x4000a0a0u || command == 0x400000c8u) &&
+           x0 >= 258 && x0 <= 307 && y0 >= 56 && y0 <= 104 &&
+           x1 >= 258 && x1 <= 307 && y1 >= 56 && y1 <= 104;
+}
+
 /* Execute mono line (GP0 0x40-0x47) — Bresenham */
 static void gp0_exec_mono_line(void) {
     int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
@@ -6194,7 +6220,12 @@ static void gp0_exec_mono_line(void) {
         return;
     }
     int32_t vx[2] = { x0, x1 };
-    ws_nw_hud_shift_vertices(vx, 2);
+    if (ws_ac_hud && ws_active() && ws_ac_radar_limit(gp0_cmd_buf[0], x0, y0, x1, y1)) {
+        vx[0] = ws_scale_about(x0, 320);
+        vx[1] = ws_scale_about(x1, 320);
+    } else {
+        ws_nw_hud_shift_vertices(vx, 2);
+    }
     x0 = vx[0]; x1 = vx[1];
     x0 += draw_offset_x; y0 += draw_offset_y;
     x1 += draw_offset_x; y1 += draw_offset_y;

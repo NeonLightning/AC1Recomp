@@ -472,26 +472,35 @@ static int ac_staging_slot(const StagingCacheEntry *entries, int count,
         # The post-GTE projection observer and GP0 substitution changed the
         # runtime digests. Neither adds a v11 section. Limit peer imports
         # to these release players, even when two titles share a digest.
-        # Entry, previous Linux, previous Windows, new Linux, new Windows.
+        # Per entry point, ordered pairs of (Linux, Windows) for the legacy,
+        # model, radar, Arena meter and both boundary updates. GPU submission
+        # changed, but the v11 machine layout did not.
         model_profiles = (
-            ('80011e6c', 'ceb7a4da', 'c2905d0b', '01fd9acd', '41c1fd7b'),
-            ('80011e94', 'b79a1726', '53e540a1', '9e7fbbca', 'b6b393b8'),
-            ('80011d84', '81739d13', '53e540a1', 'a887647a', 'b6b393b8'),
+            ('80011e6c', ('ceb7a4da', 'c2905d0b'), ('01fd9acd', '41c1fd7b'), ('9680ea78', 'c07b7434'), ('67d74aca', '581bbfe1'), ('2eed113f', '83eaaab9'), ('c2248196', 'b746ad35')),
+            ('80011e94', ('b79a1726', '53e540a1'), ('9e7fbbca', 'b6b393b8'), ('ac71c09f', '9c766b22'), ('46eae1fc', 'eb48e17a'), ('8ffbea9d', 'e500a549'), ('e7a0ca91', '0a2a1c64')),
+            ('80011d84', ('81739d13', '53e540a1'), ('a887647a', 'b6b393b8'), ('30a9da72', '9c766b22'), ('ea18db79', 'eb48e17a'), ('210dba0d', 'e500a549'), ('f5bee3df', '0a2a1c64')),
         )
         # Parallel Windows prebuilds and strict Full setup change the compiler
         # fingerprint only. Never share DLLs across those compiler namespaces.
         # A 0.4.2 PGXP slot retains the v11 guest layout on both platforms.
         old_emitter, preload_emitter = '0x6fd56f02u', '0xb6d419d7u'
         model_readers, model_imports, preload_imports = [], [], []
-        for game, old_linux, old_win, linux_id, win_id in model_profiles:
-            dest, peer = (win_id, linux_id) if windows else (linux_id, win_id)
-            reader = (f'(entry == 0x{game}u && '
-                      f'(codegen == {old_emitter} || codegen == {preload_emitter}) && '
-                      f'execution == 0x{dest}u)')
-            model_readers.append(reader)
-            allowed = ' || '.join(f'h[8] == 0x{p}u' for p in (old_linux, old_win, peer))
-            model_imports.append(f'({reader} && ({allowed}))')
-            preload_imports.append(f'({reader} && (h[8] == execution || {allowed}))')
+        for game, legacy, *readers in model_profiles:
+            models = readers[0]
+            previous = ' || '.join(f'h[8] == 0x{p}u' for p in legacy + models)
+            sources = legacy
+            for pair in readers:
+                dest, peer = pair[int(windows)], pair[int(not windows)]
+                compiler = f'codegen == {preload_emitter}'
+                if pair == models:
+                    compiler = f'(codegen == {old_emitter} || {compiler})'
+                reader = f'(entry == 0x{game}u && {compiler} && execution == 0x{dest}u)'
+                model_readers.append(reader)
+                allowed = ' || '.join(f'h[8] == 0x{p}u' for p in sources + (peer,))
+                model_imports.append(f'({reader} && ({allowed}))')
+                sources += pair
+                # The previous compiler predates the HUD updates.
+                preload_imports.append(f'({reader} && ({previous}))')
         model_player = '(' + ' || '.join(model_readers) + ')'
         quiet_player='('+' || '.join((quiet_ac1,quiet_pp,film_ac1,film_pp,film_moa))+')'
         destinations+=' && !'+quiet_player+' && !'+model_player
@@ -666,13 +675,14 @@ static int create_render_targets(void) {''')
         change('    TexPush tp = {0};','''    p_vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,s_pl_tex,1,1,&hd[hd_batch].set,0,NULL);
     TexPush tp = {0};
     tp.mode=hd_mode; memcpy(tp.region,hd_rect,sizeof hd_rect);''')
-        change('    int isolate = (semi >= 0);','''    if (hd_batch || gpu_hd_textures_replacements_enabled())
+        native_triangle = '    tex_triangle_begin(semi, s_texfilter, lod, twx, twy, tox, toy);'
+        change(native_triangle,'''    if (hd_batch || gpu_hd_textures_replacements_enabled())
         hd_select(texpage,clut_x,clut_y,lim,semi);
     if (hd_batch) {
         lod = hd[hd_batch].levels>1 && hd_mode!=5 && !twx && !twy &&
               lim==lim_buf && gpu_ac_world_packet();
     }
-    int isolate = (semi >= 0);''')
+''' + native_triangle)
         change('const int lod = lim ? 0 : s_lod_taps;', 'int lod = lim ? 0 : s_lod_taps;')
         change('tp.filter = s_tb_filter;', 'tp.filter = hd_batch ? 0 : s_tb_filter;')
     if src.name=='main.cpp':

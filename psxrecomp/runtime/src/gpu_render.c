@@ -201,6 +201,27 @@ void gr_copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
     if (g_effective == GR_BACKEND_VULKAN) g_b->vram_read(0,0);
     gpu_hd_textures_end_copy();
 }
+#ifndef AC1_MODEL_MODS
+int gr_acquire_model_image(uint64_t image, GpuHdTextureImage* out) {
+    (void)image; (void)out;
+    return 0;
+}
+void gr_release_model_image(GpuHdTextureImage* image) { (void)image; }
+#endif
+
+void gr_draw_model_triangle(const GrModelTriangle* tri) {
+    /* Host images have no CLUT, texture window, VRAM source or dump identity.
+     * Keep destination invalidation identical to existing model draws. */
+    if (!g_b->draw_model_triangle || !tri->image) {
+        gr_draw_flat_triangle(tri->x[0], tri->y[0], tri->x[1], tri->y[1],
+                              tri->x[2], tri->y[2], tri->flat);
+        return;
+    }
+    g_b->draw_model_triangle(tri);
+    hd_invalidate_triangle(tri->x[0], tri->y[0], tri->x[1], tri->y[1], tri->x[2], tri->y[2]);
+    g_hd_perspective = 0;
+}
+
 void gr_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) {
     g_b->draw_flat_triangle(x0, y0, x1, y1, x2, y2, c);
     hd_invalidate_triangle(x0, y0, x1, y1, x2, y2);

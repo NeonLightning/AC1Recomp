@@ -675,7 +675,7 @@ extern "C" int gpu_hd_textures_acquire_cached_draw(uint16_t tp, uint16_t cx, uin
                         return 0;
                     lease.reset(new (std::nothrow) Lease);
                     if (!lease) return 0;
-                    if (duck_texture_pack_acquire_decoded(session->duck, match.entry_id, &lease->duck) != HD_TEXTURE_LOOKUP_FOUND) return 0;
+                    if (duck_texture_pack_acquire_for_draw(session->duck, &query, &match, &lease->duck) != HD_TEXTURE_LOOKUP_FOUND) return 0;
                     image->rgba = lease->duck.rgba; image->width = lease->duck.width;
                     image->height = lease->duck.height; image->stride = lease->duck.stride;
                 }
@@ -697,7 +697,7 @@ extern "C" int gpu_hd_textures_acquire_cached_draw(uint16_t tp, uint16_t cx, uin
                     DecodedParts decoded; size_t ready = 0;
                     for (size_t i = 0; i < count; ++i) {
                         if (duck_texture_pack_request_decode(session->duck, matches[i].entry_id) != HD_TEXTURE_LOOKUP_FOUND) continue;
-                        if (duck_texture_pack_acquire_decoded(session->duck, matches[i].entry_id, &decoded.pixels[i]) == HD_TEXTURE_LOOKUP_FOUND) ++ready;
+                        if (duck_texture_pack_acquire_for_draw(session->duck, &query, &matches[i], &decoded.pixels[i]) == HD_TEXTURE_LOOKUP_FOUND) ++ready;
                     }
                     if (!ready) return 0;
                     lease->composition = compose(query, matches, decoded, count, std::move(signature), palette);

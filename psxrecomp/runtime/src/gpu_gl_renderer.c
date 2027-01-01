@@ -509,7 +509,7 @@ enum {
     RTH_WIDE_RECOVERY, RTH_INTERP_SUSPENDED, RTH_PRESENT_VRAM,
     RTH_PRESENT_WIDE, RTH_STATE, RTH_PEEK, RTH_RING_CAPTURE, RTH_DYN_STEP,
     RTH_FRAME, RTH_FG_SRC, RTH_DEPTH, RTH_HD_NOTE, RTH_DITHER, RTH_WIDE_FEEDBACK,
-    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY
+    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY, RTH_MODEL_TRI
 };
 /* GP0(A0) whose payload gpu.c is still streaming into its array (the
  * facade's vram_upload_open, emulation thread), tracked whatever the HD
@@ -4966,20 +4966,25 @@ static void gpu_line(int x0,int y0,uint16_t c0,int x1,int y1,uint16_t c1,int sem
  * stencil (mask) write value is constant within each pass; the semi pass is
  * also where PS1 blending applies. lim = uv sampling bounds (see
  * tri_uv_limits); NULL computes them from the vertices. */
-static void gpu_textured_triangle(const int *xs, const int *ys,
-                                  const int *us, const int *vs,
-                                  const float *col, uint16_t texpage,
-                                  uint16_t clut_x, uint16_t clut_y, int rawtex,
-                                  int semi, const int *lim) {
+static void gpu_submit_texture(const int *xs, const int *ys,
+                               const int *us, const int *vs,
+                               const float *col, uint16_t texpage,
+                               uint16_t clut_x, uint16_t clut_y, int rawtex,
+                               int semi, const int *lim,
+                               const GpuHdTextureImage *albedo, GLuint hd_tex) {
+    /* An opaque host image owns its whole UV domain. Preserve all guest
+     * texture state for the next ordinary PSX primitive. */
+    const GLuint bank = albedo ? 0 : s_selected_bank_tex;
+    const int live_clut = albedo ? 0 : s_selected_bank_live_clut;
     /* PS1 dithering: texture-modulated polygons only (never raw texels or
      * rectangles), while E1 bit 9 is set. */
-    const int dither_tex = s_dither_mode && s_dither_bit && !rawtex && !s_prim_rect;
+    const int dither_tex = !albedo && s_dither_mode && s_dither_bit && !rawtex && !s_prim_rect;
     // Mode 2 needs proven world geometry. Sprites, HUD and untracked packets
     // retain point sampling; their cutout pixels must stay sharp.
     const int untracked=(lim && !s_projected_uv_valid) || (!s_pc_valid && !s_pq_valid);
     /* [video] texture_lod rides in the filter batch key (bit 4) for proven
      * world geometry only; sprites and HUD keep their exact texels. */
-    int filter = s_selected_bank_tex ? 0 :
+    int filter = (albedo || bank) ? 0 :
         ((s_tex_filter==2 && untracked ? 0 : s_tex_filter) |
          (s_tex_lod && !untracked ? 16 : 0));
     int lim_buf[4];
@@ -5000,13 +5005,15 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
     int depth  = (texpage >> 7) & 3; if (depth > 2) depth = 2;
 
     flush_cpu_upload();   /* if a CPU->VRAM upload is pending it flushes the batch first */
-    if (!s_selected_bank_tex)
-        flush_pack_if_sampling(base_x, base_y, depth, clut_x, clut_y);
-    else if (s_selected_bank_live_clut)
-        flush_pack_if_sampling(-1, 0, depth, clut_x, clut_y);
     GpuHdTextureImage hd = {0};
-    GLuint hd_tex = 0;
-    if (s_hd_native_authority && !s_selected_bank_tex) {
+    if (albedo) {
+        hd = *albedo;
+    } else if (!bank) {
+        flush_pack_if_sampling(base_x, base_y, depth, clut_x, clut_y);
+    } else if (live_clut) {
+        flush_pack_if_sampling(-1, 0, depth, clut_x, clut_y);
+    }
+    if (!albedo && s_hd_native_authority && !bank) {
         uint32_t window = (uint32_t)(s_tw_mask_x | (s_tw_mask_y << 5) |
                                     (s_tw_off_x << 10) | (s_tw_off_y << 15));
         if (gpu_hd_textures_acquire_gl_draw(texpage, clut_x, clut_y, lim, window,
@@ -5031,20 +5038,21 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
      * not at all under texture-window batching, see s_twin_batching). */
     {
         flush_flat_batch();   /* painter order: flat GEO before textured */
-        int twx = s_tw_mask_x, twy = s_tw_mask_y, tox = s_tw_off_x, toy = s_tw_off_y;
+        int twx = albedo ? 0 : s_tw_mask_x, twy = albedo ? 0 : s_tw_mask_y;
+        int tox = albedo ? 0 : s_tw_off_x, toy = albedo ? 0 : s_tw_off_y;
         int gate = bd_prim_gate(xs, 3, 1); /* backdrop-stretch gate is also a batch key */
         /* Batch key and isolation come from the build's tier
          * (gl_batch_policy.h): LLE draws every semi prim alone; HLE keeps
          * painter-ordered opaque + modes 0/1/3 runs in one dual-source draw. */
         const GlBatchClass batch_class = gl_batch_classify(semi, s_mask_check,
-            mod_texture_bank_batchable(s_selected_bank_tex != 0, s_mask_check, semi));
+            mod_texture_bank_batchable(bank != 0, s_mask_check, semi));
         const int batch_semi = batch_class.key;
         const int isolate = batch_class.isolate;
         const int tdmode = pgxp_tri_depth_mode(semi);
         if (tdmode) depth_before_tri();
         int reason = -1;
         if (s_tb_n > 0) {
-            if (s_tb_bank_tex != s_selected_bank_tex || s_tb_bank_live_clut != s_selected_bank_live_clut || s_tb_hd_tex != hd_tex) reason = 0;
+            if (s_tb_bank_tex != bank || s_tb_bank_live_clut != live_clut || s_tb_hd_tex != hd_tex) reason = 0;
             else if (isolate) reason = 0;
             else if (batch_semi != s_tb_semi) reason = 1;
             else if (s_mask_set != s_tb_mask) reason = 2;
@@ -5070,8 +5078,8 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             s_tb_semi = batch_semi; s_tb_mask = s_mask_set; s_tb_filter = filter; s_tb_gate = gate;
             s_tb_depth = tdmode;
             s_tb_b3d = s_bcls_on && pgxp_tri_is_3d();
-            s_tb_bank_tex = s_selected_bank_tex;
-            s_tb_bank_live_clut = s_selected_bank_live_clut;
+            s_tb_bank_tex = bank;
+            s_tb_bank_live_clut = live_clut;
             s_tb_hd_tex = hd_tex;
             s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
         }
@@ -5123,11 +5131,30 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
                 else if (code > 0.0f) t0[i * TEXV + 7] = -code;   /* a_col.a (TEX_VS) */
             }
         }
+        if (albedo) {
+            /* Clamp after optional PGXP seam expansion. The HD shader wraps
+             * integer UV at 256. Keep the two outside texel centers in range. */
+            const float du = 128.0f / albedo->width, dv = 128.0f / albedo->height;
+            float *v = &s_tb[s_tb_n * TEXV];
+            for (int i = 0; i < 3; ++i, v += TEXV) {
+                v[2] = fminf(256.0f - du, fmaxf(du, v[2]));
+                v[3] = fminf(256.0f - dv, fmaxf(dv, v[3]));
+            }
+        }
         pgxp_tri_log_tri('T', tdmode, semi, &s_tb[s_tb_n * TEXV], TEXV);
         s_tb_n += 3;
         if (isolate) flush_tex_batch();   /* draw this semi prim alone, in submission order */
     }
-    gpu_hd_textures_release_image(&hd);
+    if (!albedo) gpu_hd_textures_release_image(&hd);
+}
+
+static void gpu_textured_triangle(const int *xs, const int *ys,
+                                  const int *us, const int *vs,
+                                  const float *col, uint16_t texpage,
+                                  uint16_t clut_x, uint16_t clut_y, int rawtex,
+                                  int semi, const int *lim) {
+    gpu_submit_texture(xs, ys, us, vs, col, texpage, clut_x, clut_y, rawtex,
+                       semi, lim, NULL, 0);
 }
 
 /* Draw a flat-colored rect (GEO program) DIRECTLY into the active wide surface
@@ -5590,6 +5617,65 @@ static void glb_draw_flat_triangle(int x0,int y0,int x1,int y1,int x2,int y2,uin
     gpu_triangle(x0,y0,col, x1,y1,col, x2,y2,col, s_semi_en?s_semi_mode:-1);
     precise_consumed();
 }
+#ifdef AC1_MODEL_MODS
+/* Immutable model IDs are never reused. Resident images can finish their
+ * queued frame without locking the model registry once per face. A miss
+ * must acquire a live image before creating any new GL object. */
+static GLuint gl_model_albedo(uint64_t key, GpuHdTextureImage *image) {
+    int slot = hd_gl_find(key, UINT64_MAX);
+    if (slot >= 0) {
+        HdGlTexture *t = &s_hd_gl_cache[slot];
+        t->last_use = ++s_hd_gl_cache_clock;
+        image->width = t->width;
+        image->height = t->height;
+        image->source_width = image->source_height = 256;
+        image->alpha_mode = 2;
+        return t->texture;
+    }
+    if (!gr_acquire_model_image(key, image)) return 0;
+    return hd_gl_texture(image);
+}
+#endif
+
+/* The software authority keeps the same flat proxy as an untextured
+ * replacement. Only the GL presentation pass may see the host image. */
+static void glb_draw_model_triangle(const GrModelTriangle *tri) {
+    const int32_t *x = tri->x, *y = tri->y;
+    const uint16_t flat = tri->flat;
+    if (cpu_raster_required()) {
+        int faithful = native_draw_begin();
+        sw_draw_flat_triangle(x[0], y[0], x[1], y[1], x[2], y[2], flat);
+        native_draw_end(faithful);
+    }
+    if (s_raster_ok) {
+        GLuint texture = 0;
+#ifdef AC1_MODEL_MODS
+        GpuHdTextureImage image = {0};
+        texture = gl_model_albedo(tri->image, &image);
+        if (texture) {
+            const int limits[4] = {0, 0, 255, 255};
+            /* Mode 2 samples the opaque RGBA image directly. Cancel the
+             * PSX modulation scale in TEX_FS without quantizing the light. */
+            const float shade = tri->light * (128.0f / 255.0f);
+            float color[9];
+            for (int i = 0; i < 3; ++i) {
+                color[3*i] = color[3*i+1] = color[3*i+2] = shade;
+                s_projected_u[i] = tri->u[i] * 256.0f;
+                s_projected_v[i] = tri->v[i] * 256.0f;
+                s_pq[i] = tri->q[i];
+            }
+            s_projected_uv_valid = s_pq_valid = 1;
+            gpu_submit_texture(x, y, NULL, NULL, color, 0, 0, 0, 0, -1,
+                               limits, &image, texture);
+        }
+        if (image.lease) gr_release_model_image(&image);
+#endif
+        if (!texture)
+            gpu_triangle(x[0], y[0], flat, x[1], y[1], flat, x[2], y[2], flat, -1);
+    }
+    precise_consumed();
+}
+
 static void glb_draw_gouraud_triangle(int x0,int y0,uint16_t c0,int x1,int y1,uint16_t c1,int x2,int y2,uint16_t c2) {
     if (cpu_raster_required()) {
         int faithful = native_draw_begin();
@@ -10898,6 +10984,7 @@ static const GpuRenderBackend GL_BACKEND = {
     .set_depth_triangle = glb_set_depth_triangle,
     .wide_feedback_rect = glb_wide_feedback_rect,
     .display_mode_changed = depth24_upload_policy,
+    .draw_model_triangle = glb_draw_model_triangle,
 };
 
 /* ==== Render thread: recording, replay, hand-off ===========================
@@ -11381,6 +11468,20 @@ static void rtb_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y
     RTH_DIRECT_OR(RTH_REC(RTH_FLAT_TRI, rth_prim_flags(), x0, y0, x1, y1, x2, y2, c));
     glb_draw_flat_triangle(x0, y0, x1, y1, x2, y2, c);
 }
+static void rtb_draw_model_triangle(const GrModelTriangle *tri) {
+    if (rth_record_mode()) {
+        /* The ring owns a snapshot of the triangle and the stable numeric
+         * handle only. Resolve and upload on the context owner during replay. */
+        void *p = rt_cmd_begin(RTH_MODEL_TRI, rth_prim_flags(), sizeof(*tri));
+        if (p) {
+            memcpy(p, tri, sizeof(*tri));
+            rt_cmd_commit();
+            return;
+        }
+        gl_rth_acquire("model_triangle_oversize");
+    }
+    glb_draw_model_triangle(tri);
+}
 static void rtb_draw_gouraud_triangle(int x0, int y0, uint16_t c0, int x1, int y1, uint16_t c1,
                                       int x2, int y2, uint16_t c2) {
     RTH_DIRECT_OR(RTH_REC(RTH_GOURAUD_TRI, rth_prim_flags(), x0, y0, c0, x1, y1, c1, x2, y2, c2));
@@ -11617,6 +11718,7 @@ static const GpuRenderBackend GL_RT_BACKEND = {
     .vram_upload_open = rtb_vram_upload_open,
     .wide_feedback_rect = rtb_wide_feedback_rect,
     .display_mode_changed = rtb_display_mode_changed,
+    .draw_model_triangle = rtb_draw_model_triangle,
 };
 
 /* ---- replay (render thread) ---------------------------------------------- */
@@ -11653,6 +11755,12 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
     case RTH_FILL:      glb_fill_rect(v[0], v[1], v[2], v[3], (uint16_t)v[4]); break;
     case RTH_COPY:      glb_copy_rect(v[0], v[1], v[2], v[3], v[4], v[5]); break;
     case RTH_FLAT_TRI:  glb_draw_flat_triangle(v[0], v[1], v[2], v[3], v[4], v[5], (uint16_t)v[6]); break;
+    case RTH_MODEL_TRI: {
+        GrModelTriangle tri;
+        memcpy(&tri, payload, sizeof tri);
+        glb_draw_model_triangle(&tri);
+        break;
+    }
     case RTH_GOURAUD_TRI:
         glb_draw_gouraud_triangle(v[0], v[1], (uint16_t)v[2], v[3], v[4], (uint16_t)v[5],
                                   v[6], v[7], (uint16_t)v[8]);

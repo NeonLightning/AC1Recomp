@@ -2,7 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include "hard_lock.hpp"
+#include "combat_view.hpp"
 #include "ac_model.h"
 
 namespace acmodel {
@@ -160,62 +160,31 @@ struct Ram {
 };
 } // namespace owner_detail
 
-// The tracked and four-legged control paths have a second callback.
-// Require the matching movement mode as well as the scene signatures.
-// Keep this separate from targeting and input, which have their own rules.
-inline bool live_model_scene(const AcHardLock::Layout& scene, const uint8_t* ram, uint32_t stride = 0) {
+// AC1 locks the controls before fading out of AC Test. Only a previously
+// verified, still living player can retain a model during this exact phase.
+// This never grants input or targeting access.
+inline bool exit_pose(const AcHardLock::Layout& scene, const uint8_t* ram) {
     using Gate = AcHardLock::Session;
-    if (Gate::overlay_valid(scene, ram))
-        return true;
-    uint32_t controller, mode;
-    switch (scene.controller_pc) {
-    case 0x8080c:
-        controller = 0x8238c;
-        mode = 0x27a;
-        break;
-    case 0x7e2d0:
-        controller = 0x7fe0c;
-        mode = 0x280;
-        break;
-    case 0x7e920:
-        controller = 0x804d0;
-        mode = 0x280;
-        break;
-    case 0x86840:
-        controller = 0x88364;
-        mode = 0x278;
-        break;
-    case 0x86e30:
-        controller = 0x889f8;
-        mode = 0x278;
-        break;
-    default:
-        return false;
-    }
-    const auto id = ram[scene.state + mode];
-    if (id != 1 && id != 2)
-        return false;
-    if (stride && stride != (id == 1 ? 17u : 25u))
-        return false;
-    auto alternate = scene;
-    alternate.controller_pc = controller;
-    return Gate::overlay_valid(alternate, ram);
+    return scene.controller_pc == AcHardLock::ac1_mission.controller_pc &&
+           Gate::u32(ram, scene.lock_flags) == 0x500u && Gate::u16(ram, scene.state + scene.off.alive) &&
+           Gate::u16(ram, scene.actor_base + scene.off.actor_ap);
 }
 
 // Sample on the owning thread at a stable draw boundary. Never retain offsets
 // across a scene, equipment change, state restore or failed resolution.
-inline bool resolve(const uint8_t* ram, std::size_t size, Disc disc, Head& out) noexcept {
+inline bool resolve(const uint8_t* ram, std::size_t size, Disc disc, Head& out,
+                    const Head* previous = nullptr) noexcept {
     using namespace owner_detail;
     using Gate = AcHardLock::Session;
     out = {};
     if (!ram || size < limit ||
         (disc != Disc::Ac10 && disc != Disc::Ac11 && disc != Disc::PP && disc != Disc::MoA))
         return false;
-    const bool ac = live_model_scene(AcHardLock::ac1_mission, ram);
-    const bool pp = live_model_scene(AcHardLock::pp_mission, ram);
-    const bool pp_arena = live_model_scene(AcHardLock::pp_arena, ram);
-    const bool moa = live_model_scene(AcHardLock::moa_mission, ram);
-    const bool moa_arena = live_model_scene(AcHardLock::moa_arena, ram);
+    const bool ac = AcPresentation::combat_scene(AcHardLock::ac1_mission, ram);
+    const bool pp = AcPresentation::combat_scene(AcHardLock::pp_mission, ram);
+    const bool pp_arena = AcPresentation::combat_scene(AcHardLock::pp_arena, ram);
+    const bool moa = AcPresentation::combat_scene(AcHardLock::moa_mission, ram);
+    const bool moa_arena = AcPresentation::combat_scene(AcHardLock::moa_arena, ram);
     if (int(ac) + int(pp) + int(pp_arena) + int(moa) + int(moa_arena) != 1 ||
         (pp || pp_arena) != (disc == Disc::PP) || (moa || moa_arena) != (disc == Disc::MoA))
         return false;
@@ -224,7 +193,9 @@ inline bool resolve(const uint8_t* ram, std::size_t size, Disc disc, Head& out) 
                         : pp_arena ? AcHardLock::pp_arena
                         : moa      ? AcHardLock::moa_mission
                                    : AcHardLock::moa_arena;
-    if (!Gate::is_p1_active(scene, ram) || !Gate::can_lock_now(scene, ram))
+    const bool locked = !Gate::can_lock_now(scene, ram);
+    if (!Gate::is_p1_active(scene, ram) ||
+        (locked && (!previous || !previous->count || !exit_pose(scene, ram))))
         return false;
 
     Head next;
@@ -247,7 +218,7 @@ inline bool resolve(const uint8_t* ram, std::size_t size, Disc disc, Head& out) 
     next.controller = m.ptr(next.actor + scene.off.actor_ctrl);
     if (next.controller != scene.controller_pc) {
         Block lower;
-        if (!live_model_scene(scene, ram, next.stride) || !m.block(m.ptr(next.bank + 4 * 0xe1), lower) ||
+        if (!AcPresentation::combat_scene(scene, ram, next.stride) || !m.block(m.ptr(next.bank + 4 * 0xe1), lower) ||
             lower.count != (next.stride == 17 ? 3u : 27u))
             return false;
         const auto hip = model.at(next.stride - 3);
@@ -261,6 +232,8 @@ inline bool resolve(const uint8_t* ram, std::size_t size, Disc disc, Head& out) 
     const int item = ram[scene.state + (ac ? 0x27f : disc == Disc::PP ? 0x285 : 0x27d)];
     if (item < (ac ? 10 : 18))
         next.item = item;
+    if (locked && !next.same_attachment(*previous))
+        return false;
     out = next;
     return true;
 }

@@ -3,8 +3,10 @@
 // No addresses or executable callbacks are ever taken from the mod package.
 #include "ac_model.h"
 #include "model_glb.hpp"
+#include "model_albedo.hpp"
 #include "model_parts.hpp"
 #include "model_fx.hpp"
+#include "model_shadow.hpp"
 #include "mod_plugins.h"
 #include "mod_runtime.h"
 #include "gte.h"
@@ -54,28 +56,58 @@ struct Projection {
     I tip = -32768;
     fx::Capture samples;
     State pose{};
-};
-struct DrawGroup {
-    Projection capture;
-    U end{}, matched{};
-    fx::Split split;
-    // Each lane is committed separately. A failed or absent replacement
-    // always leaves every native packet in that lane untouched.
-    enum Status : uint8_t { Pending, Rendered, Stock };
-    Status status[2]{};
-    std::array<bool, fx::faces> consumed{};
-    std::array<U, fx::span / 4> original{};
+    U jointCursor{}; // Nonzero only during a verified P1 floor pass.
+    shadow::Depth depth;
+    rig::Binding caster;
 };
 struct Vertex {
     float x, y, z;
     I fx, fy;
 };
+struct DrawGroup {
+    shadow::Outline<Vertex> outline;
+    Projection capture;
+    U end{}, matched{}, sequence{}, casterSequence{};
+    bool fresh() const {
+        return capture.descriptor && U(s_frame_count) - capture.frame <= 6;
+    }
+    fx::Split split;
+    // Each lane is committed separately. A failed or absent replacement
+    // always leaves every native packet in that lane untouched.
+    enum Status : uint8_t { Pending, Deferred, Rendered, Stock };
+    bool castsFloor = false;
+    Status status[2]{};
+    std::array<bool, fx::faces> consumed{};
+    std::array<U, fx::span / 4> original{};
+};
 struct Projected {
     uint16_t a, b, c, color;
     float z;
+    const Face* face;
+    float light;
 };
+
+AlbedoSet<pieces> albedos;
+
+struct Batch {
+    std::vector<Vertex> vertices;
+    std::vector<Projected> visible;
+    void reserve(const Mesh& mesh) {
+        vertices.resize(std::max(vertices.size(), mesh.positions.size()));
+        visible.reserve(mesh.triangles.size());
+    }
+};
+
 struct Replacement {
     Mesh mesh;
+    shadow::Silhouette silhouette;
+    // At most one pending contact draw per slot. A second instance
+    // uses the ordinary scratch batch without overwriting this one.
+    Batch contact;
+    U waiting = Invalid;
+    I dx{}, dy{};
+    U shadows{};
+    uint64_t albedo = 0;
     U shown = 0, skipped = 0;
     bool conflict = false;
     bool active() const { return !conflict && !mesh.triangles.empty(); }
@@ -85,13 +117,16 @@ struct Cache {
     std::array<Replacement, pieces> parts{};
     Head owner{};
     rig::Assembly rig;
-    U frame = Invalid;
+    U frame = Invalid, lastPlayable = Invalid;
+    bool recent(U now) const {
+        // Keep the normal draw lifetime and cap a continuous exit at five seconds.
+        return owner.count && now - frame <= 6 && now - lastPlayable <= 300;
+    }
     U groups{}, hits{}, shown{}, skipped{};
     Projection pending;
     std::vector<DrawGroup> history;
     std::vector<uint8_t> byAddress;
-    std::vector<Vertex> vertices;
-    std::vector<Projected> visible;
+    Batch scratch;
     bool trace = false;
     bool active(Slot s) const { return s != Slot::None && parts[size_t(s)].active(); }
     void forget_draws() {
@@ -107,6 +142,7 @@ Cache& cache() {
 }
 void reset() {
     ac_model_enabled = 0;
+    albedos.clear();
     cache() = Cache{};
 }
 
@@ -160,15 +196,25 @@ void enable(bool head) {
         auto& part = c.parts[j];
         if (part.active() || part.conflict) {
             part.conflict = true;
+            albedos.clear(j, j + 1);
+            part.albedo = 0;
             part.mesh = {};
             std::fprintf(stderr, "Player model conflict: enable only one %s replacement. Keeping stock.\n",
                          filenames[j]);
             continue;
         }
-        c.vertices.resize(std::max(c.vertices.size(), mesh.positions.size()));
-        c.visible.reserve(mesh.triangles.size());
+        c.scratch.reserve(mesh);
+        if (shadow::contact(slot))
+            part.contact.reserve(mesh);
         std::fprintf(stderr, "Player model loaded %s/%s faces=%zu slot=%s\n", pkg->id.c_str(),
                      feature.c_str(), mesh.triangles.size(), filenames[j]);
+        if (std::any_of(mesh.triangles.begin(), mesh.triangles.end(), [](const Face& f) { return f.mapped; })) {
+            part.albedo = albedos.load(j, path);
+            if (part.albedo)
+                std::fprintf(stderr, "Player model albedo loaded slot=%s\n", filenames[j]);
+        }
+        if (slot != Slot::BladeLeft)
+            part.silhouette = shadow::support(mesh, slot);
         part.mesh = std::move(mesh);
     }
     const char* trace = std::getenv("AC1_MODEL_TRACE");
@@ -194,7 +240,8 @@ bool same_owner(const Cache& c, const Ram& m, const rig::Binding& binding) {
     const auto* current = c.rig.find(binding.part.descriptor, a);
     using Gate = AcHardLock::Session;
     return a.count && current && binding.matches(*current) &&
-           live_model_scene(*a.layout, m.bytes, a.stride) && Gate::can_lock_now(*a.layout, m.bytes) &&
+           AcPresentation::combat_scene(*a.layout, m.bytes, a.stride) &&
+           (Gate::can_lock_now(*a.layout, m.bytes) || (c.recent(U(s_frame_count)) && exit_pose(*a.layout, m.bytes))) &&
            Gate::is_p1_active(*a.layout, m.bytes) &&
            m.ptr(a.actor + a.layout->off.actor_ctrl) == a.controller &&
            m.ptr(a.actor + a.pose_offset) == a.pose && m.ptr(a.pose + 0x1c) == a.combined &&
@@ -203,7 +250,7 @@ bool same_owner(const Cache& c, const Ram& m, const rig::Binding& binding) {
 }
 
 // Projection caller -> source vertex register. Only observed part passes
-// qualify. Auxiliary passes (including the floor shadow) use stock geometry.
+// qualify. The floor has a separate caller and stricter ownership checks.
 U input_register(Disc disc, bool arena, U link) {
     if (disc == Disc::MoA) {
         if (arena) {
@@ -323,11 +370,39 @@ bool beam_root(const Projection& b, const fx::Split& split, const Ram& m, Extent
     return root.lo[1] <= root.hi[1] && b.tip > root.hi[1];
 }
 
+// Project the same physical part that supplied the current body dimensions.
+// The middle bank is a collection of crude contact boxes, never a scale source.
+DrawGroup* caster_for(Cache& c, const Projection& b, const Ram& m) {
+    const auto& a = c.owner;
+    DrawGroup* found = nullptr;
+    for (auto& group : c.history) {
+        const auto& body = group.capture;
+        if (!body.descriptor || body.jointCursor || body.pool != b.pool || group.end > b.begin ||
+            b.frame - body.frame > 1 || body.binding.slot != b.binding.slot ||
+            body.binding.part.index % a.stride != b.binding.part.index % a.stride ||
+            body.binding.base != b.binding.base || group.status[0] == DrawGroup::Stock ||
+            body.samples.count < body.binding.primary ||
+            !same_owner(c, m, body.binding))
+            continue;
+        if (!found || body.begin > found->capture.begin)
+            found = &group;
+    }
+    return found;
+}
+
 bool capture_group(Cache& c, DrawGroup& out, const Projection& b, const Ram& m, U end) {
     if (!b.begin || end <= b.begin || end > owner_detail::limit || end - b.begin > fx::span || !b.pose.H ||
         b.samples.invalid || b.samples.count < 3 || !same_owner(c, m, b.binding))
         return false;
-    if (b.binding.slot == Slot::Head) {
+    DrawGroup* caster = nullptr;
+    auto depth = b.depth;
+    if (b.jointCursor) {
+        caster = caster_for(c, b, m);
+        if (!caster || !shadow::flattened(b.pose.RT) ||
+            !shadow::joint(c.owner, b.binding, m, b.jointCursor) ||
+            !shadow::packets(m, b.binding, b.samples, b.begin, end, depth, out.split))
+            return false;
+    } else if (b.binding.slot == Slot::Head) {
         if (!head_packets(out.split, b, m, end))
             return false;
     } else if (!fx::resolve(m, c.owner.bank, b.binding.part, b.samples, b.begin, end, out.split))
@@ -344,6 +419,15 @@ bool capture_group(Cache& c, DrawGroup& out, const Projection& b, const Ram& m, 
     if (out.status[0] == DrawGroup::Stock && !blade)
         return false;
     out.capture = b;
+    out.sequence = c.groups;
+    out.castsFloor = false;
+    if (caster) {
+        caster->castsFloor = true;
+        out.casterSequence = caster->sequence;
+        out.capture.caster = caster->capture.binding;
+        out.capture.body = caster->capture.body;
+        out.capture.depth = depth;
+    }
     if (blade)
         out.capture.emitter = root;
     out.end = end;
@@ -353,12 +437,13 @@ bool capture_group(Cache& c, DrawGroup& out, const Projection& b, const Ram& m, 
     return true;
 }
 
-void finish(Cache& c, const Ram& m) {
+void finish(Cache& c, const Ram& m, U nextLink) {
     auto& b = c.pending;
-    const U end = cursor(m, b.pool);
-    if (b.begin && end > b.begin) {
+    const U last = cursor(m, b.pool);
+    const U end = b.jointCursor ? shadow::floor_end(m, b.binding, b.begin, last, nextLink) : last;
+    if (b.begin && last > b.begin) {
         for (auto& prev : c.history)
-            if (prev.capture.descriptor && prev.capture.begin < end && b.begin < prev.end)
+            if (prev.capture.descriptor && prev.capture.begin < last && b.begin < prev.end)
                 prev.capture.descriptor = 0;
     }
     // A blade-only mod observes the arm to find the beam. With a dormant
@@ -402,7 +487,8 @@ bool fallback(Cache& c, Slot slot, const char* why) {
     return false;
 }
 
-bool submit(Cache& c, const Projection& b, Slot slot, I dx, I dy) {
+bool prepare(Cache& c, DrawGroup& group, Slot slot, I dx, I dy, Batch& batch) {
+    const auto& b = group.capture;
     const auto& g = b.pose;
     auto& part = c.parts[size_t(slot)];
     const auto& mesh = part.mesh;
@@ -417,6 +503,8 @@ bool submit(Cache& c, const Projection& b, Slot slot, I dx, I dy) {
         scale = {length, length, length};
     } else if (scale.x <= 0 || scale.y <= 0 || scale.z <= 0)
         return fallback(c, slot, "flat-bounds");
+    else
+        mesh.fit.apply(anchor, scale);
     const auto project = [&](Point v, Vertex& p) -> bool {
         const float a = anchor.x + scale.x * v.x, b = anchor.y + scale.y * v.y,
                     d = anchor.z + scale.z * v.z;
@@ -435,14 +523,25 @@ bool submit(Cache& c, const Projection& b, Slot slot, I dx, I dy) {
         p.fy = I(std::round(p.y * 65536.f));
         return true;
     };
+    if (b.jointCursor) {
+        if (!group.outline.prepare(part.silhouette, project, b.depth, group.split.count,
+                                   shadow::contact(slot)))
+            return fallback(c, slot, "shadow-outline");
+        ++part.shadows;
+        if (c.trace && (part.shadows == 1 || part.shadows % 60 == 0))
+            std::fprintf(stderr, "Player model shadow slot=%s count=%u frame=%u row=%u faces=%u outline=%u\n",
+                         filenames[size_t(slot)], part.shadows, b.frame, b.binding.part.index,
+                         group.split.count, group.outline.count);
+        return true;
+    }
     for (size_t j = 0; j < mesh.positions.size(); ++j)
-        if (!project(mesh.positions[j], c.vertices[j]))
+        if (!project(mesh.positions[j], batch.vertices[j]))
             return false;
-    c.visible.clear();
-    for (auto tri : mesh.triangles) {
-        const auto& p = c.vertices[tri.a];
-        const auto& q = c.vertices[tri.b];
-        const auto& r = c.vertices[tri.c];
+    batch.visible.clear();
+    for (const auto& tri : mesh.triangles) {
+        const auto& p = batch.vertices[tri.a];
+        const auto& q = batch.vertices[tri.b];
+        const auto& r = batch.vertices[tri.c];
         const float a = q.x - p.x, b = q.y - p.y, d = r.x - p.x, e = r.y - p.y;
         const float area = a * e - b * d;
         if (std::abs(area) < 0.0001f || (!tri.doubleSided && area >= 0))
@@ -459,21 +558,45 @@ bool submit(Cache& c, const Projection& b, Slot slot, I dx, I dy) {
             0.66f + 0.34f * std::clamp((area < 0 ? 1.f : -1.f) * (-0.32f * nx - 0.69f * ny - 0.64f * nz) /
                                            std::sqrt(nx * nx + ny * ny + nz * nz),
                                        0.f, 1.f);
-        c.visible.push_back({tri.a, tri.b, tri.c, paint(tri.rgb, light), p.z + q.z + r.z});
+        batch.visible.push_back({tri.a, tri.b, tri.c, paint(tri.rgb, light), p.z + q.z + r.z, &tri, light});
     }
-    if (c.visible.empty())
+    if (batch.visible.empty())
         return fallback(c, slot, "no-visible-faces");
-    std::sort(c.visible.begin(), c.visible.end(), [](auto& p, auto& q) { return p.z > q.z; });
+    std::sort(batch.visible.begin(), batch.visible.end(), [](auto& p, auto& q) { return p.z > q.z; });
+    return true;
+}
+
+void draw(Cache& c, const DrawGroup& group, Slot slot, const Batch& batch) {
+    const auto& b = group.capture;
+    auto& part = c.parts[size_t(slot)];
     gr_set_semi_transparency(0, 0);
     gr_set_perspective_triangle(0, 0, 0, 0);
-    for (auto& tri : c.visible) {
-        const auto& p = c.vertices[tri.a];
-        const auto& q = c.vertices[tri.b];
-        const auto& r = c.vertices[tri.c];
+    for (auto& tri : batch.visible) {
+        const auto& p = batch.vertices[tri.a];
+        const auto& q = batch.vertices[tri.b];
+        const auto& r = batch.vertices[tri.c];
         gr_set_precise_triangle(1, p.fx, p.fy, q.fx, q.fy, r.fx, r.fy);
         gr_set_depth_triangle(1, p.z, q.z, r.z);
-        gr_draw_flat_triangle(p.fx >> 16, p.fy >> 16, q.fx >> 16, q.fy >> 16, r.fx >> 16, r.fy >> 16,
-                              tri.color);
+        if (part.albedo && tri.face->mapped) {
+            GrModelTriangle t{};
+            t.image = part.albedo;
+            t.flat = tri.color;
+            t.light = tri.light;
+            const auto* uv = tri.face->uv;
+            const Vertex* corners[] = {&p, &q, &r};
+            const float nearest = std::min({p.z, q.z, r.z});
+            for (int k = 0; k < 3; ++k) {
+                t.x[k] = corners[k]->fx >> 16;
+                t.y[k] = corners[k]->fy >> 16;
+                t.u[k] = uv[k].u;
+                t.v[k] = uv[k].v;
+                t.q[k] = nearest / corners[k]->z;
+            }
+            gr_draw_model_triangle(&t);
+        } else {
+            gr_draw_flat_triangle(p.fx >> 16, p.fy >> 16, q.fx >> 16, q.fy >> 16, r.fx >> 16, r.fy >> 16,
+                                  tri.color);
+        }
     }
     ++c.shown;
     ++part.shown;
@@ -481,16 +604,34 @@ bool submit(Cache& c, const Projection& b, Slot slot, I dx, I dy) {
         std::fprintf(stderr,
                      "Player model draw shown=%u groups=%u skipped=%u packets=%u visible=%zu item=%d "
                      "arena=%d slot=%s count=%u stride=%u row=%u\n",
-                     c.shown, c.groups, c.skipped, c.hits, c.visible.size(), c.owner.item,
+                     c.shown, c.groups, c.skipped, c.hits, batch.visible.size(), c.owner.item,
                      int(c.owner.arena), filenames[size_t(slot)], part.shown, c.owner.stride,
                      b.binding.part.index);
+}
+
+// DMA links may change when the ordering table is assembled. Check
+// every captured payload before suppressing even one native command.
+bool complete(const DrawGroup& group, const Ram& m) {
+    const auto& split = group.split;
+    const U start = group.capture.begin;
+    for (U i = 0; i < split.count; ++i) {
+        const U offset = split.command[i];
+        if (offset < 4 || offset >= group.end - start || (offset & 3))
+            return false;
+        const auto* original = group.original.data() + offset / 4;
+        const U n = original[-1] >> 24;
+        if (n < 4 || n > 12 || n * 4 > group.end - start - offset ||
+            (m.w(start + offset - 4) >> 24) != n ||
+            std::memcmp(original, m.bytes + start + offset, 4 * n))
+            return false;
+    }
     return true;
 }
 } // namespace
 
 void invalidate() {
     Cache& c = cache();
-    c.frame = Invalid;
+    c.frame = c.lastPlayable = Invalid;
     c.owner = {};
     c.forget_draws();
 }
@@ -527,20 +668,24 @@ void project(const U* r, const State& g, bool single) {
     U raw;
     std::memcpy(&raw, scratch + 16, sizeof(raw));
     const U d = offset(raw);
+    const U link = r[31] & 0x1fffffu;
     auto& b = c.pending;
     if (b.descriptor) {
         // Never promote a timed-out or reallocated candidate.
         if (now - b.frame > 2 || b.pool != m.ptr(c.owner.bank - 16))
             b.descriptor = 0;
-        else if (b.descriptor != d)
-            finish(c, m);
+        // The last floor descriptor can remain in scratch for the first
+        // projection of an effect. Close it before its cursor drifts. All
+        // packet, joint and caster checks still run on the full group.
+        else if (b.descriptor != d || (b.jointCursor && single && shadow::following_effect(link)))
+            finish(c, m, single && b.descriptor != d ? link : 0);
     }
     const U tag = single && d && d <= owner_detail::limit - 28 && !(d & 3) ? m.h(d + 22) : 0;
     const bool candidate = tag >= 0xe0 && tag <= 0xe7;
     if (now != c.frame || (!c.owner.count && candidate)) {
         Head current;
         if (sio1_link_active || psx_netplay_active() ||
-            !resolve(m.bytes, owner_detail::limit, c.disc, current)) {
+            !resolve(m.bytes, owner_detail::limit, c.disc, current, c.recent(now) ? &c.owner : nullptr)) {
             invalidate();
             c.frame = now;
             return;
@@ -548,8 +693,12 @@ void project(const U* r, const State& g, bool single) {
         if (!current.same_attachment(c.owner))
             c.forget_draws();
         c.frame = now;
+        if (AcHardLock::Session::can_lock_now(*current.layout, m.bytes))
+            c.lastPlayable = now;
         c.owner = current;
         c.rig.build(c.owner, m, [&](Slot s) { return c.active(s); });
+        if (shadow::supported(c.disc))
+            shadow::include_proxies(c.rig, c.owner, m);
     }
     if (!candidate || !c.owner.count)
         return;
@@ -557,7 +706,13 @@ void project(const U* r, const State& g, bool single) {
     const auto* mount = c.rig.find(d, a);
     if (!mount || mount->tag != tag)
         return;
-    const U reg = input_register(c.disc, a.arena, r[31] & 0x1fffffu);
+    const bool ground = shadow::middle(a, *mount);
+    if (ground && (link != shadow::caller || !shadow::joint(a, *mount, m, offset(r[16])))) {
+        if (b.descriptor)
+            b.begin = 0;
+        return;
+    }
+    const U reg = ground ? 5 : input_register(c.disc, a.arena, link);
     if (!reg)
         return;
     const Part& part = mount->part;
@@ -567,6 +722,8 @@ void project(const U* r, const State& g, bool single) {
         b.binding = *mount;
         b.descriptor = d;
         b.pose = g;
+        if (ground)
+            b.jointCursor = offset(r[16]);
         b.pool = m.ptr(a.bank - 16);
         b.begin = cursor(m, b.pool);
     }
@@ -582,6 +739,13 @@ void project(const U* r, const State& g, bool single) {
     const U ordinal = (p - part.begin) / 8;
     if (!b.samples.add(ordinal, U(g.SXY[2]))) {
         b.begin = 0;
+        return;
+    }
+    if (ground) {
+        if (ordinal >= b.depth.vertex.size() || offset(r[16]) != b.jointCursor)
+            b.begin = 0;
+        else
+            b.depth.vertex[ordinal] = g.SZ[3];
         return;
     }
     if (ordinal < mount->primary || mount->slot == Slot::Head)
@@ -605,7 +769,7 @@ static int face(U addr, const U* packet, int words, I dx, I dy) {
     auto& group = c.history[id - 1];
     const auto& split = group.split;
     auto& b = group.capture;
-    if (!b.descriptor || U(s_frame_count) - b.frame > 6 || addr < b.begin + 4 || addr >= group.end ||
+    if (!group.fresh() || addr < b.begin + 4 || addr >= group.end ||
         U(words) * 4 > group.end - addr)
         return 0;
     const auto first = split.command.begin(), last = first + split.count;
@@ -630,17 +794,77 @@ static int face(U addr, const U* packet, int words, I dx, I dy) {
             ++c.skipped;
             return 0;
         }
+        if (b.jointCursor) {
+            // The caster can be rejected after projection but before the
+            // ordering table reaches its shadow. Keep both paths stock.
+            const auto& caster = c.history[group.casterSequence % c.history.size()];
+            if (!shadow::joint(c.owner, b.binding, m, b.jointCursor) || !same_owner(c, m, b.caster) ||
+                (status == DrawGroup::Pending &&
+                 (caster.sequence != group.casterSequence || caster.status[0] == DrawGroup::Stock ||
+                  (caster.status[0] != DrawGroup::Rendered && (!caster.fresh() || !complete(caster, m))) ||
+                  !b.caster.owned(m, c.owner)))) {
+                b.descriptor = 0;
+                return 0;
+            }
+        }
+        const Slot slot = effect ? Slot::BladeLeft : b.binding.slot;
+        auto& part = c.parts[size_t(slot)];
         if (status == DrawGroup::Pending) {
-            const Slot slot = effect ? Slot::BladeLeft : b.binding.slot;
-            status = c.active(slot) && submit(c, b, slot, dx, dy) ? DrawGroup::Rendered : DrawGroup::Stock;
-            if (status == DrawGroup::Stock)
+            // The first face is often the far edge of a tread. The game
+            // draws the floor between its far and near faces. Validate and
+            // prepare now, then issue the opaque contact piece at its near
+            // face. Never postpone a blade, FX lane or unrelated object.
+            const bool wait = group.castsFloor && split.count > 1 && split.count == split.body &&
+                              shadow::contact(slot) &&
+                              (part.waiting >= c.history.size() ||
+                               !c.history[part.waiting].fresh() ||
+                               c.history[part.waiting].capture.binding.slot != slot ||
+                               c.history[part.waiting].status[0] != DrawGroup::Deferred);
+            if ((wait || b.jointCursor) && !complete(group, m)) {
+                b.descriptor = 0;
+                return 0;
+            }
+            Batch& batch = wait ? part.contact : c.scratch;
+            if (!c.active(slot) || !prepare(c, group, slot, dx, dy, batch)) {
+                status = DrawGroup::Stock;
                 ++c.skipped;
+            } else if (wait) {
+                part.waiting = U(id - 1);
+                part.dx = dx;
+                part.dy = dy;
+                status = DrawGroup::Deferred;
+            } else {
+                if (!b.jointCursor)
+                    draw(c, group, slot, batch);
+                status = DrawGroup::Rendered;
+            }
+        } else if (status == DrawGroup::Deferred && group.matched + 1 == split.count) {
+            if (part.waiting != U(id - 1) || dx != part.dx || dy != part.dy ||
+                !b.binding.owned(m, c.owner) || !complete(group, m)) {
+                b.descriptor = 0;
+                ++c.skipped;
+                return 0;
+            }
+            draw(c, group, slot, part.contact);
+            part.waiting = Invalid;
+            status = DrawGroup::Rendered;
         }
     }
     if (++group.matched == split.count)
         b.descriptor = 0;
-    if (status != DrawGroup::Rendered)
+    if (status == DrawGroup::Stock)
         return 0;
+    if (b.jointCursor) {
+        const U pass = shadow::contact(b.binding.slot) ? group.matched - 1 : j;
+        group.outline.emit(pass, [](const Vertex& p, const Vertex& q, const Vertex& r) {
+            gr_set_semi_transparency(0, 0);
+            gr_set_perspective_triangle(0, 0, 0, 0);
+            gr_set_precise_triangle(1, p.fx, p.fy, q.fx, q.fy, r.fx, r.fy);
+            gr_set_depth_triangle(1, p.z, q.z, r.z);
+            gr_draw_flat_triangle(p.fx >> 16, p.fy >> 16, q.fx >> 16, q.fy >> 16,
+                                  r.fx >> 16, r.fy >> 16, shadow::shade);
+        });
+    }
     ++c.hits;
     return 1;
 }
@@ -658,4 +882,11 @@ PSX_MOD_CONSTRUCTOR(register_player_models) {
     }
     mod_register_activation_plugin("ac.model.head.v1", acmodel::enable_head, true);
     mod_register_activation_plugin("ac.model.parts.v1", acmodel::enable_parts, true);
+}
+
+extern "C" int gr_acquire_model_image(uint64_t image, GpuHdTextureImage* out) {
+    return acmodel::albedos.acquire(image, out);
+}
+extern "C" void gr_release_model_image(GpuHdTextureImage* image) {
+    acmodel::AlbedoSet<acmodel::pieces>::release(image);
 }

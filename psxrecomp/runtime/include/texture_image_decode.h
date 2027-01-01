@@ -15,6 +15,7 @@ struct TextureImageProbe {
 };
 
 struct DecodedTextureImage {
+    TextureImageFormat format = TextureImageFormat::Png;
     uint32_t width = 0;
     uint32_t height = 0;
     // Retain the decoder allocation with its matching release function.

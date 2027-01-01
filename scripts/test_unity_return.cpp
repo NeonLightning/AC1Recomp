@@ -14,12 +14,18 @@ static bool psx_netplay_active() { return netplay; }
 namespace AcPreload {
     static uint64_t loadingStatus() { return loading; }
 }
+static bool tracked=false;
 namespace AcHardLock {
     enum Layout { ac1_mission, pp_mission, pp_arena };
     struct Session {
-        static bool overlay_valid(Layout id,uint8_t*) { return id==pp_arena ? arena : live; }
+        static bool overlay_valid(Layout id,uint8_t*) { return id==pp_arena ? arena : live && !(tracked && id==ac1_mission); }
         static bool can_lock_now(Layout,uint8_t*) { return live; }
     };
+}
+namespace AcPresentation {
+    static bool combat_scene(AcHardLock::Layout id,uint8_t* ram) {
+        return (tracked && id == AcHardLock::ac1_mission) || AcHardLock::Session::overlay_valid(id,ram);
+    }
 }
 #include "../unity/Bridge/return.inc"
 
@@ -110,6 +116,23 @@ int main() {
     auto run=[&](unsigned revision) {
         ac_preload_revision=revision;
         state.reset();
+        // Restore a tank or quad directly into AC Test. No prior loader
+        // visit or target-assist controller match is available.
+        tracked=true;
+        live=false;
+        state.acTick(0x795c0);
+        nest();
+        assert(!state.hint());
+        live=true;
+        assert(!AcHardLock::Session::overlay_valid(AcHardLock::ac1_mission,g_psx_ram));
+        state.acTick(0x795c4);
+        nest();
+        assert(!state.hint());
+        state.acTick(0x795c0);
+        nest();
+        assert((state.hint()>>16)==0x5243);
+        state.reset();
+        tracked=live=false;
         // A matched epilogue alone cannot arm anything.
         enter();
         finish();

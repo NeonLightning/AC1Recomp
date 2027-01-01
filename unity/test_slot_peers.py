@@ -20,6 +20,14 @@ static const uint32_t linux_id[] = {0xceb7a4dau, 0xb79a1726u, 0x81739d13u};
 static const uint32_t win_id[] = {0xc2905d0bu, 0x53e540a1u, 0x53e540a1u};
 static const uint32_t linux_model[] = {0x01fd9acdu, 0x9e7fbbcau, 0xa887647au};
 static const uint32_t win_model[] = {0x41c1fd7bu, 0xb6b393b8u, 0xb6b393b8u};
+static const uint32_t linux_radar[] = {0x9680ea78u, 0xac71c09fu, 0x30a9da72u};
+static const uint32_t win_radar[] = {0xc07b7434u, 0x9c766b22u, 0x9c766b22u};
+static const uint32_t linux_meters[] = {0x67d74acau, 0x46eae1fcu, 0xea18db79u};
+static const uint32_t win_meters[] = {0x581bbfe1u, 0xeb48e17au, 0xeb48e17au};
+static const uint32_t linux_edges[] = {0x2eed113fu, 0x8ffbea9du, 0x210dba0du};
+static const uint32_t win_edges[] = {0x83eaaab9u, 0xe500a549u, 0xe500a549u};
+static const uint32_t linux_margin[] = {0xc2248196u, 0xe7a0ca91u, 0xf5bee3dfu};
+static const uint32_t win_margin[] = {0xb746ad35u, 0x0a2a1c64u, 0x0a2a1c64u};
 static const uint32_t original_emitter = 0x6fd56f02u;
 static const uint32_t preload_emitter = 0xb6d419d7u;
 static uint32_t emitter = 0x6fd56f02u;
@@ -105,6 +113,116 @@ int main(void) {
         data[4] = preload_emitter;
         data[8] = peer;
         verify(i, data, model, pgxp);
+        /* The second boundary pass also accepts saves from the first one.
+         * Keep title, PGXP, emitter, platform and header checks intact. */
+        const uint32_t edges = WINDOWS_READER ? win_edges[i] : linux_edges[i];
+        const uint32_t margin = WINDOWS_READER ? win_margin[i] : linux_margin[i];
+        for (int latest = 0; latest < 2; ++latest) {
+            const uint32_t target = latest ? margin : edges;
+            const uint32_t other = latest ? (WINDOWS_READER ? linux_margin[i] : win_margin[i])
+                                          : (WINDOWS_READER ? linux_edges[i] : win_edges[i]);
+            const uint32_t prior[] = {linux_id[i], win_id[i], model, peer,
+                linux_radar[i], win_radar[i], linux_meters[i], win_meters[i],
+                other, linux_edges[i], win_edges[i]};
+            const unsigned count = sizeof prior / sizeof prior[0] - (latest ? 0 : 2);
+            for (unsigned k = 0; k < count; ++k) {
+                data[8] = prior[k];
+                data[4] = original_emitter;
+                verify(i, data, target, pgxp && k < 4);
+                data[4] = preload_emitter;
+                verify(i, data, target, pgxp);
+                for (unsigned j = 0; j < 9; ++j) {
+                    data[j] ^= 1u;
+                    verify(i, data, target, 0);
+                    data[j] ^= 1u;
+                }
+            }
+            for (unsigned j = 0; j < 3; ++j) {
+                if (j == i) continue;
+                data[8] = linux_edges[j];
+                verify(i, data, target, 0);
+                data[8] = linux_margin[j];
+                verify(i, data, target, 0);
+                data[8] = linux_meters[j];
+                verify(i, data, target, 0);
+            }
+            data[8] = target;
+            verify(i, data, target, 0);
+            verify(i, data, WINDOWS_READER ? win_meters[i] : linux_meters[i], 0);
+        }
+        data[8] = margin;
+        verify(i, data, edges, 0);
+        /* The Arena gauge update keeps the same serialized guest state.
+         * Accept prior releases, the radar preview and this title's peer. */
+        const uint32_t meters = WINDOWS_READER ? win_meters[i] : linux_meters[i];
+        const uint32_t meter_peer = WINDOWS_READER ? linux_meters[i] : win_meters[i];
+        const uint32_t earlier[] = {linux_id[i], win_id[i], model, peer,
+                                    linux_radar[i], win_radar[i], meter_peer};
+        for (unsigned k = 0; k < sizeof earlier / sizeof earlier[0]; ++k) {
+            data[8] = earlier[k];
+            data[4] = original_emitter;
+            verify(i, data, meters, pgxp && k < 4);
+            data[4] = preload_emitter;
+            verify(i, data, meters, pgxp);
+            for (unsigned j = 0; j < 9; ++j) {
+                data[j] ^= 1u;
+                verify(i, data, meters, 0);
+                data[j] ^= 1u;
+            }
+            data[5] = 39u;
+            verify(i, data, meters, 0);
+            data[5] = 0x20027u;
+        }
+        for (unsigned j = 0; j < 3; ++j) {
+            if (j == i) continue;
+            data[8] = linux_meters[j];
+            verify(i, data, meters, 0);
+            data[8] = linux_radar[j];
+            verify(i, data, meters, 0);
+        }
+        data[8] = meters;
+        verify(i, data, meters, 0);
+        verify(i, data, model, 0);
+        verify(i, data, WINDOWS_READER ? win_radar[i] : linux_radar[i], 0);
+        /* The radar fix changes only the presentation fingerprint.
+         * Preserve imports for both prior platforms and the new peer,
+         * with no reverse migration or generic cross-title exception. */
+        const uint32_t radar = WINDOWS_READER ? win_radar[i] : linux_radar[i];
+        const uint32_t other = WINDOWS_READER ? linux_radar[i] : win_radar[i];
+        const uint32_t sources[] = {linux_id[i], win_id[i], model, peer, other};
+        for (unsigned k = 0; k < sizeof sources / sizeof sources[0]; ++k) {
+            data[8] = sources[k];
+            data[4] = original_emitter;
+            verify(i, data, radar, pgxp && data[8] != other);
+            data[4] = preload_emitter;
+            verify(i, data, radar, pgxp);
+            for (unsigned j = 0; j < 9; ++j) {
+                data[j] ^= 1u;
+                verify(i, data, radar, 0);
+                data[j] ^= 1u;
+            }
+            data[5] = 39u;
+            verify(i, data, radar, 0);
+            data[5] = 0x20027u;
+        }
+        for (unsigned j = 0; j < 3; ++j) {
+            if (j == i) continue;
+            data[8] = linux_radar[j];
+            verify(i, data, radar, 0);
+            data[8] = linux_model[j];
+            verify(i, data, radar, 0);
+        }
+        data[8] = radar;
+        verify(i, data, model, 0);
+        verify(i, data, radar, 0);
+        // ABI-only import on the exact same execution and emitter.
+        data[5] = 39u;
+        verify(i, data, radar, pgxp);
+        data[4] = original_emitter;
+        verify(i, data, radar, 0);
+        data[4] = preload_emitter;
+        data[5] = 0x20027u;
+        data[8] = peer;
         emitter = original_emitter;
         verify(i, data, model, 0); /* No implicit downgrade. */
         data[4] = original_emitter;

@@ -40,6 +40,12 @@ MODEL_MANIFEST = "302133c24b1ce9a0f561b6bba22d10546dc8f5b800dcb1cfdcda5267470fb2
 # the full canonical manifest before a setup or live job can use this plan.
 WINDOWS_EXECUTION = "b6b393b82e4a6a170cde752983c97a863cb15038cabce51f9f59e123b06aaa9f"
 WINDOWS_MANIFEST = "b0bd55080aa9530a41a6f737bd7784dc47df3f0344e2d25d0ab1b06cf05bee31"
+# The widescreen HUD changes GPU submission only. Keep the full pair
+# platform-specific so a modified manifest still falls back safely.
+HUD_EXECUTION = "e7a0ca91e7ce2ff11bb8deafbf90d96b4fca7d8b0e5e6adf543a98b7613313cb"
+HUD_MANIFEST = "7ee585e8f1676c95ccaea5bff8556c96aeee96ca40434a722b6a7c16a71dbf09"
+WINDOWS_HUD_EXECUTION = "0a2a1c64bb7f6a209eb6e9ed72246091b96ad492e2a3dc4482cc7cc38d93dc66"
+WINDOWS_HUD_MANIFEST = "1576abf85848240e59e2ffbc696f7a820189786619ff1cbcdbf7051362cda286"
 CACHE_TAG = "cg18_b6d419d7_gcc15c8ed0_f2"
 MAPS = (52, 55, 56, 57, 60, 61, 62, 64, 65, 66, 67, 68, 71)
 # Zero is A.C. Test. Story IDs are one-based. Arena IDs follow map order.
@@ -93,8 +99,12 @@ def verify_player(manifest, folder, flavor, cps):
     identity = data.get("identity") if isinstance(data, dict) else None
     if sys.platform == "win32" or identity != EXECUTION:
         canonical = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")
-        reviewed = (((WINDOWS_EXECUTION, WINDOWS_MANIFEST),) if sys.platform == "win32" else
-                    ((OPENING_EXECUTION, OPENING_MANIFEST), (MODEL_EXECUTION, MODEL_MANIFEST)))
+        if sys.platform == "win32":
+            reviewed = ((WINDOWS_EXECUTION, WINDOWS_MANIFEST),
+                        (WINDOWS_HUD_EXECUTION, WINDOWS_HUD_MANIFEST))
+        else:
+            reviewed = ((OPENING_EXECUTION, OPENING_MANIFEST), (MODEL_EXECUTION, MODEL_MANIFEST),
+                        (HUD_EXECUTION, HUD_MANIFEST))
         require((identity, hashlib.sha256(canonical).hexdigest()) in reviewed,
                 "Unverified Project Phantasma player manifest")
     require(isinstance(data, dict) and data.get("schema") == 1 and data.get("profile") == "ENHANCED"

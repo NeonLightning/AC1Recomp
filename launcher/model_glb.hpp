@@ -18,14 +18,37 @@ namespace acmodel {
 struct Point {
     float x, y, z;
 };
+struct TexCoord { float u, v; };
 struct Face {
     uint16_t a, b, c;
     uint32_t rgb;
     bool doubleSided;
+    bool mapped = false;
+    TexCoord uv[3]{};
+};
+// Optional accessory fit, authored in the mesh's +Y up, +Z forward space.
+// The normalised pivot stays fixed when changing the equipment box.
+struct RigidFit {
+    Point scale{1.f, 1.f, 1.f}, extend{}, pivot{.5f, .5f, .5f};
+    bool enabled = false;
+
+    void apply(Point& anchor, Point& span) const {
+        if (!enabled)
+            return;
+        auto axis = [](float& center, float& size, float factor, float add, float fixed) {
+            const float length = std::clamp(size * factor + 54.f * add, size / 16.f, size * 1.5f);
+            center += (size - length) * fixed;
+            size = length;
+        };
+        axis(anchor.x, span.x, scale.x, extend.x, pivot.x - .5f);
+        axis(anchor.y, span.y, scale.y, extend.y, .5f - pivot.y);
+        axis(anchor.z, span.z, scale.z, extend.z, .5f - pivot.z);
+    }
 };
 struct Mesh {
     std::vector<Point> positions;
     std::vector<Face> triangles;
+    RigidFit fit;
 };
 namespace glb {
 using json11::Json;
@@ -60,17 +83,21 @@ struct Data {
     const uint8_t* bin;
     uint32_t bytes;
     std::array<uint32_t, 1024> offsets{};
-    bool view(const Json& key, bool xyz, Span& out) const {
+    // Floats are either positions or UVs. Indices are unsigned scalars.
+    enum class Field { Indices, Position, UV };
+    bool view(const Json& key, Field field, Span& out) const {
+        const bool vertex = field != Field::Indices;
+        const bool xyz = field == Field::Position;
         uint32_t a, v, count, component, vo, ao, n, stride;
         if (!index(key, root["accessors"], a))
             return false;
         const auto& attr = root["accessors"][a];
         if (!attr["sparse"].is_null() ||
             (!attr["normalized"].is_null() && attr["normalized"] != Json(false)) ||
-            !attr["extensions"].is_null() || attr["type"].string_value() != (xyz ? "VEC3" : "SCALAR") ||
+            !attr["extensions"].is_null() || attr["type"].string_value() != (xyz ? "VEC3" : vertex ? "VEC2" : "SCALAR") ||
             !integer(attr["componentType"], 5126, component) ||
-            (xyz ? component != 5126 : (component != 5121 && component != 5123 && component != 5125)) ||
-            !integer(attr["count"], xyz ? maxVertices : maxFaces * 3, count) || !count ||
+            (vertex ? component != 5126 : (component != 5121 && component != 5123 && component != 5125)) ||
+            !integer(attr["count"], vertex ? maxVertices : maxFaces * 3, count) || !count ||
             !offset(attr["byteOffset"], ao) || !index(attr["bufferView"], root["bufferViews"], v))
             return false;
         const auto& obj = root["bufferViews"][v];
@@ -78,10 +105,10 @@ struct Data {
             !integer(obj["byteLength"], bytes, n) || !offset(obj["byteOffset"], vo) || vo > bytes ||
             n > bytes - vo || ao >= n)
             return false;
-        const uint32_t elem = xyz ? 12 : (component == 5121 ? 1 : component == 5123 ? 2 : 4);
-        const uint32_t align = xyz ? 4 : elem;
+        const uint32_t elem = xyz ? 12 : vertex ? 8 : (component == 5121 ? 1 : component == 5123 ? 2 : 4);
+        const uint32_t align = vertex ? 4 : elem;
         stride = elem;
-        if (!obj["byteStride"].is_null() && (!xyz || !integer(obj["byteStride"], 252, stride)))
+        if (!obj["byteStride"].is_null() && (!vertex || !integer(obj["byteStride"], 252, stride)))
             return false;
         if (stride < elem || stride % align || ao % align || (vo + ao) % align || elem > n - ao ||
             (count - 1) > (n - ao - elem) / stride)
@@ -127,7 +154,7 @@ struct Data {
         if ((!p["mode"].is_null() && p["mode"] != Json(4)) || !p["targets"].is_null() ||
             !p["extensions"].is_null() ||
             !index(p["attributes"]["POSITION"], root["accessors"], accessor) ||
-            !view(p["attributes"]["POSITION"], true, points) || !view(p["indices"], false, indices) ||
+            !view(p["attributes"]["POSITION"], Field::Position, points) || !view(p["indices"], Field::Indices, indices) ||
             indices.count % 3 || out.triangles.size() + indices.count / 3 > maxFaces ||
             !color(p, rgb, doubleSided))
             return false;
@@ -148,6 +175,16 @@ struct Data {
                 out.positions.push_back({v[0], v[1], v[2]});
             }
         }
+        // Optional sidecars keep the v1 flat path for absent, malformed or
+        // unsupported UVs. Validate before indexing, including interleaved data.
+        // A shared POSITION need not have the same UVs in another primitive.
+        Span uv;
+        bool mapped = view(p["attributes"]["TEXCOORD_0"], Field::UV, uv) && uv.count == points.count;
+        for (unsigned i = 0; mapped && i < uv.count; ++i) {
+            float v[2];
+            std::memcpy(v, uv.at(i), sizeof(v));
+            mapped = v[0] >= 0 && v[0] <= 1 && v[1] >= 0 && v[1] <= 1;
+        }
         const uint32_t start = offsets[accessor] - 1;
         for (unsigned i = 0; i < indices.count; i += 3) {
             uint16_t t[3];
@@ -167,11 +204,42 @@ struct Data {
             const double u = c.x - a.x, v = c.y - a.y, w = c.z - a.z;
             if (y * w == z * v && z * u == x * w && x * v == y * u)
                 return false;
-            out.triangles.push_back({t[0], t[1], t[2], rgb, doubleSided});
+            Face face{t[0], t[1], t[2], rgb, doubleSided};
+            if (mapped) {
+                for (int j = 0; j < 3; ++j) {
+                    float v[2];
+                    std::memcpy(v, uv.at(t[j] - start), sizeof(v));
+                    face.uv[j] = {v[0], v[1]};
+                }
+                face.mapped = true;
+            }
+            out.triangles.push_back(face);
         }
         return true;
     }
 };
+inline RigidFit rigid_fit(const Json& obj) {
+    RigidFit fit;
+    if (!obj.is_object() || (obj["scale"].is_null() && obj["extend"].is_null()))
+        return fit;
+    const auto vec = [](const Json& v, float lo, float hi, Point& dst) {
+        if (v.is_null())
+            return true;
+        if (v.array_items().size() != 3)
+            return false;
+        for (const auto& x : v.array_items())
+            if (!x.is_number() || !(x.number_value() >= lo && x.number_value() <= hi))
+                return false;
+        dst = {float(v[0].number_value()), float(v[1].number_value()), float(v[2].number_value())};
+        return true;
+    };
+    if (!vec(obj["scale"], 1.f / 16.f, 1.5f, fit.scale) ||
+        !vec(obj["extend"], 0.f, 1.5f, fit.extend) ||
+        !vec(obj["pivot"], 0.f, 1.f, fit.pivot))
+        return {};
+    fit.enabled = true;
+    return fit;
+}
 inline bool parse(const uint8_t* p, size_t n, Mesh& out) {
     out = {};
     if (!p || n < 32 || n > maxBytes || u32(p) != 0x46546c67 || u32(p + 4) != 2 || u32(p + 8) != n)
@@ -213,6 +281,7 @@ inline bool parse(const uint8_t* p, size_t n, Mesh& out) {
     if (prim.empty() || prim.size() > 32)
         return false;
     Mesh ready;
+    ready.fit = rigid_fit(root["meshes"][0]["extras"]["ac1Fit"]);
     Data source{root, payload + 8, declared};
     for (const auto& p : prim)
         if (!source.primitive(p, ready))

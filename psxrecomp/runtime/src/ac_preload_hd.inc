@@ -75,7 +75,7 @@ struct WarmPages {
             last.clip_u+last.clip_width>q.u_last && last.clip_v+last.clip_height>q.v_last) return false;
         DecodedParts pixels;
         for (size_t i=0;i<count;++i)
-            if (duck_texture_pack_acquire_decoded(session->duck,parts[i].entry_id,&pixels.pixels[i])
+            if (duck_texture_pack_acquire_for_draw(session->duck, &q, &parts[i], &pixels.pixels[i])
                     !=HD_TEXTURE_LOOKUP_FOUND || !pixels.pixels[i].rgba) return false;
         const uint32_t w=q.u_last-q.u_first+1,h=q.v_last-q.v_first+1;
         const uint64_t sw=pixels.pixels[0].width/parts[0].source_width;

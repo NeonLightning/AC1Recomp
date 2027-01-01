@@ -35,10 +35,11 @@ struct UnityMenuReturn {
     }
     void acTick(uint32_t caller) {
         // Also cover a slot restored inside combat and the v1.1 campaign.
-        // Use the two normal layout checks without enabling Target Assist.
+        // Use the HUD's combat gate for both controller families.
+        // A live AC Test restored from disk has no preceding Control event.
         if (caller!=0x795c0 || acLive || !g_psx_ram) return;
         const auto& layout=AcHardLock::ac1_mission;
-        if (AcHardLock::Session::overlay_valid(layout,g_psx_ram) &&
+        if (AcPresentation::combat_scene(layout,g_psx_ram) &&
             AcHardLock::Session::can_lock_now(layout,g_psx_ram)) {
             reset();
             acLive=true;

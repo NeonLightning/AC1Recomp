@@ -24,13 +24,17 @@ MOD_SOURCES = ('CMakeLists.txt', 'launcher/hud_mod_loader.cpp', 'launcher/model_
               'psxrecomp/runtime/src/ac_movies.h', 'psxrecomp/runtime/src/mod_runtime.cpp',
               'psxrecomp/runtime/src/gpu_hd_textures.cpp', 'psxrecomp/runtime/include/gpu_hd_textures.h',
               'psxrecomp/runtime/src/duckstation_texture_pack.cpp', 'psxrecomp/runtime/include/duckstation_texture_pack.h',
-              'launcher/model_head.hpp', 'launcher/model_glb.hpp', 'launcher/model_parts.hpp',
-              'launcher/model_fx.hpp', 'psxrecomp/runtime/include/ac_model.h',
+              'launcher/combat_view.hpp', 'launcher/model_head.hpp', 'launcher/model_glb.hpp', 'launcher/model_parts.hpp',
+              'launcher/model_fx.hpp', 'launcher/model_albedo.hpp', 'launcher/model_shadow.hpp',
+              'psxrecomp/runtime/include/ac_model.h',
+              'psxrecomp/runtime/include/gpu_render.h', 'psxrecomp/runtime/src/gpu_render.c',
+              'psxrecomp/runtime/src/gpu_gl_renderer.c', 'psxrecomp/runtime/src/gpu_vk_renderer.c',
+              'psxrecomp/runtime/include/texture_image_decode.h', 'psxrecomp/runtime/src/texture_image_decode.cpp',
               'psxrecomp/runtime/src/main.cpp', 'psxrecomp/runtime/src/gte.cpp',
               'psxrecomp/runtime/src/gpu.c', 'psxrecomp/runtime/include/gpu_primitive_reject.h',
               'psxrecomp/runtime/third_party/json11/json11.hpp', 'psxrecomp/runtime/third_party/json11/json11.cpp')
 # unity/prepare.py creates the opening renderer after the source export.
-MOD_INPUTS = (*MOD_SOURCES, 'psxrecomp/runtime/src/opening/gpu.c')
+MOD_INPUTS = (*MOD_SOURCES, 'psxrecomp/runtime/src/opening/gpu.c', 'psxrecomp/runtime/src/vk-hd.inc')
 # Only these original example files belong in the public source tree.
 # None go into the setup SDK or the player's installed mod directory.
 EXAMPLE_FILES = {
@@ -157,6 +161,7 @@ def export(dest, public):
             continue
         if not public and rel in {'scripts/Launcher-Wine.sh','scripts/Launcher.sh','scripts/Link-VS.sh',
                                   'scripts/test_model_head.cpp','scripts/test_model_glb.cpp',
+                                  'scripts/test_model_albedo.cpp','scripts/make_texture_detail.cpp',
                                   'scripts/model_test_rig.hpp', 'scripts/test_model_fx.cpp',
                                   'scripts/test_model_parts.cpp', 'scripts/test_player_models.py',
                                   'scripts/test_bundled_tools.py', 'scripts/test_gamebanana.py',

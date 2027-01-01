@@ -66,6 +66,7 @@ def main():
 
         run(build("parts"))
         run(build("fx"))
+        run(build("albedo", json / "json11.cpp"), Path(tmp) / "sidecars")
         codec = build("glb", json / "json11.cpp")
         run(codec, meshes["head.glb"])
         run(codec, "--examples", *meshes.values())

@@ -22,6 +22,7 @@ def build(source, output, kind, disc, package, name, author, version):
     gb.require(output.suffix.lower() == ".zip", "Choose a .zip output filename.")
     movies = kind == "fmv"
     files = {}
+    texture_kinds = {}
     for path in sorted(source.iterdir()):
         if gb.link(path) or not path.is_file():
             continue
@@ -32,7 +33,7 @@ def build(source, output, kind, disc, package, name, author, version):
             if path.stem in files and path.suffix == ".webm":
                 continue
             files[path.stem] = path
-        elif gb.IMAGE.fullmatch(path.name):
+        elif gb.register_texture(texture_kinds, disc, path.name):
             gb.require(path.stem.casefold() not in files, "Use one image per texture name.")
             files[path.stem.casefold()] = path
     gb.require(files, "No compatible files found directly in the input folder.")
@@ -67,6 +68,8 @@ netplay = "host_only"
             "Requires the media mod hooks. Choose Game > Local Mods > Install ZIP, then enable this mod.\n"
             "To remove it, close the game and move the package out of mods/installed.\n"
             "Keep any files derived from game discs private.\n")
+    if not movies and any(path.name.startswith("detail-") for path in files.values()):
+        note += "Detail patches require a compatible player and the matching local texture on your disc.\n"
     with output.open("xb") as dest:
         try:
             with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_STORED) as zipped:
@@ -90,7 +93,11 @@ netplay = "host_only"
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="For a detail patch, prepend detail- to the complete texpage- or texupload- PNG dump name. "
+               "For P4/P8, calculate the CLUT hash from P0 through the highest used color. "
+               "Keep originals outside the input folder. Use one image or patch per key and disc.")
     parser.add_argument("kind", choices=("fmv", "textures"))
     parser.add_argument("disc", choices=tuple(gb.DISCS))
     parser.add_argument("source", type=Path)
