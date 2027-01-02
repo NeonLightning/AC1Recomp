@@ -1,6 +1,6 @@
 # Installing AC1Recomp
 
-[AC1Recomp](../README.md) · [Releases](https://github.com/NeonLightning/AC1Recomp/releases) · [Moving saves](saves.md)
+[AC1Recomp](../README.md) · [Releases](https://github.com/NeonLightning/AC1Recomp/releases) · [All 25 mods](mods.md) · [Moving saves](saves.md)
 
 ## Choose a package
 
@@ -58,7 +58,7 @@ Select the game in the main launcher or open its individual launcher, then open 
 Standalone launchers offer two installation methods.
 
 - **GameBanana → Files → Install** downloads the ZIP you pick from the Armored Core hub. Public listings with content ratings carry a warning. Choose **Files** to see the ratings and **View mod page** to check compatibility. Only files with a clean scan are available. A slow download shows progress and can be canceled. If the connection drops, the installer tries once to resume the same ZIP. Opening the launcher or Local Mods does not contact the store.
-- **Install ZIP** works offline. Select a single mod such as `Solstice-1.0.0.zip`. If you downloaded the [example collection](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/AC1Recomp-0.4.6-mod-source.zip), unpack it first and pick a ZIP from `packages/`.
+- **Install ZIP** works offline. Pick one ZIP from the [mod catalog](mods.md), such as `Solstice-1.0.0.zip`. If you downloaded the [example collection](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/AC1Recomp-0.4.6-mod-source.zip), unpack it first and pick a ZIP from `packages/`.
 
 For [movie and texture packs](replacements.md), run setup once for games built with an older version. Keep original disc conversions local.
 
@@ -74,7 +74,7 @@ You can also open the same editor directly from a terminal in the launcher's fol
 | Windows ZIP (PowerShell) | `.\ArmoredCoreLauncher.exe --edit-local-mods armored-core` |
 | Linux AppImage | `./AC1Recomp-0.4.6-x86_64.AppImage --edit-local-mods armored-core` |
 
-For the other games, replace `armored-core` with `project-phantasma` or `master-of-arena`. The examples archive contains **Hangar Clock**, the **Solstice** helmet and nine body and weapon packs. Extract only the ZIPs you want. A new sample is enabled by default. Your choices apply to all supported titles in that installation. To inspect the models offline, open `Solstice.html` in a browser. See [making HUD and model mods](modding.md).
+For the other games, replace `armored-core` with `project-phantasma` or `master-of-arena`. The examples archive contains **Hangar Clock**, the **Solstice** helmet and nine body and weapon packs. Extract only the ZIPs you want. A new sample is enabled by default. Your choices apply to all supported titles in that installation. To inspect the models offline, open `Solstice.html` in a browser. See [how to make a mod with Hangar Clock or Solstice](making-mods.md).
 
 **Upgrading from an earlier build**
 

@@ -1,6 +1,6 @@
 # Movie mods, texture mods and music
 
-[AC1Recomp](../README.md) · [Installing mods](setup.md#standalone-launcher) · [Making a mod](modding.md#movie-and-texture-mods)
+[AC1Recomp](../README.md) · [All 25 mods](mods.md) · [Installing mods](setup.md#standalone-launcher) · [Make a mod](making-mods.md) · [Media formats](modding.md#movie-and-texture-mods)
 
 ## Movie and texture packs in 0.4.6
 
@@ -22,46 +22,19 @@ Newer builds preload up to 1 GiB of decoded textures per session, capped at a qu
 
 ## Night Shift for Armored Core
 
-The optional packs below are for the US releases of the first game. Each link downloads one ZIP. Open **Mods → Install ZIP** and choose the packs you want, or use RecompLauncher’s mod manager. Restart the game to apply changes. For a sharper image try **4×** internal resolution. Keep texture dumping off during play.
-
-| Download | What changes |
-| --- | --- |
-| [Interface and World](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.4/AC1-NightShift-Interface-World-1.0.0.zip) | VT323 lettering, menus, HUD, all 137 briefing and mail illustrations, and selected mission scenery and effects. |
-| [AC Parts](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.4/AC1-NightShift-AC-Parts-1.0.0.zip) | Military-blue, cel-shaded armor and equipment for all 138 equippable parts. Custom colors may keep the original textures. |
-| [Enemy ACs](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.4/AC1-NightShift-Enemy-ACs-1.0.0.zip) | Selected opponents in AC Battle. You can use this without changing your own AC. |
-| [1.1 compatibility](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.4/AC1-NightShift-Interface-World-1.1-Compat-1.0.0.zip) | Optional red Ravens’ Nest emblem for US 1.1. Install Interface and World first. Skip this add-on on 1.0. |
-
-Disable a pack and restart to restore the original look. Your parts, stats, memory cards and savestates stay the same. If a restored state keeps an old image, start from the memory card.
+[Download the Armored Core packs](mods.md#armored-core). US 1.0 and 1.1 share the same base packs. On 1.1, place the optional red Ravens’ Nest emblem above Interface and World. For more detail try **4×** internal resolution. Turn off texture dumping during normal play. If a restored state keeps an old image, start from the memory card.
 
 ## Night Shift for Project Phantasma
 
-Choose any combination for US **SLUS-00670**. Install the ZIPs individually and restart the game. If you used the preview, remove its copy of the same mod before reinstalling. Each pack works on its own.
-
-| Download | What changes |
-| --- | --- |
-| [Interface and World](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.5/ACPP-NightShift-Interface-World-1.0.0.zip) | VT323 text, combat instruments, selected environments, road surfaces, briefing art and Arena selection windows. |
-| [AC Parts](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.5/ACPP-NightShift-AC-Parts-1.0.0.zip) | Military-blue cel shading for standard equipment. Custom paint can keep its original appearance. Rivals using identical equipment can share its finish. |
-| [Enemy ACs](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.5/ACPP-NightShift-Enemy-ACs-1.0.0.zip) | Body armor for all 49 Arena rivals, matched by part and palette. A custom player with an exact match can share the finish. |
-
-**Interface and World requires 0.4.5 or newer.** Run **Set Up** again if you built the game with an older player. The player combines detail patches with pictures from your own disc as they appear. It preserves native transparency and applies the changes in memory. You can play offline. The pack leaves music, movies and unmodified surfaces alone.
-
-[Making a texture patch](modding.md#texture-detail-patches) · [Night Shift for Armored Core](#night-shift-for-armored-core)
+[Download the Project Phantasma packs](mods.md#project-phantasma). Interface and World requires 0.4.5 or newer. The player combines [detail patches](modding.md#texture-detail-patches) with pictures from your own disc as they appear. It preserves native transparency and applies the changes in memory. If you installed a preview of the same pack, move it out of the mods folder before importing the release.
 
 ## Night Shift for Master of Arena
 
-These three downloads work independently. One ZIP per pack covers both discs. Install each ZIP through **Mods → Install ZIP**.
-
-| Pack | Changes |
-| --- | --- |
-| [Interface and World](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/ACMOA-NightShift-Interface-World-1.0.0.zip) | VT323 menus, gauges, pilot portraits, emblems, briefing and Arena previews, and selected scenery. |
-| [AC Parts](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/ACMOA-NightShift-AC-Parts-1.0.0.zip) | Military-blue armor and equipment on matching player parts and palettes. |
-| [Enemy ACs](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/ACMOA-NightShift-Enemy-ACs-1.0.0.zip) | Matching rivals in Arena, EX Arena and selected missions. An identical combination of equipment and paint can share a finish. |
+[Download the Master of Arena packs](mods.md#master-of-arena). Each covers both discs. Parts and enemy skins match by equipment and paint, so a matching player and opponent can share a finish.
 
 ## Enhanced UI
 
-Choose [Armored Core (1.0 and 1.1)](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/AC1-Enhanced-UI-1.0.0.zip), [Project Phantasma](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/ACPP-Enhanced-UI-1.0.0.zip) or [Master of Arena (both discs)](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/ACMOA-Enhanced-UI-1.0.0.zip). Each pack keeps the original menu design, cleans up backgrounds, frames and icons, and adds VT323 lettering. It leaves combat models and scenery alone.
-
-**Skip this download if you use Night Shift Interface and World.** To keep Night Shift scenery with the original menu style, put Enhanced UI above it in **Local Mods**. Only matching textures change. Use 0.4.6 or newer and run **Set Up** once after upgrading. The player combines the patches with matching textures from your disc.
+[Choose Enhanced UI for your game](mods.md#enhanced-ui-and-night-shift) on 0.4.6 or newer. Interface and World already includes UI changes. To keep Night Shift scenery with the original menu style, put Enhanced UI above it in **Local Mods**. Only matching textures change.
 
 ## Capture your own files
 

@@ -4,7 +4,7 @@ Play **Armored Core**, **Project Phantasma** and **Master of Arena** on Windows 
 
 AC1Recomp recompiles each game on your computer from your own US PlayStation disc image. The download includes the launcher, Unity player, OpenBIOS and offline compiler. You can set up and play without installing the Unity Editor or a separate compiler. Disc images and generated game code stay on your machine.
 
-[Download 0.4.6](https://github.com/NeonLightning/AC1Recomp/releases/tag/0.4.6) · [Installation](docs/setup.md) · [Import saves](docs/saves.md) · [Troubleshooting](docs/troubleshooting.md)
+[Download 0.4.6](https://github.com/NeonLightning/AC1Recomp/releases/tag/0.4.6) · [Installation](docs/setup.md) · [All 25 mods](docs/mods.md) · [Make a mod](docs/making-mods.md) · [Import saves](docs/saves.md) · [Troubleshooting](docs/troubleshooting.md)
 
 <a href="https://recomplauncher.com/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
@@ -13,7 +13,7 @@ AC1Recomp recompiles each game on your computer from your own US PlayStation dis
 - **Window/Output** controls how sharp the menus and HUD look. Set it to your display size and tune the 3D resolution separately. [Video settings](docs/video.md)
 - **Local Mods** lets you move a pack up or down. The highest enabled pack wins each shared item. You can layer a small override over a larger pack.
 - **Link VS** now supports Project Phantasma and both Master of Arena discs, alongside both revisions of Armored Core.
-- Try [Night Shift for Master of Arena](docs/replacements.md#night-shift-for-master-of-arena), [Enhanced UI for each game](docs/replacements.md#enhanced-ui) or [Johnny 5](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/JohnnyFive-1.0.1.zip) in single-player combat.
+- Try [Night Shift for Master of Arena](docs/mods.md#master-of-arena), [Enhanced UI for each game](docs/mods.md#enhanced-ui-and-night-shift) or [Johnny 5](docs/mods.md#johnny-5).
 
 [Back up your saves](docs/saves.md) before upgrading. Run **Set Up** once per game to refresh its runtime. Existing Hangar Clock and Solstice mods still work.
 
@@ -100,11 +100,13 @@ Project Phantasma has its own patch. Master of Arena uses one patch per disc. [U
 
 Open **Video** for resolution, PGXP, filters, CRT effects, bezels and the movie and texture dump tools. Choose **Audio** for music replacements. **System** includes 8 MB RAM, CD speed and rewind. **Cheats** lists the effects for the selected game. Target Assist lives under **Controls → Scheme**.
 
-Open **Mods** in the main or individual launcher to switch installed add-ons on or off. Choose **Local Mods** for options. [Move a pack up](docs/setup.md#standalone-launcher) to give it priority over another pack. Try **Hangar Clock** for a HUD timer or mix the ten **Solstice** packs to change the head, core, ordinary or weapon arms, legs, boosters and weapons on your AC. Each pack works on its own in single-player combat. Your equipment, stats and saves stay the same.
+## Mods
 
-The [optional example collection](https://github.com/NeonLightning/AC1Recomp/releases/download/0.4.6/AC1Recomp-0.4.6-mod-source.zip) includes eleven packs and an offline model viewer. Unpack the collection first, then choose individual ZIPs from `packages/`.
+[Browse all 25 mods](docs/mods.md) for download links, compatible games and load order. Pick **Enhanced UI** for the original menu style, **Night Shift** for new artwork, or **Johnny 5** and **Solstice** for player models.
 
-In the standalone launcher, choose **GameBanana → Files → Install** or **Install ZIP** for an offline copy. In RecompLauncher, use its [GameBanana](https://gamebanana.com/games/26866) plugin. Keep user files in `saves/`, `replacements/` and `mods/`. The launcher stores built-in features and settings under `runtime/`. See [installing local mods](docs/setup.md#recomplauncher), [making mods](docs/modding.md), [replacement folders](docs/replacements.md) and [movie scaling](docs/video.md#original-movie-scaling).
+In the main or individual launcher select your game, choose **Mods → Install ZIP** and restart the game. **Local Mods** lets you change options and move a pack above another. See [standalone installation](docs/setup.md#standalone-launcher), [RecompLauncher and GameBanana](docs/setup.md#recomplauncher), [movies, textures and music](docs/replacements.md) and [movie scaling](docs/video.md#original-movie-scaling).
+
+[Make your own mod](docs/making-mods.md) with **Hangar Clock** for HUD text or **Solstice** for a model. The guide includes the example files, an offline model viewer and instructions for packaging your work. [Mod loader reference](docs/modding.md)
 
 ## Achievements and multiplayer
 

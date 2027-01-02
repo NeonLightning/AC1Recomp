@@ -1,12 +1,20 @@
-# Making a local mod
+<a id="making-a-local-mod"></a>
 
-AC1Recomp 0.4.6 supports [head](#replace-the-player-head) and [body replacements](#replace-other-ac-parts), HUD labels, movies and HD textures. When upgrading, run setup once per game. Open **Mods → Local Mods** in a standalone launcher or follow the [RecompLauncher instructions](setup.md#recomplauncher).
+# Mod loader reference
 
-## Package a mod for GameBanana
+[AC1Recomp](../README.md) · [All 25 mods](mods.md) · [How to make a mod](making-mods.md) · [Installation](setup.md#standalone-launcher)
 
-Put `manifest.toml`, your data files and a README at the ZIP root. Use a unique lowercase package ID, a three-part version and the format 11 declarative manifest from one of the examples. Target the supported games, or use `*` for a HUD that works everywhere. Give each release a new version. Upload individual ZIPs to the [Armored Core hub](https://gamebanana.com/games/26866) so the player can choose which parts to install.
+Start with [Hangar Clock](making-mods.md#hangar-clock) for a HUD or [Solstice](making-mods.md#solstice) for a model. This reference covers the format 11 packages supported by AC1Recomp 0.4.6. When upgrading, run **Set Up** once per game.
 
-The standalone launcher accepts one mod at the root or in a single wrapper folder. For model and HUD packs use standard ZIP compression, up to 32 MiB compressed, 64 MiB expanded and 256 entries. Include only the manifest, GLBs, JSON, text or Markdown notes, and optional JPEG or PNG images. Scripts, native libraries and symbolic links are unsupported. Test the same ZIP with **Mods → Install ZIP** before publishing. [Installation and updates](setup.md#standalone-launcher)
+| Hook | Required data | Reference |
+| --- | --- | --- |
+| `ac.hud.v1` | `hud.json` | [Labels, conditions and tokens](#hud-reference) |
+| `ac.model.head.v1` | `head.glb` | [Player head](#replace-the-player-head) |
+| `ac.model.parts.v1` | Named GLBs | [Slots and filenames](#replace-other-ac-parts) · [Export and fit](#glb-export-settings) |
+| `ac.textures.v1` | `textures/<disc>/` | [Images](#movie-and-texture-mods) · [Detail patches](#texture-detail-patches) |
+| `ac.fmv.v1` | `fmv.json` and `fmv/` | [Movie slots](#movie-and-texture-mods) |
+
+[Game targets](#target-a-game) · [Priority and compatibility](#keep-existing-mods-working) · [Packaging](#package-for-recomplauncher-and-gamebanana)
 
 ## Movie and texture mods
 
@@ -78,23 +86,7 @@ Before changing the loader or shipping a build, run `python3 -B scripts/test_mod
 
 ## Try a change without rebuilding
 
-1. Copy `examples/hangar-clock/` from the source tree into a working folder. Give your mod a new package ID, name and author in `manifest.toml`. Keep the same ID when updating it. Pick a unique feature ID within your package.
-2. Edit `hud.json`. For a small first mod, keep the example's feature ID and replace its entire JSON document with the example below. You can remove the two option blocks and their choices if you no longer use them.
-3. Place both files directly inside a new folder under `mods/installed/`. Start the game and check the top of the screen. Open the pause menu to check that the label hides. Restart after editing files.
-
-```json
-{
-  "format": 1,
-  "labels": [{
-    "anchor": "top-center",
-    "when": ["!paused", "!loading"],
-    "text": "DISPLAY  {width} x {height}",
-    "background": "#101822dd",
-    "accent": "#30d2ff",
-    "margin": 12
-  }]
-}
-```
+The [walkthrough](making-mods.md) covers editing, installing and packaging both working examples. For a quick local change, edit the accent color in [Hangar Clock](making-mods.md#hangar-clock) or a material on the [Solstice helmet](making-mods.md#solstice), then restart the game.
 
 Keep `resolver = "declarative"`, `save_compatibility = "shared"` and `netplay = "host_only"` for a cosmetic overlay. For a HUD mod, the `[[plugin]]` entry names the owning feature and uses `id = "ac.hud.v1"`. Its option IDs are local to that feature. A folder can be renamed without changing its package ID. Built-in IDs are reserved. When an option has a boolean `disabled_by` switch turned on, the HUD receives its default. Turning the switch off restores the player's saved choice.
 
@@ -159,7 +151,7 @@ For **paired** names, append `-left.glb` and `-right.glb` to each stem. Either s
 | Left back weapon | `back-weapon-left.glb`, `back-secondary-left.glb` | Main mount and its optional moving section |
 | Right back weapon | `back-weapon-right.glb`, `back-secondary-right.glb` | Main mount and its optional moving section |
 
-The player fits each rigid body mesh to the equipped part on each axis. Give it depth, remove stray vertices and keep the example’s proportions to avoid stretching. The head keeps its neck origin and fixed scale of 54 game units per metre. For a blade, put the base at zero, point the tip along −Y and set its width relative to its length. The beam scales uniformly. Empty slots stay empty. If two enabled mods claim the same piece, that piece keeps the game’s model.
+The player fits each rigid body mesh to the equipped part on each axis. Give it depth, remove stray vertices and keep the example’s proportions to avoid stretching. The head keeps its neck origin and fixed scale of 54 game units per metre. For a blade, put the base at zero, point the tip along −Y and set its width relative to its length. The beam scales uniformly. Empty slots stay empty. When different mods provide the same piece, the highest enabled mod with a valid model wins that slot. If one package claims the same piece twice, the slot keeps the game’s model.
 
 In Blender, use metres at unit scale 1. Face the model toward −Y with +Z up, apply transforms and export with **+Y Up**. Check normals after mirroring. For a quick preview, open `Solstice.html` beside the sample ZIPs in a browser. It works offline. Select a pack, choose **See on rig**, then switch chassis and arm types. Weapon arms replace the ordinary arms, rifle and blade. The pose is illustrative. Check the fit on your loadout in AC Test.
 
@@ -181,7 +173,13 @@ Use the same `ac.model.head.v1` and `ac.model.parts.v1` hooks. Existing solid-co
 - **Check the tank joint.** The center of the tread assembly can sit ahead of or behind the torso. Give the turntable enough overlap for the shortest and longest chassis. Check a hard turn in combat with more than one core. Keep unused vertices close to the visible mesh, since even a hidden corner can cross the near plane and bring back the original part.
 - **Check shadows in motion.** In AC1 US 1.0 and 1.1, the player projects a simplified outline for each recognized replacement onto the game's floor. It draws the near side of the treads over the shadow. Missing or unrecognized floor passes and other games keep the original behavior.
 
+<a id="package-a-mod-for-gamebanana"></a>
+
 ## Package for RecompLauncher and GameBanana
+
+Put one mod in each ZIP. Place `manifest.toml`, the data files and a short `README.txt` at its root. Use a unique lowercase package ID, a three-part version and the format 11 declarative manifest from one of the [examples](making-mods.md#get-the-examples). Set the supported [game targets](#target-a-game).
+
+The standalone launcher accepts one mod at the root or in a single wrapper folder. For model and HUD packs use standard ZIP compression, up to 32 MiB compressed, 64 MiB expanded and 256 entries. Include only the manifest, GLBs, JSON, text or Markdown notes, and optional JPEG or PNG images. Scripts, native libraries and symbolic links are unsupported. Test the same ZIP with **Mods → Install ZIP** before publishing. [Installation and updates](setup.md#standalone-launcher)
 
 Run this from the project root, substituting your own source folder and archive name.
 
@@ -192,7 +190,7 @@ python3 psxrecomp/tools/psxmod_pack.py examples/solstice-arms SolsticeArms-1.0.0
 python3 psxrecomp/tools/psxmod_pack.py examples/solstice-weapon-arms SolsticeWeaponArms-1.0.0.zip
 ```
 
-Put one mod in each ZIP. Keep `manifest.toml`, the data files (`hud.json` or the named GLBs) and a short `README.txt` at its root. Give updates a higher semantic version. Test installation, disabling, updating and uninstalling with a clean profile. Keep backups of local edits outside the install folder because an update can replace that folder.
+Give updates a higher semantic version. Test installation, disabling, updating and uninstalling with a clean profile. Keep backups of local edits outside the install folder because an update can replace that folder.
 
 The [RecompLauncher folder loader](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md#mods) looks for `manifest.toml`. The main release sets `mods.stores.gamebanana` to [Armored Core game ID 26866](https://gamebanana.com/games/26866). Individual mods do not need launcher changes. Players using the store will need its GameBanana plugin and a scan-approved download.
 
@@ -200,4 +198,4 @@ The [RecompLauncher folder loader](https://github.com/elripalda/RecompLauncher/b
 
 A [disc overlay](../psxrecomp/psxmod.md#replace-disc-data-with-an-overlay) replaces a fixed range of bytes. It needs the right disc digest, original-range check and matching layout. A retail overlay cannot be applied to a live Undub mount. The player model hook works without a disc overlay.
 
-Keep per-mod data in its package. The shared [replacement folders](replacements.md) cover textures, movies and music.
+Keep textures and movies inside the installed package. The [replacement folders](replacements.md#capture-your-own-files) hold local captures and [custom music](replacements.md#music).

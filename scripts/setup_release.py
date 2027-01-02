@@ -60,8 +60,8 @@ EXAMPLES = {Path('examples', name, filename) for name, files in EXAMPLE_FILES.it
             for filename in (*files, 'manifest.toml', 'README.txt')}
 
 # Public links in README.md must also resolve in a clean source export.
-PLAYER_GUIDES = ('building.md', 'cheats.md', 'controls.md', 'modding.md', 'replacements.md', 'saves.md',
-                 'setup.md', 'troubleshooting.md', 'undub.md', 'video.md')
+PLAYER_GUIDES = ('building.md', 'cheats.md', 'controls.md', 'making-mods.md', 'modding.md', 'mods.md',
+                 'replacements.md', 'saves.md', 'setup.md', 'troubleshooting.md', 'undub.md', 'video.md')
 HOSTS = ('AC1', 'ArmoredCoreProjectPhantasma', 'ArmoredCoreMasterOfArena')
 MARKER = b'This executable is the first-run setup host'
 SERIAL = re.compile(r'(?:SCUS|SLUS|SLES|SCES|SLPS|SCPS)[_-]\d{3}[.]?\d{2}', re.I)
